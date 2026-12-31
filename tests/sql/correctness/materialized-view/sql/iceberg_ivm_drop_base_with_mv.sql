@@ -65,16 +65,17 @@ REFRESH MATERIALIZED VIEW missing_fail;
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_source_ddl_receipts.py" missing after '${iceberg_rest_uri}' 'drop_missing_${uuid0}'
 
 -- query 9
+-- Use an exact decimal input for the rollup. Checked BIGINT partial sums cannot be reassociated.
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.drop_rewrite_${uuid0};
 USE ice_rest.drop_rewrite_${uuid0};
-CREATE TABLE orders (id BIGINT NOT NULL, region VARCHAR, day VARCHAR, amount BIGINT)
+CREATE TABLE orders (id BIGINT NOT NULL, region VARCHAR, day VARCHAR, amount DECIMAL(20,0))
 WITH (format_version = 3);
 INSERT INTO orders
 SELECT number,
        CASE WHEN number % 3 = 0 THEN 'east' WHEN number % 3 = 1 THEN 'west' ELSE 'north' END,
        CASE WHEN number % 2 = 0 THEN 'd1' ELSE 'd2' END,
-       CAST(number % 10 AS BIGINT)
+       CAST(number % 10 AS DECIMAL(20,0))
 FROM TABLE(sequence(1, 1200)) t(number);
 CREATE MATERIALIZED VIEW agg_mv AS
 SELECT region, day, COUNT(*) AS c, SUM(amount) AS s FROM orders GROUP BY region, day;
@@ -93,13 +94,13 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialize
 -- query 12
 -- @skip_result_check=true
 DROP TABLE orders;
-CREATE TABLE orders (id BIGINT NOT NULL, region VARCHAR, day VARCHAR, amount BIGINT)
+CREATE TABLE orders (id BIGINT NOT NULL, region VARCHAR, day VARCHAR, amount DECIMAL(20,0))
 WITH (format_version = 3);
 INSERT INTO orders
 SELECT number,
        CASE WHEN number % 3 = 0 THEN 'east' WHEN number % 3 = 1 THEN 'west' ELSE 'north' END,
        CASE WHEN number % 2 = 0 THEN 'd1' ELSE 'd2' END,
-       CAST(number % 10 + 100 AS BIGINT)
+       CAST(number % 10 + 100 AS DECIMAL(20,0))
 FROM TABLE(sequence(1, 1200)) t(number);
 SET SESSION novarocks_enable_materialized_view_rewrite = false;
 

@@ -34,11 +34,11 @@ use novarocks_query::{
 };
 use novarocks_query_admission::AdmissionConfig;
 use novarocks_query_results::ResultWindowAlias;
-use novarocks_sql::compiler::PlanDisplay;
+use novarocks_sql::compiler::{DisplayNodeKind, PlanDisplay};
 use std::sync::Arc;
 
-/// What a sorted read of one table may show. Fragment 0 merges what the other
-/// fragment sends.
+/// What a sorted read of one table may show. One fragment merges what the
+/// other sends.
 pub(crate) fn plan_display() -> PlanDisplay {
     use novarocks_functions::testkit::{TextIdentity, installed_bundles};
     let plan = novarocks_sql_testkit::sql_source_in(
@@ -65,8 +65,15 @@ impl OutputGraph {
         workers: &[StatementDetailWorker],
     ) -> Self {
         let display = plan_display();
-        let leaf = display.fragments().last().unwrap().id().get();
-        assert!(leaf > 0 && display.fragments().count() == 2);
+        let number = |output| {
+            let mut found = display
+                .fragments()
+                .filter(|fragment| (fragment.root().kind == DisplayNodeKind::Output) == output);
+            let id = found.next().unwrap().id().get();
+            assert!(found.next().is_none(), "one fragment on each side");
+            id
+        };
+        let (merge, leaf) = (number(true), number(false));
         let execution = QueryExecutionId::new(execution, AttemptId::new(1).unwrap()).unwrap();
         let task = |stage, task, worker: &StatementDetailWorker| {
             TaskIdentity::new(
@@ -91,7 +98,7 @@ impl OutputGraph {
                 vec![
                     StatementStagePlan {
                         stage: root.stage_id(),
-                        fragment: 0,
+                        fragment: merge,
                         tasks: [root].into(),
                         upstream: [leaves[0].stage_id()].into(),
                         table_scan: false,

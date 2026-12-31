@@ -1,59 +1,56 @@
 -- query 5
 -- types	varchar
 Explain String
+RUNTIME FILTER GRAPH
+  dynamic filter channel 1
+    producer binding 1, fragment = 1, node = 2, expr = (r.k)
+    consumer binding 1, fragment = 1, node = 3, expr = (l.k), activation = BlockingSnapshot
+  dynamic filter channel 2
+    producer binding 2, fragment = 1, node = 2, expr = (r.score)
+    consumer binding 2, fragment = 1, node = 3, expr = (l.score), activation = BlockingSnapshot
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
 0:GATHER
-    Estimates: {rows: ? (?), cpu: <COST>, memory: ?, network: ?}
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
-  STAGE PLACEMENT: follow-sources([2,3])
+  STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
 1:PROJECT [l.payload, r.payload]
-    Estimates: {rows: ? (?), cpu: ?, memory: <COST>, network: <COST>}
-  2:HASH JOIN (PARTITIONED, INNER, eq: [l.k = r.k, l.score = r.score])
-      Estimates: {rows: ? (?), cpu: ?, memory: ?, network: <COST>}
-    3:HASH EXCHANGE
-        Estimates: {rows: ? (?), cpu: <COST>, memory: ?, network: ?}
-    4:HASH EXCHANGE
-        Estimates: {rows: ? (?), cpu: <COST>, memory: ?, network: ?}
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  2:HASH JOIN (BROADCAST, INNER, eq: [l.k = r.k, l.score = r.score])
+      Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    3:SCAN ${case_db}.residual_rng_l (alias=l)
+        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+         TABLE: ${case_db}.residual_rng_l
+         connector-filter scan=cr0 disposition=pruning-only
+           connector-constraint occurrence=0 column=score ordinal=1 values=[10,20] U [30,40] null_allowed=false exact_eligible=false sql_guarantee=pruning-only extraction_exact=true
+           connector-constraint occurrence=1 column=score ordinal=1 values=[10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+           connector-constraint occurrence=2 column=score ordinal=1 values=(-inf,40] null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+           connector-constraint occurrence=3 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+           connector-constraint occurrence=4 column=score ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+         columns: k, score, payload
+         min-max stats
+         predicates: 10 <= l.score AND l.score <= 20 OR 30 <= l.score AND l.score <= 40 AND 10 <= l.score AND l.score <= 40 AND l.k IS NOT NULL AND l.score IS NOT NULL
+    4:BROADCAST EXCHANGE
+        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 3
-    PARTITION: HASH_PARTITIONED (l.k, l.score)
-5:SCAN ${case_db}.residual_rng_l (alias=l)
-    Estimates: {rows: ? (?), cpu: ?, memory: <COST>, network: <COST>}
-     TABLE: ${case_db}.residual_rng_l
-     connector-filter scan=cr0 disposition=pruning-only
-       connector-constraint occurrence=0 column=score ordinal=1 values=[10,20] U [30,40] null_allowed=false exact_eligible=false sql_guarantee=pruning-only extraction_exact=true
-       connector-constraint occurrence=1 column=score ordinal=1 values=[10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
-       connector-constraint occurrence=2 column=score ordinal=1 values=(-inf,40] null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
-       connector-constraint occurrence=3 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
-       connector-constraint occurrence=4 column=score ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
-     columns: k, score, payload
-     min-max stats
-     predicates: 10 <= l.score AND l.score <= 20 OR 30 <= l.score AND l.score <= 40 AND 10 <= l.score AND l.score <= 40 AND l.k IS NOT NULL AND l.score IS NOT NULL
-PLAN FRAGMENT 3
-  OUTPUT EXPRS: *
-  STAGE PLACEMENT: scan-work
-  DRIVER DOMAIN: auto
-  PARTITION: UNPARTITIONED
-  STREAM DATA SINK
     EXCHANGE ID: 4
-    PARTITION: HASH_PARTITIONED (r.k, r.score)
-6:SCAN ${case_db}.residual_rng_r (alias=r)
-    Estimates: {rows: ? (?), cpu: ?, memory: <COST>, network: <COST>}
+    PARTITION: BROADCAST
+5:SCAN ${case_db}.residual_rng_r (alias=r)
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.residual_rng_r
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=score ordinal=1 values=[10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
