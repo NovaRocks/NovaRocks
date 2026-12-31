@@ -17,6 +17,7 @@
 
 mod change_window_facts;
 mod control_binding;
+mod credential_lease;
 mod data_mutation;
 mod dev_memory_catalog;
 mod maintenance_values;

@@ -22,9 +22,7 @@ use super::{
     StorageAuthorityId,
 };
 use novarocks_connector_api::connector::CredentialRenewalPath;
-use novarocks_connector_types::{
-    CatalogName, StaticCredentialReference, StorageCredentialScopePrefix,
-};
+use novarocks_connector_types::{CatalogName, StaticCredentialReference, StorageCredentialScope};
 use novarocks_dev_controls::scope::{ControlCancellation, GrantHandle, ProcessBinding};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -48,7 +46,7 @@ struct Grant {
 #[derive(Clone, Eq, PartialEq)]
 struct TargetIntent {
     catalog: CatalogName,
-    scope: StorageCredentialScopePrefix,
+    scope: StorageCredentialScope,
     capability: TargetCapability,
     endpoint: String,
 }
@@ -91,7 +89,7 @@ impl TargetIntent {
         };
         let catalog = CatalogName::try_from_canonical(text("catalog")?)
             .map_err(|_| "authority target catalog is invalid")?;
-        let scope = StorageCredentialScopePrefix::try_from_normalized(text("scope")?)
+        let scope = StorageCredentialScope::try_from_prefix(text("scope")?)
             .map_err(|_| "authority target scope is invalid")?;
         let endpoint = text("endpoint")?.to_owned();
         let parsed =
@@ -490,7 +488,7 @@ fn identity_record(id: &StorageAuthorityId, key: &str) -> String {
     format!(
         "key={key}\ncatalog={}\nversion={version}\nscope={}\nprincipal={principal}\npath={path}\n",
         id.catalog().catalog_name().as_str(),
-        id.scope().as_str(),
+        id.scope().prefix().unwrap_or("<root>"),
     )
 }
 

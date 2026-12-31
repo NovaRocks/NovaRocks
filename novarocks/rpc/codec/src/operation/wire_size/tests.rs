@@ -105,8 +105,7 @@ fn descriptor(epoch: u64, width: usize) -> novarocks::CredentialLeaseDescriptor 
         CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider,
     };
     use novarocks_connector_types::{
-        CatalogHandle, CatalogName, CatalogVersion, StorageAccessDomainId,
-        StorageCredentialScopePrefix,
+        CatalogHandle, CatalogName, CatalogVersion, StorageAccessDomainId, StorageCredentialScope,
     };
     // Same original typed descriptor factory as domain.rs::descriptor_for.
     crate::lifecycle::encode_credential_lease_descriptor(
@@ -118,18 +117,20 @@ fn descriptor(epoch: u64, width: usize) -> novarocks::CredentialLeaseDescriptor 
                 CatalogVersion::from_bytes([7; 32]),
             ),
             CredentialLeaseProvider::S3,
+            novarocks_connector_api::connector::CredentialSetBinding {
+                set_id: novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
+                ordinal: 0,
+                refresh_enabled: true,
+                source: novarocks_connector_api::connector::CredentialSource::RoleLocal,
+            },
             vec![
-                StorageCredentialScopePrefix::try_from_normalized(&format!(
+                StorageCredentialScope::try_from_prefix(&format!(
                     "s3://bucket/{}",
-                    "x".repeat(width.min(
-                        novarocks_connector_types::MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES
-                            - "s3://bucket/".len(),
-                    ))
+                    "x".repeat(width.min(4096))
                 ))
                 .unwrap(),
             ],
-            99,
-            true,
+            Some(99),
             None,
             StorageAccessDomainId::from_bytes([8; 32]),
         )

@@ -100,6 +100,7 @@ impl IcebergStagedCreateAdapter {
         request.context.check_active()?;
         Ok(Some((
             StagedTableCreate {
+                credential_set: None,
                 base: CreateBase::Staged(StageSource::Native),
                 table,
                 initialization_updates,

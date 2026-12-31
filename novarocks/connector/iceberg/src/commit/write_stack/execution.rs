@@ -186,6 +186,8 @@ impl ConnectorWriteExecution for IcebergWriteStackExecution {
         }
         let prepared = request.prepared.clone();
         let handle = self.adapter.writer_handle(prepared.handle())?;
+        let mut request = request;
+        request.context = handle.table().bind_request(request.context);
         match self.adapter.prepared_writer(&prepared)? {
             PreparedIcebergWriter::Data(schema) => Ok(Box::new(IcebergDataStackWriter::open(
                 self, handle, schema, request,

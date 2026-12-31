@@ -23,12 +23,12 @@
 
 use novarocks_connector_api::connector::{
     CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider, CredentialRenewalPath,
-    CredentialRoutingContext, CredentialTableIdentity, MAX_CREDENTIAL_LEASE_ID_BYTES,
-    MAX_CREDENTIAL_LEASE_PREFIXES, MAX_CREDENTIAL_LEASES_PER_QUERY,
+    CredentialRoutingContext, CredentialSetBinding, CredentialSource, CredentialTableIdentity,
+    CredentialUserContext, MAX_CREDENTIAL_LEASE_ID_BYTES,
 };
 use novarocks_connector_types::{
-    CatalogCredentialMode, CatalogCredentialPurpose, CredentialConsumerRole, StorageAccessDomainId,
-    StorageCredentialScopePrefix,
+    CatalogCredentialMode, CatalogCredentialPurpose, CredentialConsumerRole, CredentialSetId,
+    StorageAccessDomainId, StorageCredentialScope,
 };
 use novarocks_proto::novarocks;
 
@@ -46,13 +46,31 @@ pub fn encode_credential_lease_descriptor(
         provider: match descriptor.provider() {
             CredentialLeaseProvider::S3 => novarocks::CredentialLeaseProvider::S3 as i32,
         },
-        prefixes: descriptor
+        scopes: descriptor
             .prefixes()
             .iter()
-            .map(|prefix| prefix.as_str().to_owned())
+            .map(|prefix| {
+                use novarocks::credential_scope::Value;
+                novarocks::CredentialScope {
+                    value: Some(match prefix.prefix() {
+                        None => Value::Root(true),
+                        Some(value) => Value::Prefix(value.to_owned()),
+                    }),
+                }
+            })
             .collect(),
-        not_after_unix_ms: descriptor.not_after_unix_ms(),
-        refresh_capable: descriptor.refresh_capable(),
+        set_id: descriptor.set_id().as_bytes().to_vec(),
+        ordinal: descriptor.ordinal(),
+        expiration_unix_ms: descriptor.not_after_unix_ms(),
+        refresh_enabled: descriptor.refresh_enabled(),
+        source: match descriptor.source() {
+            CredentialSource::RoleLocal => novarocks::CredentialSource::RoleLocal as i32,
+            CredentialSource::Table => novarocks::CredentialSource::Table as i32,
+            CredentialSource::Prefix => novarocks::CredentialSource::Prefix as i32,
+            CredentialSource::CoordinatorOnly => {
+                novarocks::CredentialSource::CoordinatorOnly as i32
+            }
+        },
         storage_access_domain_id: descriptor.storage_access_domain_id().as_bytes().to_vec(),
         renewal_path: descriptor.renewal_path().map(encode_renewal_path),
     }
@@ -102,6 +120,14 @@ fn encode_routing_context(
 ) -> novarocks::CredentialRoutingContext {
     novarocks::CredentialRoutingContext {
         url: routing.url().to_owned(),
+        user: routing.user().map(|u| novarocks::CredentialUserContext {
+            user: u.user.clone(),
+            groups: u.groups.clone(),
+            definer: u.definer,
+            query_id: u.query_id.clone(),
+            source: u.source.clone(),
+            node_version: u.node_version.clone(),
+        }),
         session_policy: routing
             .session_policy()
             .map(|policy| novarocks::CredentialSessionPolicy {
@@ -161,6 +187,24 @@ fn decode_routing_context(
             "credential routing headers must be strictly sorted and unique by name",
         ));
     }
+    let routing = if let Some(u) = raw.user {
+        if u.user.is_empty() || u.query_id.is_empty() || u.node_version.is_empty() {
+            return Err(invalid(
+                root.field("user"),
+                "incomplete credential user context",
+            ));
+        }
+        routing.with_user(CredentialUserContext {
+            user: u.user,
+            groups: u.groups,
+            definer: u.definer,
+            query_id: u.query_id,
+            source: u.source,
+            node_version: u.node_version,
+        })
+    } else {
+        routing
+    };
     Ok(match raw.session_policy {
         Some(policy) => routing.with_session_policy(
             novarocks_connector_api::connector::CredentialSessionPolicy {
@@ -274,37 +318,45 @@ pub fn decode_credential_lease_descriptor(
             ));
         }
     };
-    if raw.prefixes.is_empty() || raw.prefixes.len() > MAX_CREDENTIAL_LEASE_PREFIXES {
-        return Err(resource_exhausted(
-            root.clone().field("prefixes"),
-            "credential lease prefixes must contain 1..=64 entries",
-        ));
-    }
-    let mut prefixes = Vec::with_capacity(raw.prefixes.len());
-    for (index, value) in raw.prefixes.iter().enumerate() {
-        let prefix = StorageCredentialScopePrefix::try_from_normalized(value).map_err(|error| {
-            invalid(
-                root.clone().field("prefixes").index(index),
-                format!("invalid canonical S3 credential prefix: {error}"),
-            )
-        })?;
-        if prefixes
-            .last()
-            .is_some_and(|previous: &StorageCredentialScopePrefix| previous >= &prefix)
-        {
+    let set_id = CredentialSetId::from_bytes(raw.set_id.try_into().map_err(|_| {
+        invalid(
+            root.clone().field("set_id"),
+            "credential set id must contain 16 bytes",
+        )
+    })?);
+    let source = match novarocks::CredentialSource::try_from(raw.source) {
+        Ok(novarocks::CredentialSource::RoleLocal) => CredentialSource::RoleLocal,
+        Ok(novarocks::CredentialSource::Table) => CredentialSource::Table,
+        Ok(novarocks::CredentialSource::Prefix) => CredentialSource::Prefix,
+        Ok(novarocks::CredentialSource::CoordinatorOnly) => CredentialSource::CoordinatorOnly,
+        _ => {
             return Err(invalid(
-                root.clone().field("prefixes").index(index),
-                "credential lease prefixes must be strictly sorted and unique",
+                root.clone().field("source"),
+                "missing credential source",
             ));
         }
-        prefixes.push(prefix);
-    }
-    if raw.not_after_unix_ms == 0 {
-        return Err(invalid(
-            root.clone().field("not_after_unix_ms"),
-            "credential lease expiration must be nonzero",
-        ));
-    }
+    };
+    let binding = CredentialSetBinding {
+        set_id,
+        ordinal: raw.ordinal,
+        refresh_enabled: raw.refresh_enabled,
+        source,
+    };
+    let prefixes = raw
+        .scopes
+        .into_iter()
+        .enumerate()
+        .map(|(index, scope)| {
+            use novarocks::credential_scope::Value;
+            let path = root.clone().field("scopes").index(index);
+            match scope.value {
+                Some(Value::Root(true)) => Ok(StorageCredentialScope::Root),
+                Some(Value::Prefix(text)) => StorageCredentialScope::try_from_prefix(&text)
+                    .map_err(|error| invalid(path, error.to_string())),
+                _ => Err(invalid(path, "missing credential scope")),
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let domain: [u8; 32] = raw.storage_access_domain_id.try_into().map_err(|_| {
         invalid(
             root.clone().field("storage_access_domain_id"),
@@ -316,9 +368,9 @@ pub fn decode_credential_lease_descriptor(
         raw.epoch,
         owner,
         provider,
+        binding,
         prefixes,
-        raw.not_after_unix_ms,
-        raw.refresh_capable,
+        raw.expiration_unix_ms,
         decode_renewal_path(raw.renewal_path, root.field("renewal_path"))?,
         StorageAccessDomainId::from_bytes(domain),
     )
@@ -332,12 +384,6 @@ pub fn validate_credential_lease_descriptors(
     catalog_set: &CatalogSet,
     root: FieldPath,
 ) -> Result<(), ProtocolError> {
-    if descriptors.len() > MAX_CREDENTIAL_LEASES_PER_QUERY {
-        return Err(resource_exhausted(
-            root.field("credential_lease_descriptors"),
-            "credential lease contribution exceeds 64 entries",
-        ));
-    }
     let catalogs = catalog_set.catalogs()?;
     let mut previous = None;
     for (index, raw) in descriptors.iter().cloned().enumerate() {
@@ -387,12 +433,6 @@ pub fn validate_initial_credential_lease_descriptors(
     descriptors: &[novarocks::CredentialLeaseDescriptor],
     root: FieldPath,
 ) -> Result<(), ProtocolError> {
-    if descriptors.len() > MAX_CREDENTIAL_LEASES_PER_QUERY {
-        return Err(resource_exhausted(
-            root.field("credential_lease_descriptors"),
-            "credential lease descriptor contribution exceeds 64 entries",
-        ));
-    }
     let mut previous = None;
     for (index, raw) in descriptors.iter().cloned().enumerate() {
         let path = root
@@ -444,10 +484,6 @@ fn missing(path: FieldPath, detail: impl Into<String>) -> ProtocolError {
     ProtocolError::new(path, ProtocolErrorKind::InvalidValue, detail)
 }
 
-fn resource_exhausted(path: FieldPath, detail: impl Into<String>) -> ProtocolError {
-    ProtocolError::new(path, ProtocolErrorKind::Capacity, detail)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -460,8 +496,7 @@ mod tests {
         CredentialRenewalPath, CredentialRoutingContext, CredentialTableIdentity,
     };
     use novarocks_connector_types::{
-        CatalogHandle, CatalogName, CatalogVersion, StorageAccessDomainId,
-        StorageCredentialScopePrefix,
+        CatalogHandle, CatalogName, CatalogVersion, StorageAccessDomainId, StorageCredentialScope,
     };
     use novarocks_proto::novarocks;
     use std::sync::Arc;
@@ -494,12 +529,14 @@ mod tests {
                 CatalogVersion::from_bytes([7; 32]),
             ),
             CredentialLeaseProvider::S3,
-            vec![
-                StorageCredentialScopePrefix::try_from_normalized("s3://bucket/data")
-                    .expect("prefix"),
-            ],
-            99,
-            true,
+            novarocks_connector_api::connector::CredentialSetBinding {
+                set_id: novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
+                ordinal: 0,
+                refresh_enabled: true,
+                source: novarocks_connector_api::connector::CredentialSource::RoleLocal,
+            },
+            vec![StorageCredentialScope::try_from_prefix("s3://bucket/data").expect("prefix")],
+            Some(99),
             Some(path),
             StorageAccessDomainId::from_bytes([8; 32]),
         )
@@ -527,12 +564,14 @@ mod tests {
                 CatalogVersion::from_bytes([7; 32]),
             ),
             CredentialLeaseProvider::S3,
-            vec![
-                StorageCredentialScopePrefix::try_from_normalized("s3://bucket/data")
-                    .expect("prefix"),
-            ],
-            99,
-            true,
+            novarocks_connector_api::connector::CredentialSetBinding {
+                set_id: novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
+                ordinal: 0,
+                refresh_enabled: true,
+                source: novarocks_connector_api::connector::CredentialSource::RoleLocal,
+            },
+            vec![StorageCredentialScope::try_from_prefix("s3://bucket/data").expect("prefix")],
+            Some(99),
             None,
             StorageAccessDomainId::from_bytes([8; 32]),
         )
@@ -562,12 +601,14 @@ mod tests {
                 CatalogVersion::from_bytes([7; 32]),
             ),
             CredentialLeaseProvider::S3,
-            vec![
-                StorageCredentialScopePrefix::try_from_normalized("s3://bucket/data")
-                    .expect("prefix"),
-            ],
-            99,
-            true,
+            novarocks_connector_api::connector::CredentialSetBinding {
+                set_id: novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
+                ordinal: 0,
+                refresh_enabled: true,
+                source: novarocks_connector_api::connector::CredentialSource::RoleLocal,
+            },
+            vec![StorageCredentialScope::try_from_prefix("s3://bucket/data").expect("prefix")],
+            Some(99),
             Some(CredentialRenewalPath::CredentialsEndpoint {
                 routing: routing("https://rest/v1/credentials", &[]),
                 table: credential_table(),
@@ -596,12 +637,14 @@ mod tests {
                 CatalogVersion::from_bytes([7; 32]),
             ),
             CredentialLeaseProvider::S3,
-            vec![
-                StorageCredentialScopePrefix::try_from_normalized("s3://bucket/data")
-                    .expect("prefix"),
-            ],
-            99,
-            true,
+            novarocks_connector_api::connector::CredentialSetBinding {
+                set_id: novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
+                ordinal: 0,
+                refresh_enabled: true,
+                source: novarocks_connector_api::connector::CredentialSource::RoleLocal,
+            },
+            vec![StorageCredentialScope::try_from_prefix("s3://bucket/data").expect("prefix")],
+            Some(99),
             Some(load_table_path(routing(
                 "https://rest/v1/prefix/namespaces/sales/tables/orders",
                 &[],
@@ -629,6 +672,59 @@ mod tests {
         unnamed.renewal_path = Some(novarocks::CredentialRenewalPath { path: None });
         assert!(
             decode_credential_lease_descriptor(unnamed, FieldPath::root("descriptor")).is_err()
+        );
+    }
+
+    #[test]
+    fn ordered_scopes_and_reader_round_trip_in_large_announcements() {
+        use novarocks_connector_api::connector::CredentialUserContext;
+        let mut batch = Vec::new();
+        for i in 1..=65u8 {
+            let user = CredentialUserContext {
+                user: "reader".into(),
+                groups: vec!["analysts".into()],
+                query_id: "query".into(),
+                definer: true,
+                source: (i % 2 == 0).then(String::new),
+                node_version: "484".into(),
+            };
+            let original = announcing(load_table_path(
+                routing("https://rest/v1/orders", &[]).with_user(user.clone()),
+            ));
+            let mut encoded = encode_credential_lease_descriptor(&original);
+            encoded.lease_id = vec![i; 16];
+            encoded.set_id = vec![i; 16];
+            encoded.expiration_unix_ms = None;
+            encoded.refresh_enabled = false;
+            if i == 65 {
+                use novarocks::credential_scope::Value;
+                encoded.scopes = std::iter::once(novarocks::CredentialScope {
+                    value: Some(Value::Root(true)),
+                })
+                .chain((0..64).map(|ordinal| novarocks::CredentialScope {
+                    value: Some(Value::Prefix(format!(
+                        "s3://bucket/{ordinal}/{}",
+                        "界".repeat(800)
+                    ))),
+                }))
+                .collect();
+            }
+            let decoded =
+                decode_credential_lease_descriptor(encoded.clone(), FieldPath::root("descriptor"))
+                    .unwrap();
+            assert_eq!(
+                decoded.renewal_path().unwrap().routing().user(),
+                Some(&user)
+            );
+            assert_eq!(encode_credential_lease_descriptor(&decoded), encoded);
+            batch.push(encoded);
+        }
+        validate_initial_credential_lease_descriptors(&batch, FieldPath::root("credential"))
+            .unwrap();
+        batch[64].set_id.pop();
+        assert!(
+            validate_initial_credential_lease_descriptors(&batch, FieldPath::root("credential"))
+                .is_err()
         );
     }
 

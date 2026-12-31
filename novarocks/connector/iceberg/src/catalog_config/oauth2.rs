@@ -86,7 +86,7 @@ impl IcebergOAuth2Identity {
 }
 
 impl IcebergOAuth2Credential {
-    fn parse(value: &str) -> Self {
+    pub(crate) fn parse(value: &str) -> Self {
         let (client_id, client_secret) = match value.split_once(':') {
             Some((id, secret)) => (Some(SecretValue::new(id.trim())), secret),
             None => (None, value),

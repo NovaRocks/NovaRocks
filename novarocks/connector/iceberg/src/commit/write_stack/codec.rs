@@ -817,6 +817,10 @@ impl IcebergWriteValueCodec {
             .map(|recipe| self.encode_recipe(recipe, path.field("data")))
             .transpose()?;
         Ok(dto::IcebergWriterHandle {
+            credential_set_id: handle
+                .table()
+                .credential_set
+                .map(|id| id.as_bytes().to_vec()),
             branch: self.encode_branch(handle.branch()),
             table: Some(self.encode_table(handle.table())),
             output: Some(self.encode_output(handle.output(), path.field("output"))?),
@@ -859,7 +863,18 @@ impl IcebergWriteValueCodec {
         let result = (|| {
             let path = FieldPath::root("writer_handle").field("iceberg");
             let branch = self.decode_branch(iceberg.branch, path.field("branch"), context)?;
-            let table = self.decode_table(iceberg.table.as_ref(), path.field("table"), context)?;
+            let mut table =
+                self.decode_table(iceberg.table.as_ref(), path.field("table"), context)?;
+            if let Some(set) = &iceberg.credential_set_id {
+                let id = crate::wire::write::require_exact_bytes(
+                    set,
+                    ConnectorFieldPath::root("writer_handle")
+                        .field("iceberg")
+                        .field("credential_set_id"),
+                )?;
+                table.credential_set =
+                    Some(novarocks_connector_types::CredentialSetId::from_bytes(id));
+            }
             let output =
                 self.decode_output(iceberg.output.as_ref(), path.field("output"), context)?;
             let handle = match branch {

@@ -198,15 +198,34 @@ enum CredentialLeaseProvider {
   CREDENTIAL_LEASE_PROVIDER_S3 = 1;
 }
 
+message CredentialScope {
+  oneof value {
+    bool root = 1;
+    string prefix = 2;
+  }
+}
+
+enum CredentialSource {
+  CREDENTIAL_SOURCE_UNSPECIFIED = 0;
+  CREDENTIAL_SOURCE_ROLE_LOCAL = 1;
+  CREDENTIAL_SOURCE_TABLE = 2;
+  CREDENTIAL_SOURCE_PREFIX = 3;
+  CREDENTIAL_SOURCE_COORDINATOR_ONLY = 4;
+}
+
 message CredentialLeaseDescriptor {
   bytes lease_id = 1;  // exactly 16 nonzero bytes
   uint64 epoch = 2;  // nonzero
   novarocks.catalog.CatalogHandle owner = 3;
   CredentialLeaseProvider provider = 4;
-  // Canonical absolute s3:// prefixes, strictly sorted and unique.
-  repeated string prefixes = 5;
-  uint64 not_after_unix_ms = 6;  // nonzero wall-clock expiry
-  bool refresh_capable = 7;
+  reserved 5, 6, 7;
+  reserved "prefixes", "not_after_unix_ms", "refresh_capable";
+  repeated CredentialScope scopes = 10;
+  optional int64 expiration_unix_ms = 11;
+  bytes set_id = 12;
+  uint64 ordinal = 13;
+  bool refresh_enabled = 14;
+  CredentialSource source = 15;
   bytes storage_access_domain_id = 8;  // exactly 32 bytes
   // How a consumer of this lease acquires material for itself, absent when the
   // catalog advertised no such path. Public routing context: address, table
@@ -248,6 +267,16 @@ message CredentialRoutingContext {
   // most 4 KiB.
   repeated CredentialRoutingHeader headers = 2;
   CredentialSessionPolicy session_policy = 3;
+  CredentialUserContext user = 4;
+}
+
+message CredentialUserContext {
+  string user = 1;
+  repeated string groups = 2;
+  bool definer = 3;
+  string query_id = 4;
+  optional string source = 5;
+  string node_version = 6;
 }
 
 // Explicit fields preserve zero timeouts and absent optional parameters.
@@ -784,7 +813,7 @@ message NodeExecutionSharedDynamicFilterDomain {
 message NodeExecutionCredentialDomain {
   uint64 credential_domain_id = 1;
   uint64 epoch = 2;  // nonzero; exactly accepted_epoch + 1 to advance
-  repeated CredentialLeaseDescriptor descriptors = 3;      // <= 64
+  repeated CredentialLeaseDescriptor descriptors = 3;
   reserved 4;  // was: confidential secret envelopes, removed with CAD-1 D1
   reserved "envelopes";
 }
