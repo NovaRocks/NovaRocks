@@ -119,6 +119,7 @@ fn typed_object_exchange_requires_the_corresponding_actor_and_no_aws_headers() {
 
 fn post() -> Request {
     Request {
+        principal: Principal::Known(1),
         method: "POST".into(),
         path: "/v1/namespaces/ab%1Fc%20d/tables/%2B%25%E4%B8%AD".into(),
         path_and_query: "/v1/namespaces/ab%1Fc%20d/tables/%2B%25%E4%B8%AD".into(),

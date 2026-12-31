@@ -58,6 +58,7 @@ pub struct Event {
 /// In-memory input only. A scenario can compare routes, parsed claims and
 /// bodies without receiving Authorization, form data or AWS credentials.
 pub struct Request {
+    pub principal: Principal,
     pub method: String,
     pub path: String,
     pub path_and_query: String,
@@ -276,6 +277,7 @@ impl Receiver {
         };
         event.has_key = headers.contains_key("idempotency-key");
         let mut request = Request {
+            principal: Principal::Anonymous,
             method: parts.method.to_string(),
             path: parts.uri.path().into(),
             path_and_query: parts.uri.path_and_query()?.to_string(),
@@ -304,6 +306,7 @@ impl Receiver {
             event.principal = Principal::Known(alias);
             request.authorization = exchange::bearer(headers, "original-authorization")?;
         }
+        request.principal = event.principal;
         event.authorization = request.authorization;
         self.deliver(headers, request, event)
     }
