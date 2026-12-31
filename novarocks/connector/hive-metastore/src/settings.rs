@@ -5,7 +5,7 @@
 
 use crate::endpoints::Endpoint;
 use novarocks_config_value::{parse_duration, parse_list};
-use std::{fmt, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 
 pub(crate) const URI: &str = "hive.metastore.uri";
 const AUTH: &str = "hive.metastore.authentication.type";
@@ -46,7 +46,8 @@ pub(crate) struct RetryPolicy {
 }
 
 pub(crate) struct Settings {
-    pub endpoints: Vec<Endpoint>,
+    pub endpoints: Vec<Arc<Endpoint>>,
+    pub tls: Option<Arc<rustls::ClientConfig>>,
     pub user: Option<String>,
     pub catalog: Option<String>,
     pub connect: Option<Duration>,
@@ -60,7 +61,7 @@ impl Settings {
             ConfigurationError::new(URI, "expected a list of thrift://host:port endpoints");
         let endpoints = parse_list(get(URI).ok_or(invalid_uri)?)
             .into_iter()
-            .map(|uri| Endpoint::parse(uri).ok_or(invalid_uri))
+            .map(|uri| Endpoint::parse(uri).map(Arc::new).ok_or(invalid_uri))
             .collect::<Result<Vec<_>, _>>()?;
         if endpoints.is_empty() {
             return Err(invalid_uri);
@@ -110,6 +111,7 @@ impl Settings {
         })?;
         Ok(Self {
             endpoints,
+            tls: crate::tls::prepare(&get)?,
             user: get("hive.metastore.username")
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned),

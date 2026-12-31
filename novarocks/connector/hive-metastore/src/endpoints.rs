@@ -3,7 +3,7 @@
 //! One failure history per configured URI, local to an installed catalog.
 
 use novarocks_resource_api::ThriftServiceOrigin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -71,7 +71,7 @@ impl Endpoint {
 
 /// Freeze each key once. The stable sort retains the URI order on ties.
 /// Even if all services have failed, a round can start immediately.
-pub(crate) fn candidates(endpoints: &[Endpoint]) -> Vec<&Endpoint> {
+pub(crate) fn candidates(endpoints: &[Arc<Endpoint>]) -> Vec<&Arc<Endpoint>> {
     let now = Instant::now();
     let mut ordered = endpoints.iter().collect::<Vec<_>>();
     ordered.sort_by_cached_key(|endpoint| endpoint.priority(now));
@@ -82,8 +82,9 @@ pub(crate) fn candidates(endpoints: &[Endpoint]) -> Vec<&Endpoint> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn pair() -> [Endpoint; 2] {
-        ["thrift://first:9083", "thrift://second:9083"].map(|uri| Endpoint::parse(uri).unwrap())
+    fn pair() -> [Arc<Endpoint>; 2] {
+        ["thrift://first:9083", "thrift://second:9083"]
+            .map(|uri| Arc::new(Endpoint::parse(uri).unwrap()))
     }
 
     #[tokio::test(start_paused = true)]

@@ -6,64 +6,71 @@ use crate::response::{Database, Field, Partition, Table, TableSummary};
 use crate::statistics::{self, ColumnStatistics, PartitionStatistics, Statistics};
 use crate::wire::generated as rpc;
 use crate::{ErrorKind, MetastoreError, Method, Result, transport};
+use crate::{
+    settings::{ConfigurationError, Settings},
+    transport::{Observation, Observer},
+};
 use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_resource_api::ThriftServiceOrigin;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// One installed HMS endpoint and namespace. Only the fixed service identity
-/// is sent at connection setup. No state is shared with another installation.
+/// One installation, with its own credentials, health and method negotiation.
 pub struct Client {
-    address: String,
-    endpoint: ThriftServiceOrigin,
-    catalog: Option<String>,
-    user: Option<String>,
+    settings: Settings,
+    observe: Option<Observer>,
     legacy_table: AtomicBool,
 }
 
 type Reply<T> = Result<Option<T>>;
 
 impl Client {
-    /// Address is the selected host:port, including brackets for IPv6.
-    pub fn new(
-        address: &str,
-        catalog: Option<String>,
-        user: Option<String>,
-    ) -> std::result::Result<Self, &'static str> {
-        let endpoint = ThriftServiceOrigin::from_selected_address(address)
-            .map_err(|_| "invalid HMS service address")?;
-        if catalog
-            .as_deref()
-            .is_some_and(|name| name.is_empty() || name.contains('#'))
-        {
-            return Err("invalid HMS catalog name");
-        }
+    /// Read properties from the installing role. The source and passwords
+    /// are only needed while preparing the TLS client.
+    pub fn from_properties<'a>(
+        get: impl Fn(&str) -> Option<&'a str>,
+    ) -> std::result::Result<Self, ConfigurationError> {
         Ok(Self {
-            address: address.to_owned(),
-            endpoint,
-            catalog,
-            user: user.filter(|name| !name.is_empty()),
+            settings: Settings::parse(get)?,
+            observe: None,
             legacy_table: AtomicBool::new(false),
         })
     }
 
-    pub fn endpoint(&self) -> &ThriftServiceOrigin {
-        &self.endpoint
+    /// Observe connection attempts and the first bytes accepted for each RPC.
+    /// The observer runs synchronously and must not block.
+    pub fn with_observer(mut self, observe: impl Fn(Observation) + Send + Sync + 'static) -> Self {
+        self.observe = Some(Arc::new(observe));
+        self
     }
 
-    fn invalid(&self, method: Method, reason: &'static str) -> MetastoreError {
-        MetastoreError::new(&self.endpoint, method, ErrorKind::InvalidResponse, reason)
+    fn invalid(
+        origin: &ThriftServiceOrigin,
+        method: Method,
+        reason: &'static str,
+    ) -> MetastoreError {
+        MetastoreError::new(origin, method, ErrorKind::InvalidResponse, reason)
     }
 
     fn qualified(&self, db: &str) -> String {
-        database(self.catalog.as_deref(), Some(db))
+        database(self.settings.catalog.as_deref(), Some(db))
     }
 
-    fn check_catalog(&self, method: Method, actual: Option<&str>) -> Result<()> {
-        if let Some(selected) = self.catalog.as_deref()
+    fn check_catalog(
+        &self,
+        origin: &ThriftServiceOrigin,
+        method: Method,
+        actual: Option<&str>,
+    ) -> Result<()> {
+        if let Some(selected) = self.settings.catalog.as_deref()
             && !actual.is_some_and(|name| selected.eq_ignore_ascii_case(name))
         {
-            return Err(self.invalid(method, "HMS returned a different or absent catalog"));
+            return Err(Self::invalid(
+                origin,
+                method,
+                "HMS returned a different or absent catalog",
+            ));
         }
         Ok(())
     }
@@ -72,41 +79,42 @@ impl Client {
         &self,
         ctx: &ConnectorRequestContext,
         method: Method,
-        call: impl FnOnce(&mut dyn rpc::TMetastoreSyncClient) -> thrift::Result<T> + Send + 'static,
-    ) -> Result<T> {
-        transport::send(
-            ctx,
-            &self.endpoint,
-            &self.address,
-            self.user.clone(),
-            method,
-            call,
-        )
-        .await
+        call: impl FnOnce(&mut dyn rpc::TMetastoreSyncClient) -> thrift::Result<T>
+        + Clone
+        + Send
+        + 'static,
+    ) -> Result<(ThriftServiceOrigin, T)> {
+        transport::round(ctx, &self.settings, method, 1, self.observe.as_ref(), call).await
     }
 
     pub async fn databases(&self, ctx: &ConnectorRequestContext) -> Result<Vec<String>> {
-        if let Some(name) = self.catalog.as_deref() {
+        let (_, names) = if let Some(name) = self.settings.catalog.as_deref() {
             let pattern = database(Some(name), None);
             self.send(ctx, Method::GetDatabases, move |c| c.get_databases(pattern))
                 .await
         } else {
             self.send(ctx, Method::GetAllDatabases, |c| c.get_all_databases())
                 .await
-        }
+        }?;
+        Ok(names)
     }
 
     pub async fn database(&self, ctx: &ConnectorRequestContext, db: &str) -> Reply<Database> {
         let method = Method::GetDatabase;
         let name = self.qualified(db);
-        let Some(data) = optional(self.send(ctx, method, move |c| c.get_database(name)).await)?
+        let Some((origin, data)) =
+            optional(self.send(ctx, method, move |c| c.get_database(name)).await)?
         else {
             return Ok(None);
         };
-        self.check_catalog(method, data.catalog_name.as_deref())?;
-        let database = Database::try_from(data).map_err(|e| self.invalid(method, e))?;
+        self.check_catalog(&origin, method, data.catalog_name.as_deref())?;
+        let database = Database::try_from(data).map_err(|e| Self::invalid(&origin, method, e))?;
         if !database.name.eq_ignore_ascii_case(db) {
-            return Err(self.invalid(method, "HMS returned a different database"));
+            return Err(Self::invalid(
+                &origin,
+                method,
+                "HMS returned a different database",
+            ));
         }
         Ok(Some(database))
     }
@@ -120,7 +128,7 @@ impl Client {
         // The service accepts patterns. Preserve the literal database even
         // for databases containing a wildcard or an alternative separator.
         let pattern = self.qualified(&db.replace('|', "*"));
-        let tables = self
+        let (origin, tables) = self
             .send(ctx, method, move |c| {
                 c.get_table_meta(pattern, "*".into(), vec![])
             })
@@ -132,7 +140,7 @@ impl Client {
                 // Hive 3.1.3 filters by catalog in ObjectStore.getTableMeta,
                 // but leaves the optional catalog field unset on the summaries.
                 if table.cat_name.is_some() {
-                    self.check_catalog(method, table.cat_name.as_deref())?;
+                    self.check_catalog(&origin, method, table.cat_name.as_deref())?;
                 }
                 Ok(TableSummary::from(table))
             })
@@ -146,7 +154,7 @@ impl Client {
                 db.to_owned(),
                 name.to_owned(),
                 rpc::ClientCapabilities::new(vec![rpc::ClientCapability::INSERT_ONLY_TABLES]),
-                self.catalog.clone(),
+                self.settings.catalog.clone(),
             );
             let reply = self
                 .send(ctx, method, move |c| c.get_table_req(request))
@@ -157,7 +165,7 @@ impl Client {
                 }
                 other => {
                     return other?
-                        .map(|r| self.decode_table(method, db, name, r.table))
+                        .map(|(origin, r)| self.decode_table(&origin, method, db, name, r.table))
                         .transpose();
                 }
             }
@@ -168,15 +176,26 @@ impl Client {
             .send(ctx, method, move |c| c.get_table(database, table))
             .await;
         optional(reply)?
-            .map(|r| self.decode_table(method, db, name, r))
+            .map(|(origin, r)| self.decode_table(&origin, method, db, name, r))
             .transpose()
     }
 
-    fn decode_table(&self, method: Method, db: &str, name: &str, raw: rpc::Table) -> Result<Table> {
-        self.check_catalog(method, raw.cat_name.as_deref())?;
-        let table = Table::try_from(raw).map_err(|e| self.invalid(method, e))?;
+    fn decode_table(
+        &self,
+        origin: &ThriftServiceOrigin,
+        method: Method,
+        db: &str,
+        name: &str,
+        raw: rpc::Table,
+    ) -> Result<Table> {
+        self.check_catalog(origin, method, raw.cat_name.as_deref())?;
+        let table = Table::try_from(raw).map_err(|e| Self::invalid(origin, method, e))?;
         if !table.database.eq_ignore_ascii_case(db) || !table.name.eq_ignore_ascii_case(name) {
-            return Err(self.invalid(method, "HMS returned a different table"));
+            return Err(Self::invalid(
+                origin,
+                method,
+                "HMS returned a different table",
+            ));
         }
         Ok(table)
     }
@@ -191,7 +210,7 @@ impl Client {
         let reply = self
             .send(ctx, Method::GetFields, move |c| c.get_fields(db, name))
             .await;
-        Ok(optional(reply)?.map(|items| items.into_iter().map(Field::from).collect()))
+        Ok(optional(reply)?.map(|(_, items)| items.into_iter().map(Field::from).collect()))
     }
 
     /// None requests all names. Some sends ordered raw values to the HMS
@@ -218,7 +237,7 @@ impl Client {
                 .await
             }
         };
-        optional(reply)
+        Ok(optional(reply)?.map(|(_, names)| names))
     }
 
     pub async fn partition(
@@ -235,29 +254,38 @@ impl Client {
                 c.get_partition(database, table, parts)
             })
             .await;
-        let Some(raw) = optional(reply)? else {
+        let Some((origin, raw)) = optional(reply)? else {
             return Ok(None);
         };
-        let partition = self.decode_partition(method, db, name, raw)?;
+        let partition = self.decode_partition(&origin, method, db, name, raw)?;
         if partition.values != values {
-            return Err(self.invalid(method, "HMS returned different partition values"));
+            return Err(Self::invalid(
+                &origin,
+                method,
+                "HMS returned different partition values",
+            ));
         }
         Ok(Some(partition))
     }
 
     fn decode_partition(
         &self,
+        origin: &ThriftServiceOrigin,
         method: Method,
         db: &str,
         name: &str,
         raw: rpc::Partition,
     ) -> Result<Partition> {
-        self.check_catalog(method, raw.cat_name.as_deref())?;
-        let partition = Partition::try_from(raw).map_err(|e| self.invalid(method, e))?;
+        self.check_catalog(origin, method, raw.cat_name.as_deref())?;
+        let partition = Partition::try_from(raw).map_err(|e| Self::invalid(origin, method, e))?;
         if !partition.database.eq_ignore_ascii_case(db)
             || !partition.table.eq_ignore_ascii_case(name)
         {
-            return Err(self.invalid(method, "HMS returned a partition of a different table"));
+            return Err(Self::invalid(
+                origin,
+                method,
+                "HMS returned a partition of a different table",
+            ));
         }
         Ok(partition)
     }
@@ -277,7 +305,7 @@ impl Client {
             .map(|name| {
                 let values = partition_values(name).ok_or_else(|| {
                     MetastoreError::new(
-                        &self.endpoint,
+                        None,
                         method,
                         ErrorKind::InvalidRequest,
                         "invalid Hive partition name",
@@ -292,17 +320,21 @@ impl Client {
                 c.get_partitions_by_names(database, table, raw)
             })
             .await;
-        let Some(items) = optional(reply)? else {
+        let Some((origin, items)) = optional(reply)? else {
             return Ok(None);
         };
         let mut by_values = BTreeMap::new();
         for item in items {
-            let partition = self.decode_partition(method, db, name, item)?;
+            let partition = self.decode_partition(&origin, method, db, name, item)?;
             if by_values
                 .insert(partition.values.clone(), partition)
                 .is_some()
             {
-                return Err(self.invalid(method, "HMS returned duplicate partition values"));
+                return Err(Self::invalid(
+                    &origin,
+                    method,
+                    "HMS returned duplicate partition values",
+                ));
             }
         }
         Ok(Some(
@@ -325,17 +357,17 @@ impl Client {
             db.to_owned(),
             name.to_owned(),
             columns,
-            self.catalog.clone(),
+            self.settings.catalog.clone(),
             Some("hive".to_owned()),
         );
         let reply = self
             .send(ctx, method, move |c| c.get_table_statistics_req(request))
             .await;
         optional(reply)?
-            .map(|stats| {
+            .map(|(origin, stats)| {
                 Ok(Statistics {
                     data: statistics::columns(stats.table_stats)
-                        .map_err(|e| self.invalid(method, e))?,
+                        .map_err(|e| Self::invalid(&origin, method, e))?,
                     compliant: stats.is_stats_compliant,
                 })
             })
@@ -356,7 +388,7 @@ impl Client {
             name.to_owned(),
             columns,
             names,
-            self.catalog.clone(),
+            self.settings.catalog.clone(),
             Some("hive".to_owned()),
         );
         let reply = self
@@ -365,7 +397,7 @@ impl Client {
             })
             .await;
         optional(reply)?
-            .map(|stats| {
+            .map(|(origin, stats)| {
                 Ok(Statistics {
                     data: stats
                         .part_stats
@@ -374,7 +406,7 @@ impl Client {
                             Ok((
                                 name,
                                 statistics::columns(entries)
-                                    .map_err(|e| self.invalid(method, e))?,
+                                    .map_err(|e| Self::invalid(&origin, method, e))?,
                             ))
                         })
                         .collect::<Result<_>>()?,

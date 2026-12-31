@@ -11,7 +11,11 @@ mod namespace;
 mod response;
 mod settings;
 mod statistics;
+mod tls;
 mod transport;
+
+pub use settings::ConfigurationError;
+pub use transport::{Event, Observation};
 
 pub use client::Client;
 pub use error::{ErrorKind, MetastoreError, Method, Result};

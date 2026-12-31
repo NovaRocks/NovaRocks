@@ -214,17 +214,13 @@ async fn read_catalog(
     let db = &input.schema;
     let named = alias == "hive_named";
     let side = &input.catalogs[alias];
-    let address = input
-        .endpoints
-        .hms_host
-        .strip_prefix("thrift://")
-        .context("missing thrift scheme")?;
-    let client = Client::new(
-        address,
-        named.then(|| side.catalog.clone()),
-        Some("hive".into()),
-    )
-    .map_err(anyhow::Error::msg)?;
+    let client = Client::from_properties(|key| match key {
+        "hive.metastore.uri" => Some(input.endpoints.hms_host.as_str()),
+        "hive.metastore.username" => Some("hive"),
+        "hive.metastore.thrift.catalog-name" => named.then_some(side.catalog.as_str()),
+        "hive.metastore.thrift.client.max-retries" => Some("0"),
+        _ => None,
+    })?;
     ensure!(
         client.databases(ctx).await?.contains(db),
         "schema missing from listing"

@@ -9,7 +9,7 @@ use novarocks_hive_metastore::{Bounds, Client, ErrorKind, Method, Values, partit
 use novarocks_resource_api::stop::StopSource;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 
 const STRING: u8 = 11;
 const STRUCT: u8 = 12;
@@ -80,7 +80,12 @@ fn unsupported(method: &'static str, args: Vec<u8>) -> Call {
     }
 }
 
-async fn receive(socket: &mut TcpStream, method: &str, seq: i32, args: Vec<u8>) {
+async fn receive(
+    socket: &mut (impl tokio::io::AsyncRead + Unpin),
+    method: &str,
+    seq: i32,
+    args: Vec<u8>,
+) {
     let expected = [header(method, 1, seq), args].concat();
     let mut seen = vec![0; expected.len()];
     tokio::time::timeout(Duration::from_secs(5), socket.read_exact(&mut seen))
@@ -113,11 +118,14 @@ async fn serve(listener: &TcpListener, connections: Vec<Vec<Call>>) {
 
 async fn fixture(catalog: Option<&str>, user: Option<&str>) -> (Client, TcpListener) {
     let peer = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let client = Client::new(
-        &peer.local_addr().unwrap().to_string(),
-        catalog.map(str::to_owned),
-        user.map(str::to_owned),
-    )
+    let uri = format!("thrift://{}", peer.local_addr().unwrap());
+    let client = Client::from_properties(|key| match key {
+        "hive.metastore.uri" => Some(uri.as_str()),
+        "hive.metastore.username" => user,
+        "hive.metastore.thrift.catalog-name" => catalog,
+        "hive.metastore.thrift.client.max-retries" => Some("0"),
+        _ => None,
+    })
     .unwrap();
     (client, peer)
 }
@@ -175,6 +183,11 @@ async fn unknown_initialization_does_not_send_business_or_select_legacy_method()
     let script = vec![vec![unsupported("set_ugi", identity())]];
     let (answer, ()) = tokio::join!(client.table(&ctx, "sales", "orders"), serve(&peer, script));
     let error = answer.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Connect);
+    let error = std::error::Error::source(&error)
+        .unwrap()
+        .downcast_ref::<novarocks_hive_metastore::MetastoreError>()
+        .unwrap();
     assert_eq!(
         (error.method, error.kind),
         (Method::SetUgi, ErrorKind::UnknownMethod)

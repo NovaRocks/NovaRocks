@@ -19,14 +19,15 @@ pem = "3"
 pkcs8 = { version = "0.11", features = ["encryption"] }
 rand.workspace = true
 rustls = { workspace = true, features = ["tls12", "ring"] }
-rustls-native-certs.workspace = true
 tokio-rustls.workspace = true
 url.workspace = true
 thrift = "=0.25.0"
 tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
+x509-parser = "0.18"
 
 [dev-dependencies]
+pkcs8 = { version = "0.11", features = ["getrandom"] }
 rcgen.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

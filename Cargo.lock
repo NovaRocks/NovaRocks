@@ -4688,13 +4688,13 @@ dependencies = [
  "rand 0.8.8",
  "rcgen",
  "rustls",
- "rustls-native-certs",
  "tempfile",
  "thrift",
  "tokio",
  "tokio-rustls",
  "tokio-util",
  "url",
+ "x509-parser",
 ]
 
 [[package]]
@@ -7034,6 +7034,7 @@ dependencies = [
  "aes-gcm 0.11.1",
  "cbc",
  "der 0.8.3",
+ "getrandom 0.4.3",
  "pbkdf2",
  "rand_core 0.10.1",
  "scrypt",
@@ -7059,6 +7060,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7"
 dependencies = [
  "der 0.8.3",
+ "getrandom 0.4.3",
  "pkcs5",
  "rand_core 0.10.1",
  "spki 0.8.1",

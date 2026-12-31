@@ -15,7 +15,61 @@ use tokio_util::sync::CancellationToken;
 use crate::wire::generated::{MetastoreSyncClient, TMetastoreSyncClient};
 use crate::{ErrorKind, MetastoreError, Method, Result};
 
-struct Transport<S> {
+use crate::endpoints::{Endpoint, candidates};
+use crate::settings::Settings;
+use std::{sync::Arc, time::Duration};
+use tokio_rustls::TlsConnector;
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Event {
+    Candidate,
+    HandshakeStarted,
+    HandshakeCompleted,
+    /// The first nonempty write succeeded on this transport. This alone
+    /// does not imply that the remote service received the entire message.
+    Sent,
+}
+
+#[derive(Debug, Clone)]
+pub struct Observation {
+    pub endpoint: ThriftServiceOrigin,
+    pub round: u32,
+    pub method: Method,
+    pub event: Event,
+}
+
+pub(crate) type Observer = Arc<dyn Fn(Observation) + Send + Sync>;
+
+#[derive(Clone)]
+struct Attempt {
+    target: Arc<Endpoint>,
+    round: u32,
+    method: Method,
+    observe: Option<Observer>,
+}
+
+impl Attempt {
+    fn record(&self, method: Method, event: Event) {
+        if let Some(callback) = &self.observe {
+            callback(Observation {
+                endpoint: self.target.origin.clone(),
+                round: self.round,
+                method,
+                event,
+            });
+        }
+    }
+}
+
+struct Input<S> {
+    stream: S,
+    timeout: Option<Duration>,
+    stop: CancellationToken,
+}
+
+struct Output<S> {
+    attempt: Attempt,
+    pending: Option<Method>,
     stream: S,
     stop: CancellationToken,
 }
@@ -30,18 +84,27 @@ fn wait<T>(stop: &CancellationToken, io: impl Future<Output = io::Result<T>>) ->
     })
 }
 
-impl<S: AsyncRead + Unpin> Read for Transport<S> {
+impl<S: AsyncRead + Unpin> Read for Input<S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        wait(&self.stop, self.stream.read(buf))
+        wait(&self.stop, timed(self.timeout, self.stream.read(buf)))
     }
 }
 
-impl<S: AsyncWrite + Unpin> Write for Transport<S> {
+impl<S: AsyncWrite + Unpin> Write for Output<S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        wait(&self.stop, self.stream.write(buf))
+        let n = wait(&self.stop, self.stream.write(buf))?;
+        if n > 0
+            && let Some(method) = self.pending.take()
+        {
+            self.attempt.record(method, Event::Sent);
+        }
+        Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
-        wait(&self.stop, self.stream.flush())
+        // Generated binary RPCs flush once at each message boundary.
+        wait(&self.stop, self.stream.flush())?;
+        self.pending = Some(self.attempt.method);
+        Ok(())
     }
 }
 
@@ -69,7 +132,7 @@ fn stopped(
 
 /// Re-arm the timer when the original statement shortens its deadline. A
 /// completed operation wins over an interruption observed in the same poll.
-async fn controlled<T>(
+pub(crate) async fn controlled<T>(
     ctx: &ConnectorRequestContext,
     endpoint: &ThriftServiceOrigin,
     method: Method,
@@ -93,61 +156,123 @@ async fn controlled<T>(
     }
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "The request joins its blocking Thrift call. On drop it interrupts transport I/O and the job keeps the original I/O permit until exit."
-)]
-pub(crate) async fn send<T: Send + 'static>(
+async fn timed<T>(
+    duration: Option<Duration>,
+    io: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    match duration {
+        Some(limit) => tokio::time::timeout(limit, io)
+            .await
+            .map_err(|_| io::ErrorKind::TimedOut)?,
+        None => io.await,
+    }
+}
+
+trait Socket: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Socket for T {}
+
+async fn connect(settings: &Settings, attempt: &Attempt) -> io::Result<Box<dyn Socket>> {
+    let socket = timed(
+        settings.connect,
+        TcpStream::connect(&attempt.target.address),
+    )
+    .await?;
+    let Some(config) = &settings.tls else {
+        return Ok(Box::new(socket));
+    };
+    let name = rustls::pki_types::ServerName::try_from(attempt.target.host.clone())
+        .map_err(|_| io::ErrorKind::InvalidInput)?;
+    attempt.record(attempt.method, Event::HandshakeStarted);
+    let connector = TlsConnector::from(config.clone());
+    let secure = timed(settings.read, connector.connect(name, socket)).await?;
+    attempt.record(attempt.method, Event::HandshakeCompleted);
+    Ok(Box::new(secure))
+}
+
+/// A setup failure is the only result which can advance to another candidate.
+/// Every other result, including rejection by the original owner, ends the round.
+pub(crate) async fn round<T: Send + 'static>(
     ctx: &ConnectorRequestContext,
-    endpoint: &ThriftServiceOrigin,
-    address: &str,
-    user: Option<String>,
+    settings: &Settings,
     method: Method,
-    call: impl FnOnce(&mut dyn TMetastoreSyncClient) -> thrift::Result<T> + Send + 'static,
-) -> Result<T> {
-    controlled(ctx, endpoint, method, async {
-        let permit = ctx
-            .admit_selected_io(SharedDependency::Thrift(endpoint.clone()))
-            .await
-            .map_err(|e| MetastoreError::control(endpoint, method, e))?;
-        let socket = TcpStream::connect(address)
-            .await
-            .map_err(|e| MetastoreError::new(endpoint, method, ErrorKind::Connect, e))?;
-        let control = ctx.original_operation_control();
-        let selected = endpoint.clone();
-        let stop = CancellationToken::new();
-        let _interrupt = stop.clone().drop_guard();
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let (read, write) = socket.into_split();
-            let input = BufReader::new(Transport {
-                stream: read,
-                stop: stop.clone(),
+    round: u32,
+    observe: Option<&Observer>,
+    call: impl FnOnce(&mut dyn TMetastoreSyncClient) -> thrift::Result<T> + Clone + Send + 'static,
+) -> Result<(ThriftServiceOrigin, T)> {
+    let mut last = None;
+    for target in candidates(&settings.endpoints) {
+        let endpoint = &target.origin;
+        let attempt = Attempt {
+            target: target.clone(),
+            round,
+            method,
+            observe: observe.cloned(),
+        };
+        let result=controlled(ctx,endpoint,method,async {
+            attempt.record(method,Event::Candidate);
+            let permit=ctx.admit_selected_io(SharedDependency::Thrift(endpoint.clone())).await
+                .map_err(|e| MetastoreError::control(endpoint,method,e))?;
+            let socket=connect(settings,&attempt).await
+                .map_err(|e| MetastoreError::new(endpoint,method,ErrorKind::Connect,e))?;
+            let control=ctx.original_operation_control();
+            let stop=CancellationToken::new();
+            let _interrupt=stop.clone().drop_guard();
+            let user=settings.user.clone();
+            let timeout=settings.read;
+            let invoke=call.clone();
+            #[expect(clippy::disallowed_methods,reason="The original I/O permit stays with the blocking client until exit. Dropping the request interrupts its socket I/O.")]
+            let work=tokio::task::spawn_blocking(move || {
+                let _permit=permit;
+                let (read,write)=tokio::io::split(socket);
+                let input=BufReader::new(Input{stream:read,stop:stop.clone(),timeout});
+                let pending=Some(if user.is_some(){Method::SetUgi}else{method});
+                let output=BufWriter::new(Output{stream:write,stop:stop.clone(),attempt:attempt.clone(),pending});
+                let mut client=MetastoreSyncClient::new(TBinaryInputProtocol::new(input,true),TBinaryOutputProtocol::new(output,true));
+                let selected=&attempt.target.origin;
+                let check=|method|control.check_active().map_err(|e|MetastoreError::control(selected,method,e));
+                if let Some(name)=user {
+                    check(Method::SetUgi)?;
+                    client.set_ugi(name,vec![]).map_err(|e|MetastoreError::rpc(selected,Method::SetUgi,e))?;
+                    attempt.target.success();
+                }
+                check(method)?;
+                invoke(&mut client).map_err(|e|MetastoreError::rpc(selected,method,e))
             });
-            let output = BufWriter::new(Transport {
-                stream: write,
-                stop,
-            });
-            let mut client = MetastoreSyncClient::new(
-                TBinaryInputProtocol::new(input, true),
-                TBinaryOutputProtocol::new(output, true),
-            );
-            let check = |method| {
-                control
-                    .check_active()
-                    .map_err(|e| MetastoreError::control(&selected, method, e))
-            };
-            if let Some(name) = user {
-                check(Method::SetUgi)?;
-                client
-                    .set_ugi(name, vec![])
-                    .map_err(|e| MetastoreError::rpc(&selected, Method::SetUgi, e))?;
+            work.await.map_err(|e| MetastoreError::new(endpoint,method,ErrorKind::Worker,e))?
+        }).await;
+        match result {
+            Ok(value) => {
+                target.success();
+                return Ok((endpoint.clone(), value));
             }
-            check(method)?;
-            call(&mut client).map_err(|e| MetastoreError::rpc(&selected, method, e))
-        })
-        .await
-        .map_err(|e| MetastoreError::new(endpoint, method, ErrorKind::Worker, e))?
-    })
-    .await
+            Err(error)
+                if matches!(
+                    error.kind,
+                    ErrorKind::Cancelled
+                        | ErrorKind::Deadline
+                        | ErrorKind::Admission
+                        | ErrorKind::PermissionDenied
+                        | ErrorKind::Worker
+                ) =>
+            {
+                return Err(error);
+            }
+            Err(error) => {
+                target.failure();
+                if error.method == Method::SetUgi {
+                    // 484 observes both the failed RPC and factory failure.
+                    target.failure();
+                } else if error.kind != ErrorKind::Connect {
+                    return Err(error);
+                }
+                last = Some(MetastoreError::new(
+                    endpoint,
+                    method,
+                    ErrorKind::Connect,
+                    error,
+                ));
+            }
+        }
+    }
+    Err(last.expect("an installation contains at least one metastore URI"))
 }
