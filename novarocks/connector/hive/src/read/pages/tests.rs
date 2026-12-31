@@ -18,15 +18,23 @@ fn projected_roots_are_unique_and_output_order_is_preserved() {
         ordinal: 1,
         ty: PhysicalType::Bigint,
     };
-    let p = Projection::bind(&schema, &[note.clone(), amount.clone(), note]).unwrap();
+    let p = Projection::bind(&schema, &[note.clone(), amount.clone(), note], None).unwrap();
     assert_eq!(p.roots, [0, 1]);
-    assert_eq!(p.output, [1, 0, 1]);
-    assert!(Projection::bind(&schema, &[]).unwrap().roots.is_empty());
+    assert!(matches!(
+        p.output.as_slice(),
+        [Output::File(1), Output::File(0), Output::File(1)]
+    ));
+    assert!(
+        Projection::bind(&schema, &[], None)
+            .unwrap()
+            .roots
+            .is_empty()
+    );
     let wrong = FieldRead {
         ty: PhysicalType::String,
         ..amount
     };
-    assert!(Projection::bind(&schema, &[wrong]).is_err());
+    assert!(Projection::bind(&schema, &[wrong], None).is_err());
 }
 
 use novarocks_connector_api::connector::{
@@ -163,6 +171,7 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
                 FileReaderOptions::default(),
                 cx.clone(),
                 &columns,
+                None,
                 &resources,
             )
             .await
@@ -227,6 +236,7 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
             FileReaderOptions::default(),
             cx,
             &[],
+            None,
             &resources
         )
         .await

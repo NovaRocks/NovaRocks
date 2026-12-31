@@ -186,6 +186,7 @@ impl ConnectorCatalogControlFactory for Factory {
             });
             let read = if let Some(storage) = this.storage.get(properties_ref.handle()) {
                 let listing = Arc::new(Listing {
+                    client: catalog.client.clone(),
                     storage: storage.clone(),
                     runtime: this
                         .listing_runtime

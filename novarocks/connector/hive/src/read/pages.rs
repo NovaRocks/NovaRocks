@@ -50,10 +50,19 @@ impl TypedConnectorPageSourceProviderFactory<Runtime> for Factory {
 #[derive(Debug)]
 struct Projection {
     roots: Vec<usize>,
-    output: Vec<usize>,
+    output: Vec<Output>,
+}
+#[derive(Debug)]
+enum Output {
+    File(usize),
+    Key(partition::Constant),
 }
 impl Projection {
-    fn bind(schema: &Schema, columns: &[FieldRead]) -> Result<Self, Error> {
+    fn bind(
+        schema: &Schema,
+        columns: &[FieldRead],
+        partition: Option<&partition::Selected>,
+    ) -> Result<Self, Error> {
         let mut physical = BTreeMap::new();
         for (i, field) in schema.fields().iter().enumerate() {
             if physical.insert(field.name().to_lowercase(), i).is_some() {
@@ -65,6 +74,13 @@ impl Projection {
         }
         let mut requested = Vec::with_capacity(columns.len());
         for c in columns {
+            if let PhysicalType::Partition(key) = c.ty {
+                let raw = partition
+                    .and_then(|p| p.values.get(&c.ordinal))
+                    .ok_or_else(invalid)?;
+                requested.push(Output::Key(key.prefill(raw)?));
+                continue;
+            }
             let &index = physical
                 .get(&c.name)
                 .ok_or_else(|| unavailable("Missing Hive Parquet column"))?;
@@ -75,14 +91,23 @@ impl Projection {
             ) {
                 return Err(unavailable("Hive and Parquet column types differ"));
             }
-            requested.push(index);
+            requested.push(Output::File(index));
         }
-        let mut roots = requested.clone();
+        let mut roots: Vec<_> = requested
+            .iter()
+            .filter_map(|o| match o {
+                Output::File(i) => Some(*i),
+                Output::Key(_) => None,
+            })
+            .collect();
         roots.sort_unstable();
         roots.dedup();
         let output = requested
             .into_iter()
-            .map(|i| roots.binary_search(&i).expect("requested root"))
+            .map(|o| match o {
+                Output::File(i) => Output::File(roots.binary_search(&i).expect("requested root")),
+                key => key,
+            })
             .collect();
         Ok(Self { roots, output })
     }
@@ -99,13 +124,23 @@ impl Projection {
         } else {
             self.output
                 .iter()
-                .map(|&slot| batch.column(slot).clone())
-                .collect()
+                .map(|slot| match slot {
+                    Output::File(i) => Ok(batch.column(*i).clone()),
+                    Output::Key(k) => k.repeat(rows),
+                })
+                .collect::<Result<_, Error>>()?
         };
         let bytes = if self.output.is_empty() {
             output[0].get_array_memory_size()
         } else {
             batch.get_array_memory_size()
+                + self
+                    .output
+                    .iter()
+                    .zip(&output)
+                    .filter(|(slot, _)| matches!(slot, Output::Key(_)))
+                    .map(|(_, array)| array.get_array_memory_size())
+                    .sum::<usize>()
         } as u64;
         let owner = resources.try_reserve(ConnectorResourceClass::ReaderOutput, bytes)?;
         SourcePage::try_new_accounted(rows, output, owner.into_output(bytes)?)
@@ -135,6 +170,7 @@ impl Reader {
         options: FileReaderOptions,
         context: novarocks_fs::FileReadContext,
         columns: &[FieldRead],
+        partition: Option<&partition::Selected>,
         resources: &ConnectorExecutionResources,
     ) -> Result<Self, Error> {
         resources.checkpoint()?;
@@ -166,7 +202,7 @@ impl Reader {
         })
         .await?;
         memory.try_grow(footer.metadata().memory_size() as u64)?;
-        let projection = Projection::bind(footer.schema(), columns)?;
+        let projection = Projection::bind(footer.schema(), columns, partition)?;
         let inner = open_footer_read(
             footer,
             FileProjection::RootIndices(projection.roots.clone()),
@@ -251,7 +287,7 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
             let identity = FileIdentity::new(split.path, split.size, None);
             let range = FileReadRange::bounded(split.start, split.length)?;
             let file = storage.open(&request, identity, &context.cancellation).await?;
-            let mut reader = Reader::open(file, range, options, context, &columns, &resources).await?;
+            let mut reader = Reader::open(file, range, options, context, &columns, split.partition.as_ref(), &resources).await?;
             observed.lock().expect("Hive stream progress").reader_bytes = reader.memory.bytes();
             while let Some(page) = reader.next(&resources, &observed).await? {
                 yield page;

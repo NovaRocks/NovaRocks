@@ -13,6 +13,7 @@ doctest = false
 [dependencies]
 anyhow.workspace = true
 arrow-array.workspace = true
+chrono.workspace = true
 async-stream.workspace = true
 novarocks-fs.workspace = true
 novarocks-storage-deployment.workspace = true

@@ -4684,6 +4684,7 @@ dependencies = [
  "arrow-schema",
  "async-stream",
  "bytes",
+ "chrono",
  "futures",
  "novarocks-access-control",
  "novarocks-access-control-rules",
