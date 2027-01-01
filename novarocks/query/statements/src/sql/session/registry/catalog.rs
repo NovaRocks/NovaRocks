@@ -217,7 +217,10 @@ impl SessionPropertyRegistry {
         if values.iter().any(|value| {
             value.project.is_some()
                 || (value.support() == SessionPropertySupport::Applied
-                    && value.value_type() == SessionPropertyType::ArrayVarchar)
+                    && value.value_type() == SessionPropertyType::ArrayVarchar
+                    // Schema names are consumed by partition_filter_required
+                    // on the FE and do not need a Worker scalar projection.
+                    && !matches!(value.decoder, super::PropertyDecoder::SchemaNames))
         }) {
             return Err(SessionPropertyError::ProjectionInvariant);
         }
