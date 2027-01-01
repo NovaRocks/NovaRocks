@@ -36,14 +36,12 @@ import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
-import uuid
-import sys
+import time
 import tempfile
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 from urllib.parse import urlparse
 
 
@@ -219,13 +217,14 @@ def load_runtime(env_file: Path) -> Runtime:
     values = parse_env_file(env_file)
     host_endpoint = require_value(values, "AWS_S3_ENDPOINT")
     parsed = urlparse(host_endpoint)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise FixtureError(f"invalid AWS_S3_ENDPOINT: {host_endpoint}")
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.query or parsed.fragment:
+        raise FixtureError("invalid AWS_S3_ENDPOINT")
     container_endpoint = values.get(
         "NOVAROCKS_PAIMON_SPARK_S3_ENDPOINT", "http://minio:9000"
     )
-    if urlparse(container_endpoint).scheme not in ("http", "https"):
-        raise FixtureError(f"invalid container S3 endpoint: {container_endpoint}")
+    parsed = urlparse(container_endpoint)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.query or parsed.fragment:
+        raise FixtureError("invalid container S3 endpoint")
     return Runtime(
         env_id=require_value(values, "NOVA_ENV_ID"),
         compose_project=require_value(values, "NOVA_ENV_COMPOSE_PROJECT"),
@@ -282,7 +281,8 @@ def validate_warehouse_uri(uri: str) -> tuple[str, str]:
     parsed = urlparse(uri)
     prefix = parsed.path.lstrip("/").rstrip("/")
     if (
-        parsed.scheme != "s3"
+        uri != f"s3://novarocks/{prefix}"
+        or parsed.scheme != "s3"
         or parsed.netloc != "novarocks"
         or not SAFE_PREFIX_RE.fullmatch(prefix)
         or any(part in ("", ".", "..") for part in prefix.split("/"))
@@ -449,7 +449,7 @@ def load_expected(stage: str) -> list[dict[str, Any]]:
 def verify_oracle(stage: str, markers: Mapping[str, list[dict[str, Any]]]) -> None:
     actual = list(markers["oracle"])
     expected = load_expected(stage)
-    if actual != expected:
+    if canonical_json(actual) != canonical_json(expected):
         raise FixtureError(
             f"Spark oracle mismatch for {stage}; expected {len(expected)} rows, "
             f"received {len(actual)} rows"
@@ -755,6 +755,7 @@ set -eu
         target,
     )
     objects: list[dict[str, Any]] = []
+    seen = set()
     prefix_with_slash = f"{prefix}/"
     for line in output.splitlines():
         line = line.strip()
@@ -764,18 +765,25 @@ set -eu
             record = json.loads(line)
         except json.JSONDecodeError as error:
             raise FixtureError(f"invalid mc inventory record: {line}") from error
-        key = str(record.get("key", "")).lstrip("/")
+        key = str(record.get("key", ""))
+        if record.get("status") == "error" or key.startswith("/"):
+            raise FixtureError("invalid inventory response")
         if key.startswith(f"{bucket}/"):
             key = key[len(bucket) + 1 :]
         if key.startswith(prefix_with_slash):
             relative_key = key[len(prefix_with_slash) :]
-        elif key and not key.startswith("/") and ".." not in key.split("/"):
+        elif key and not key.startswith(("fixtures/", "novarocks/")) and ".." not in key.split("/"):
             # Some mc releases return a key relative to the exact listing
             # target. The command cannot list outside that target, and this
             # branch still rejects absolute paths and traversal segments.
             relative_key = key
         else:
             raise FixtureError(f"mc returned an object outside the fixture prefix: {key}")
+        if (any(part in ("", ".", "..") for part in relative_key.split("/"))
+                or relative_key in seen or not isinstance(record.get("etag"), str)
+                or not record["etag"] or type(record.get("size")) is not int or record["size"] < 0):
+            raise FixtureError("invalid key, size or ETag in remote inventory")
+        seen.add(relative_key)
         objects.append(
             {
                 "key": relative_key,
@@ -954,35 +962,6 @@ def inspect_object_formats(
     }
 
 
-def generated_paths(output_dir: Path) -> Iterable[Path]:
-    for name in (
-        "READY",
-        "FAILED.json",
-        "CLEANED",
-        "manifest.json",
-        "state.json",
-        "objects.json",
-        "formats.json",
-        "catalog.sql",
-        "base-server",
-        "sql-runner.toml",
-        "dry-run.json",
-        "rendered",
-        "logs",
-        "stages",
-    ):
-        yield output_dir / name
-
-
-def remove_generated_paths(output_dir: Path) -> None:
-    for path in generated_paths(output_dir):
-        if path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path)
-        else:
-            with contextlib.suppress(FileNotFoundError):
-                path.unlink()
-
-
 def publish_configs(output_dir: Path, runtime: Runtime, scope: Scope) -> None:
     source = runtime.fe_etc_dir
     if not (source / "config.properties").is_file():
@@ -997,34 +976,7 @@ def publish_configs(output_dir: Path, runtime: Runtime, scope: Scope) -> None:
         sql_config = redact_config_secrets(runtime.sql_config.read_text(), runtime).rstrip() + "\n"
     else:
         raise FixtureError(f"SQL runner config does not exist: {runtime.sql_config}")
-    sql_config += (
-        f'paimon_fixture_manifest = "{(output_dir / "manifest.json").resolve()}"\n'
-        f'paimon_warehouse = "{scope.warehouse_uri}"\n'
-        f'paimon_catalog_sql = "{(output_dir / "catalog.sql").resolve()}"\n'
-        f'paimon_object_store_credential_name = "{runtime.credential_name}"\n'
-        f'paimon_object_store_credential_generation = "{runtime.credential_generation}"\n'
-    )
     atomic_write(output_dir / "sql-runner.toml", sql_config.encode())
-    def sql_string(value):
-        return "'" + str(value).replace("'", "''") + "'"
-
-    catalog_sql = f'''CREATE CATALOG paimon_fixture USING paimon WITH (
-  "paimon.catalog.type" = 'filesystem',
-  "warehouse" = {sql_string(scope.warehouse_uri)},
-  "aws.s3.endpoint" = {sql_string(runtime.minio_endpoint_host)},
-  "aws.s3.region" = 'us-east-1',
-  "aws.s3.enable_path_style_access" = 'true',
-  "credential.object-store-metadata.consumer-role" = 'frontend',
-  "credential.object-store-metadata.mode" = 'static',
-  "credential.object-store-metadata.name" = {sql_string(runtime.credential_name)},
-  "credential.object-store-metadata.generation" = {sql_string(runtime.credential_generation)},
-  "credential.object-store-data.consumer-role" = 'backend',
-  "credential.object-store-data.mode" = 'static',
-  "credential.object-store-data.name" = {sql_string(runtime.credential_name)},
-  "credential.object-store-data.generation" = {sql_string(runtime.credential_generation)}
-);
-'''
-    atomic_write(output_dir / "catalog.sql", catalog_sql.encode())
 
 
 def redact_config_secrets(value: str, runtime: Runtime) -> str:
@@ -1071,7 +1023,15 @@ def verify_ready(output_dir: Path) -> dict[str, Any]:
     actual = ready_path.read_text().strip()
     if actual != expected:
         raise FixtureError(f"READY digest mismatch: expected {expected}, found {actual}")
-    manifest = read_json(manifest_path)
+    return verify_manifest(output_dir, expected.removeprefix("sha256:"))
+
+
+def verify_manifest(output_dir: Path, digest: str) -> dict[str, Any]:
+    manifest_path = output_dir / "manifest.json"
+    raw = manifest_path.read_bytes()
+    if sha256_bytes(raw) != digest:
+        raise FixtureError("manifest changed during verification")
+    manifest = json.loads(raw)
     if manifest.get("fixture_kind") != FIXTURE_KIND:
         raise FixtureError("manifest fixture kind is not PAI-1")
     validate_warehouse_uri(str(manifest.get("warehouse_uri", "")))
@@ -1079,6 +1039,13 @@ def verify_ready(output_dir: Path) -> dict[str, Any]:
     if not isinstance(artifacts, list) or not artifacts:
         raise FixtureError("manifest must contain a non-empty artifact inventory")
     required_artifacts = {"state.json", "objects.json", "formats.json"}
+    version = manifest.get("publication_version", 1)
+    if version not in (1, 2):
+        raise FixtureError("unknown publication version")
+    if version == 2:
+        required_artifacts.update({"base-server/config.properties", "sql-runner.toml"})
+        for stage in STAGES[:stage_number(manifest["last_stage"]) + 1]:
+            required_artifacts.update({f"stages/{stage}.json", f"logs/{stage}.log", f"rendered/{stage}.sql"})
     artifact_names: set[str] = set()
     for artifact in artifacts:
         if not isinstance(artifact, dict) or not isinstance(artifact.get("path"), str):
@@ -1090,6 +1057,7 @@ def verify_ready(output_dir: Path) -> dict[str, Any]:
         path = output_dir / relative
         if (
             not path.is_file()
+            or path.resolve() != path.absolute()
             or sha256_file(path) != artifact.get("sha256")
             or path.stat().st_size != artifact.get("bytes")
         ):
@@ -1097,6 +1065,15 @@ def verify_ready(output_dir: Path) -> dict[str, Any]:
     missing = required_artifacts - artifact_names
     if missing:
         raise FixtureError(f"manifest is missing required artifacts: {sorted(missing)}")
+    if version == 2:
+        state = read_json(output_dir / "state.json")
+        for key in ("run_id", "warehouse_uri", "binding", "fixture_definition_sha256", "last_stage"):
+            if state.get(key) != manifest.get(key):
+                raise FixtureError("state differs from manifest: " + key)
+        for name in ("objects", "formats"):
+            if manifest.get(name + "_sha256") != sha256_file(output_dir / f"{name}.json"):
+                raise FixtureError(name + " digest mismatch")
+        expected_objects(output_dir)
     if manifest.get("secret_scan") != "passed":
         raise FixtureError("manifest does not record a successful secret scan")
     return manifest
@@ -1138,6 +1115,8 @@ def write_manifest(
     artifacts: list[dict[str, Any]] = []
     for path in sorted((output_dir / "stages").glob("*.json")):
         artifacts.append(artifact_entry(path, output_dir))
+    for path in sorted((output_dir / "history").glob("*/*")):
+        artifacts.append(artifact_entry(path, output_dir))
     for path in sorted((output_dir / "logs").glob("*.log")):
         artifacts.append(artifact_entry(path, output_dir))
     for path in sorted((output_dir / "rendered").glob("*.sql")):
@@ -1146,7 +1125,6 @@ def write_manifest(
         "state.json",
         "objects.json",
         "formats.json",
-        "catalog.sql",
         "sql-runner.toml",
     ):
         artifacts.append(artifact_entry(output_dir / name, output_dir))
@@ -1196,209 +1174,205 @@ def write_manifest(
     return manifest
 
 
+@contextlib.contextmanager
+def prefix_lock(warehouse_uri: str):
+    """All controllers for a fixture store share this local state directory."""
+    validate_warehouse_uri(warehouse_uri)
+    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    directory = root / "novarocks/paimon-read"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (directory / sha256_bytes(warehouse_uri.encode())).open("a+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise FixtureError("warehouse is busy in another output directory") from error
+        yield
+
+
+def runtime_binding(runtime: Runtime) -> dict[str, str]:
+    return {
+        "env_id": runtime.env_id,
+        "endpoint": runtime.minio_endpoint_host,
+        "container_endpoint": runtime.minio_endpoint_container,
+        "compose_project": runtime.compose_project,
+        "credential_name": runtime.credential_name,
+        "credential_generation": runtime.credential_generation,
+    }
+
+
+def require_binding(record: dict, runtime: Runtime):
+    if record.get("binding") != runtime_binding(runtime):
+        raise FixtureError("fixture environment or credential binding differs")
+
+
 def execute_prepare(args: argparse.Namespace) -> int:
     output_dir = Path(args.output_dir).expanduser().resolve()
     if output_dir == Path("/"):
         raise FixtureError("output directory cannot be the filesystem root")
-    runtime = None if args.dry_run else load_runtime(Path(args.env_file).resolve())
+    env_file = Path(args.env_file).resolve()
+    runtime = None if args.dry_run else load_runtime(env_file)
+    env_id = require_value(parse_env_file(env_file), "NOVA_ENV_ID")
+    if runtime and runtime.env_id != env_id:
+        raise FixtureError("environment changed during preparation")
+    versions = load_versions()
+    definition = fixture_definition_sha256()
+    scope = make_scope(args.run_id, env_id, definition)
     output_dir.mkdir(parents=True, exist_ok=True)
-    lock_path = output_dir / ".fixture.lock"
-    with lock_path.open("a+") as lock:
+    with (output_dir / ".fixture.lock").open("a+") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        versions = load_versions()
-        definition_sha256 = fixture_definition_sha256()
-        env_values = parse_env_file(Path(args.env_file).resolve())
-        env_id = require_value(env_values, "NOVA_ENV_ID")
-        scope = make_scope(args.run_id, env_id, definition_sha256)
-        target_stage = args.stop_after
-
+        empty = all(path.name == ".fixture.lock" for path in output_dir.iterdir())
         if args.dry_run:
-            rendered_dir = output_dir / "rendered"
-            rendered_dir.mkdir(exist_ok=True)
-            for stage in STAGES[: stage_number(target_stage) + 1]:
-                atomic_write(rendered_dir / f"{stage}.sql", render_stage(stage).encode())
-            dry_run = {
-                "fixture_kind": FIXTURE_KIND,
-                "run_id": scope.run_id,
-                "warehouse_uri": scope.warehouse_uri,
-                "target_stage": target_stage,
-                "fixture_definition_sha256": definition_sha256,
-                "writer": {
-                    "spark_version": versions["SPARK_VERSION"],
-                    "spark_image_platform": versions["SPARK_IMAGE_PLATFORM"],
-                    "paimon_version": versions["PAIMON_VERSION"],
-                },
-                "ready_published": False,
+            if not empty:
+                raise FixtureError("dry-run requires an empty output directory")
+            for stage in STAGES[: stage_number(args.stop_after) + 1]:
+                atomic_write(output_dir / "rendered" / f"{stage}.sql", render_stage(stage).encode())
+            report = {
+                "fixture_kind": FIXTURE_KIND, "run_id": scope.run_id,
+                "warehouse_uri": scope.warehouse_uri, "target_stage": args.stop_after,
+                "fixture_definition_sha256": definition, "ready_published": False,
+                "writer": {"spark_version": versions["SPARK_VERSION"],
+                           "paimon_version": versions["PAIMON_VERSION"]},
             }
-            write_json(output_dir / "dry-run.json", dry_run)
-            print(json.dumps(dry_run, sort_keys=True))
+            write_json(output_dir / "dry-run.json", report)
+            print(json.dumps(report, sort_keys=True))
             return 0
 
-        writer_receipt = None
+        with prefix_lock(scope.warehouse_uri):
+            if empty:
+                if collect_objects(runtime, scope.warehouse_uri, allow_empty=True):
+                    raise FixtureError("warehouse already owned by another publication")
+                writer = prepare_writer_image(getattr(args, "fixture_store", None))
+                start = 0
+            else:
+                existing = verify_ready(output_dir)
+                state_matches(existing, scope, definition)
+                if existing.get("publication_version") != 2:
+                    raise FixtureError("legacy fixture is verify/cleanup only")
+                require_binding(existing, runtime)
+                verify_remote_inventory(output_dir, runtime, scope.warehouse_uri)
+                start = stage_number(existing["last_stage"]) + 1
+                if start > stage_number(args.stop_after):
+                    print(output_dir / "manifest.json")
+                    return 0
+                writer = existing["writer"]
 
-        current_stage_number = -1
-        if (output_dir / "READY").is_file():
-            existing = verify_ready(output_dir)
-            if stage_number(existing["last_stage"]) >= stage_number(target_stage):
-                for key, expected in {"run_id":args.run_id, "fixture_definition_sha256":definition_sha256}.items():
-                    if existing.get(key) != expected:
-                        raise FixtureError("exact READY producer binding differs: " + key)
-                verify_remote_inventory(output_dir, runtime, str(existing["warehouse_uri"]))
-                print(output_dir / "manifest.json")
-                return 0
-            state_matches(existing, scope, definition_sha256)
-            writer_receipt = existing["writer"]
-            verify_remote_inventory(
-                output_dir, runtime, str(existing["warehouse_uri"])
-            )
-            current_stage_number = stage_number(existing["last_stage"])
-            if current_stage_number >= stage_number(target_stage):
-                print(output_dir / "manifest.json")
-                return 0
-        elif (output_dir / "manifest.json").exists() or (output_dir / "state.json").exists():
-            partial = read_json(
-                output_dir / (
-                    "manifest.json" if (output_dir / "manifest.json").exists() else "state.json"
-                )
-            )
-            state_matches(partial, scope, definition_sha256)
-            writer_receipt = partial["writer"]
-            cleanup_and_assert_empty(runtime, scope.warehouse_uri)
-            remove_generated_paths(output_dir)
-            current_stage_number = -1
-        elif (output_dir / "dry-run.json").exists():
-            dry_run = read_json(output_dir / "dry-run.json")
-            state_matches(dry_run, scope, definition_sha256)
-            remove_generated_paths(output_dir)
-        elif any(path.exists() for path in generated_paths(output_dir)):
-            raise FixtureError(
-                "output directory contains unrecognized fixture artifacts; clean it explicitly"
-            )
+            if not writer.get("image_id"):
+                raise FixtureError("original writer image is unknown")
+            for stage in STAGES[start:stage_number(args.stop_after) + 1]:
+                publish_stage(output_dir, runtime, scope, versions, definition, writer, stage)
+    print(output_dir / "manifest.json")
+    return 0
 
-        if writer_receipt is None:
-            writer_receipt = prepare_writer_image(getattr(args, "fixture_store", None))
-        if not writer_receipt.get("image_id"):
-            raise FixtureError("original writer image is unknown; maintain this producer manually")
 
-        with contextlib.suppress(FileNotFoundError):
-            (output_dir / "READY").unlink()
-        with contextlib.suppress(FileNotFoundError):
-            (output_dir / "FAILED.json").unlink()
+def publish_stage(output_dir, runtime, scope, versions, definition, writer, stage):
+    start = time.monotonic()
+    state = {
+        "fixture_kind": FIXTURE_KIND, "publication_version": 2,
+        "run_id": scope.run_id, "warehouse_uri": scope.warehouse_uri,
+        "fixture_definition_sha256": definition, "binding": runtime_binding(runtime),
+        "writer": writer, "last_stage": stage,
+    }
+    ready = output_dir / "READY"
+    if ready.exists():
+        previous = read_json(output_dir / "manifest.json")
+        history = output_dir / "history" / previous["last_stage"]
+        for name in ("manifest.json", "READY", "state.json", "objects.json", "formats.json"):
+            atomic_write(history / name, (output_dir / name).read_bytes())
+        ready.unlink()
 
-        rendered_dir = output_dir / "rendered"
-        rendered_dir.mkdir(exist_ok=True)
-        for stage in STAGES[: stage_number(target_stage) + 1]:
-            atomic_write(rendered_dir / f"{stage}.sql", render_stage(stage).encode())
-
-        write_json(
-            output_dir / "state.json",
-            {
-                "fixture_kind": FIXTURE_KIND,
-                "run_id": scope.run_id,
-                "warehouse_uri": scope.warehouse_uri,
-                "fixture_definition_sha256": definition_sha256,
-                "writer": writer_receipt,
-                "last_stage": (
-                    STAGES[current_stage_number] if current_stage_number >= 0 else None
-                ),
-            },
-        )
-        try:
-            tag = writer_receipt["image_id"]
-            for stage in STAGES[current_stage_number + 1 : stage_number(target_stage) + 1]:
-                output = run_spark_stage(runtime, versions, scope, tag, stage)
-                atomic_write(output_dir / "logs" / f"{stage}.log", output.encode())
-                markers = parse_markers(output, stage)
-                validate_stage_markers(output_dir, stage, markers)
-                write_json(output_dir / "stages" / f"{stage}.json", markers)
-                write_json(
-                    output_dir / "state.json",
-                    {
-                        "fixture_kind": FIXTURE_KIND,
-                        "run_id": scope.run_id,
-                        "warehouse_uri": scope.warehouse_uri,
-                        "fixture_definition_sha256": definition_sha256,
-                        "writer": writer_receipt,
-                        "last_stage": stage,
-                    },
-                )
-            objects = collect_objects(runtime, scope.warehouse_uri)
-            write_json(output_dir / "objects.json", objects)
-            formats = inspect_object_formats(runtime, scope.warehouse_uri, objects)
-            write_json(output_dir / "formats.json", formats)
+    try:
+        write_json(output_dir / "state.json", state)
+        sql = render_stage(stage)
+        atomic_write(output_dir / "rendered" / f"{stage}.sql", sql.encode())
+        output = sanitize_output(run_spark_stage(runtime, versions, scope, writer["image_id"], stage), runtime)
+        atomic_write(output_dir / "logs" / f"{stage}.log", output.encode())
+        markers = parse_markers(output, stage)
+        validate_stage_markers(output_dir, stage, markers)
+        objects = collect_objects(runtime, scope.warehouse_uri)
+        formats = inspect_object_formats(runtime, scope.warehouse_uri, objects)
+        validate_layout(output_dir, stage, markers, formats)
+        markers["publication"] = {
+            "stage": stage, "timezone": "UTC", "image_id": writer["image_id"],
+            "sql_sha256": sha256_bytes(sql.encode()), "objects": objects, "formats": formats,
+            "elapsed_seconds": round(time.monotonic() - start, 3),
+            "oracle_rows": len(markers["oracle"]), "tables": len(ALL_TABLES),
+        }
+        write_json(output_dir / "stages" / f"{stage}.json", markers)
+        write_json(output_dir / "objects.json", objects)
+        write_json(output_dir / "formats.json", formats)
+        if stage == "s1":
             publish_configs(output_dir, runtime, scope)
-            assert_artifacts_secret_free(output_dir, runtime)
-            manifest = write_manifest(
-                output_dir,
-                scope,
-                versions,
-                definition_sha256,
-                writer_receipt,
-                target_stage,
-                objects,
-            )
-            manifest["catalog"]["endpoint"] = runtime.minio_endpoint_host
-            for binding in manifest["catalog"]["credential_bindings"].values():
-                binding["name"] = runtime.credential_name
-                binding["generation"] = runtime.credential_generation
-            write_json(output_dir / "manifest.json", manifest)
-            assert_artifacts_secret_free(output_dir, runtime)
-            atomic_write(
-                output_dir / "READY",
-                f"sha256:{sha256_file(output_dir / 'manifest.json')}\n".encode(),
-            )
-            verify_ready(output_dir)
-        except Exception as error:
-            write_json(
-                output_dir / "FAILED.json",
-                {
-                    "fixture_kind": FIXTURE_KIND,
-                    "run_id": scope.run_id,
-                    "warehouse_uri": scope.warehouse_uri,
-                    "target_stage": target_stage,
-                    "error": sanitize_output(str(error), runtime),
-                },
-            )
-            raise
-        print(output_dir / "manifest.json")
-        return 0
+        manifest = write_manifest(output_dir, scope, versions, definition, writer, stage, objects)
+        manifest["publication_version"] = 2
+        manifest["binding"] = runtime_binding(runtime)
+        manifest["catalog"]["endpoint"] = runtime.minio_endpoint_host
+        for binding in manifest["catalog"]["credential_bindings"].values():
+            binding["name"] = runtime.credential_name
+            binding["generation"] = runtime.credential_generation
+        write_json(output_dir / "manifest.json", manifest)
+        assert_artifacts_secret_free(output_dir, runtime)
+        verify_remote_inventory(output_dir, runtime, scope.warehouse_uri)
+        digest = sha256_file(output_dir / "manifest.json")
+        verify_manifest(output_dir, digest)
+        atomic_write(ready, f"sha256:{digest}\n".encode())
+    except Exception as error:
+        failure = {**state, "error": sanitize_output(str(error), runtime)}
+        # Never replay a partial INSERT. Preserve evidence and require explicit cleanup.
+        with contextlib.suppress(FixtureError):
+            failure["objects"] = collect_objects(runtime, scope.warehouse_uri, allow_empty=True)
+        write_json(output_dir / "FAILED.json", failure)
+        raise FixtureError(failure["error"]) from None
 
 
 def execute_cleanup(args: argparse.Namespace) -> int:
-    output_dir = Path(args.output_dir).expanduser().resolve()
-    lock_path = output_dir / ".fixture.lock"
-    if not output_dir.is_dir():
-        raise FixtureError(f"fixture output directory does not exist: {output_dir}")
-    with lock_path.open("a+") as lock:
+    root = Path(args.output_dir).expanduser().resolve()
+    if not root.is_dir():
+        raise FixtureError("fixture output directory does not exist")
+    with (root / ".fixture.lock").open("a+") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        manifest = verify_ready(output_dir)
-        if args.run_id and manifest.get("run_id") != args.run_id:
-            raise FixtureError(
-                f"run id mismatch: expected {args.run_id!r}, found {manifest.get('run_id')!r}"
-            )
-        warehouse_uri = str(manifest["warehouse_uri"])
-        validate_warehouse_uri(warehouse_uri)
+        ready = root / "READY"
+        pending = root / "CLEANING"
+        if (root / "CLEANED").exists():
+            raise FixtureError("fixture already cleaned")
+        if ready.is_file():
+            record = verify_ready(root)
+        elif pending.is_file():
+            record = verify_manifest(root, pending.read_text().strip().removeprefix("sha256:"))
+        else:
+            record = read_json(root / "FAILED.json")
+            if not isinstance(record.get("objects"), list):
+                raise FixtureError("missing failure inventory, manual review required")
+        if record.get("run_id") != args.run_id:
+            raise FixtureError("run id mismatch")
+        uri = record["warehouse_uri"]
+        validate_warehouse_uri(uri)
         if args.dry_run:
-            print(warehouse_uri)
+            print(uri)
             return 0
         runtime = load_runtime(Path(args.env_file).resolve())
-        verify_remote_inventory(output_dir, runtime, warehouse_uri)
-        objects_reclaimed = cleanup_and_assert_empty(runtime, warehouse_uri, report_path=output_dir / "cleanup-report.json")
-        with contextlib.suppress(FileNotFoundError):
-            (output_dir / "READY").unlink()
-        write_json(
-            output_dir / "CLEANED",
-            {
-                "fixture_kind": FIXTURE_KIND,
-                "objects_reclaimed": objects_reclaimed,
-                "cleanup_owner": "fixture-producer",
-                "run_id": manifest["run_id"],
-                "warehouse_uri": warehouse_uri,
-                "manifest_sha256": sha256_file(output_dir / "manifest.json"),
-            },
-        )
-        print(warehouse_uri)
-        return 0
+        definition = record["fixture_definition_sha256"]
+        scope = make_scope(args.run_id, runtime.env_id, definition)
+        state_matches(record, scope, definition)
+        if record.get("publication_version") == 2:
+            require_binding(record, runtime)
+        elif record["catalog"]["endpoint"] != runtime.minio_endpoint_host:
+            raise FixtureError("legacy fixture endpoint differs")
+        with prefix_lock(uri):
+            expected = expected_objects(root) if ready.exists() or pending.exists() else record["objects"]
+            actual = collect_objects(runtime, uri, allow_empty=True)
+            if actual != expected and not (pending.exists() and not actual):
+                raise FixtureError("inventory drift, refusing cleanup")
+            if ready.exists():
+                ready.replace(pending)
+            cleanup_and_assert_empty(runtime, uri, report_path=root / "cleanup-report.json")
+            write_json(root / "CLEANED", {
+                "fixture_kind": FIXTURE_KIND, "objects_reclaimed": True,
+                "cleanup_owner": "fixture-producer", "run_id": args.run_id,
+                "warehouse_uri": uri, "input_sha256": sha256_bytes(canonical_json(record)),
+            })
+            pending.unlink(missing_ok=True)
+    print(uri)
+    return 0
 
 
 def execute_verify(args: argparse.Namespace) -> int:
@@ -1423,7 +1397,7 @@ def parser() -> argparse.ArgumentParser:
     cleanup = commands.add_parser("cleanup", help="remove one manifest-owned prefix")
     cleanup.add_argument("--output-dir", required=True)
     cleanup.add_argument("--env-file", required=True)
-    cleanup.add_argument("--run-id")
+    cleanup.add_argument("--run-id", required=True)
     cleanup.add_argument("--dry-run", action="store_true")
     cleanup.set_defaults(handler=execute_cleanup)
 

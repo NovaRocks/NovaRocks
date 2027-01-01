@@ -312,6 +312,8 @@ class FixtureContractTest(unittest.TestCase):
             output.mkdir()
             fixture.publish_configs(output, runtime, scope)
             fixture.assert_artifacts_secret_free(output, runtime)
+            self.assertFalse((output / "catalog.sql").exists())
+            self.assertNotIn("paimon_", (output / "sql-runner.toml").read_text())
             sidecar = (output / "base-server" / "novarocks.properties").read_text()
             published = sidecar + (output / "sql-runner.toml").read_text()
             self.assertNotIn("test-access", published)
@@ -344,8 +346,7 @@ class FixtureContractTest(unittest.TestCase):
                 fixture.verify_remote_inventory(root, runtime, scope.warehouse_uri)
 
     def test_format_report_comes_from_object_bytes(self) -> None:
-        import fastavro
-        import pyarrow.parquet
+        from types import SimpleNamespace
 
         runtime = self.runtime(Path("/tmp"))
         scope = fixture.make_scope("unit-run", "test-env", "a" * 64)
@@ -405,8 +406,11 @@ class FixtureContractTest(unittest.TestCase):
                 "read_remote_object",
                 side_effect=lambda _runtime, _uri, key: payloads[key],
             ),
-            mock.patch.object(pyarrow.parquet, "ParquetFile", ParquetFile),
-            mock.patch.object(fastavro, "reader", AvroReader),
+            mock.patch.dict(sys.modules, {
+                "pyarrow": SimpleNamespace(parquet=SimpleNamespace(ParquetFile=ParquetFile)),
+                "pyarrow.parquet": SimpleNamespace(ParquetFile=ParquetFile),
+                "fastavro": SimpleNamespace(reader=AvroReader),
+            }),
         ):
             report = fixture.inspect_object_formats(
                 runtime, scope.warehouse_uri, objects
@@ -536,7 +540,8 @@ class FixtureContractTest(unittest.TestCase):
             spark_output = "\n".join(lines)
 
             def publish_configs(target: Path, *_: object) -> None:
-                for name in ("catalog.sql", "base-server/config.properties", "sql-runner.toml"):
+                for name in ("base-server/config.properties", "sql-runner.toml"):
+                    (target / name).parent.mkdir(parents=True, exist_ok=True)
                     (target / name).write_text(f"{name}\n")
 
             args = Namespace(
@@ -555,13 +560,16 @@ class FixtureContractTest(unittest.TestCase):
                 mock.patch.object(
                     fixture,
                     "collect_objects",
-                    return_value=[{"key": "fixture.db/table/schema/schema-0", "size": 1, "etag": "e"}],
+                    side_effect=lambda *args, **kw: [] if kw.get("allow_empty") else [
+                        {"key": "fixture.db/table/schema/schema-0", "size": 1, "etag": "e"}
+                    ],
                 ) as inventory,
                 mock.patch.object(
                     fixture,
                     "inspect_object_formats",
                     return_value={"parquet": {}, "avro_manifest": {}, "inspected": []},
                 ),
+                mock.patch.object(fixture, "validate_layout"),
                 mock.patch.object(fixture, "publish_configs", side_effect=publish_configs),
                 redirect_stdout(StringIO()),
             ):
@@ -569,7 +577,52 @@ class FixtureContractTest(unittest.TestCase):
                 first_ready = (output_dir / "READY").read_text()
                 self.assertEqual(fixture.execute_prepare(args), 0)
                 self.assertEqual((output_dir / "READY").read_text(), first_ready)
-                self.assertEqual(inventory.call_count, 2)
+                self.assertEqual(inventory.call_count, 4)
+                args.dry_run = True
+                with self.assertRaisesRegex(fixture.FixtureError, "empty output"):
+                    fixture.execute_prepare(args)
+                self.assertEqual((output_dir / "READY").read_text(), first_ready)
+                args.dry_run = False
+                args.stop_after = "s2"
+                with mock.patch.object(fixture, "run_spark_stage", side_effect=fixture.FixtureError("test-secret")):
+                    with self.assertRaisesRegex(fixture.FixtureError, "<redacted>"):
+                        fixture.execute_prepare(args)
+                self.assertFalse((output_dir / "READY").exists())
+                self.assertNotIn("test-secret", (output_dir / "FAILED.json").read_text())
+                with self.assertRaisesRegex(fixture.FixtureError, "not READY"):
+                    fixture.execute_prepare(args)
+                with mock.patch.object(fixture, "cleanup_prefix") as remove:
+                    with self.assertRaisesRegex(fixture.FixtureError, "inventory drift"):
+                        fixture.execute_cleanup(args)
+                    remove.assert_not_called()
+
+    def test_lock_is_shared_between_distinct_directories(self):
+        first = fixture.make_scope("one", "env", "definition")
+        other = fixture.make_scope("two", "env", "definition")
+        with fixture.prefix_lock(first.warehouse_uri), fixture.prefix_lock(other.warehouse_uri):
+            with self.assertRaisesRegex(fixture.FixtureError, "busy"):
+                with fixture.prefix_lock(first.warehouse_uri):
+                    self.fail("duplicate writer")
+
+    def test_preexisting_prefix_and_missing_image_never_start_writer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            env = root / "env"
+            env.write_text("NOVA_ENV_ID=test-env\n")
+            args = Namespace(env_file=str(env), output_dir=str(root / "out"),
+                             run_id="run", dry_run=False, stop_after="s1")
+            with (
+                mock.patch.object(fixture, "load_runtime", return_value=self.runtime(root)),
+                mock.patch.object(fixture, "collect_objects", side_effect=[[{"key":"taken"}], []]),
+                mock.patch.object(fixture, "prepare_writer_image", return_value={}) as prepare,
+                mock.patch.object(fixture, "run_spark_stage") as writer,
+            ):
+                with self.assertRaisesRegex(fixture.FixtureError, "already owned"):
+                    fixture.execute_prepare(args)
+                prepare.assert_not_called()
+                with self.assertRaisesRegex(fixture.FixtureError, "image is unknown"):
+                    fixture.execute_prepare(args)
+                writer.assert_not_called()
 
     def test_cleanup_asserts_owned_prefix_is_empty(self) -> None:
         runtime = self.runtime(Path("/tmp"))
