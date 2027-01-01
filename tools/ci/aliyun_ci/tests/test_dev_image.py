@@ -125,6 +125,38 @@ class ImageTest(unittest.TestCase):
         with patch.object(storage,'output',return_value=json.dumps({'blockdevices':[row]})), self.assertRaises(ValueError):
             storage.select_device(disk)
 
+    def test_online_growth_reports_ext4_bytes(self):
+        storage = guest_module()
+        with patch.object(storage, 'output', side_effect=['', 'Block size: 4096\nBlock count: 78643200']) as run:
+            self.assertEqual(storage.grow_ext4('/dev/vdb'), 300 * 1024**3)
+            self.assertEqual(run.call_args_list[0].args, ('resize2fs', '/dev/vdb'))
+
+    def test_retained_volume_growth_updates_only_local_capacity(self):
+        storage = guest_module()
+        dev = Mock(pw_name='ubuntu', pw_uid=1000, pw_gid=1000)
+        uuid = 'ea344b38-44e7-410d-a8c3-298dab2bbafa'
+        metadata = dict(UUID=uuid, TYPE='ext4', LABEL=storage.LABEL)
+        args = dict(initial_uuid=uuid, disk=dict(DiskId='d-retained', Size=200), volume=None)
+        with tempfile.TemporaryDirectory() as root, patch.object(storage, 'save_record') as save, \
+                patch.object(storage, 'MOUNT', Path(root) / 'mount'), patch.object(storage, 'FSTAB') as fstab:
+            fstab.read_text.return_value = ''
+
+            def identify(previous):
+                return storage.retained_identity(args, dev, Path(root) / 'home', dict(path='/dev/vdb'),
+                                                 Mock(returncode=0), metadata, previous)
+
+            old = identify(None)
+            args['volume'] = {k: v for k, v in old.items() if k not in ('layout', 'format_state')}
+            args['disk']['Size'] = 300
+            for previous in (old, None):
+                self.assertEqual(identify(previous), dict(old, size_gib=300))
+                save.assert_called_with(dict(old, size_gib=300))
+            self.assertEqual(args['volume']['size_gib'], 200)
+            with patch.dict(args['volume'], uid=1001), self.assertRaisesRegex(ValueError, 'identity'):
+                identify(old)
+            with patch.dict(metadata, UUID='foreign'), self.assertRaisesRegex(ValueError, 'probe'):
+                identify(None)
+
     def test_warm_storage_requires_the_original_snapshot_before_guest_mutation(self):
         deployment = config()
         selected = {**deployment['template'], 'mode': 'prebaked', 'image_id': 'm-captured'}
