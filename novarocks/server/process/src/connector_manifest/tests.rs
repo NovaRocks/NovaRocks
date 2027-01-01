@@ -227,6 +227,7 @@ fn sealed_fe_catalog_registry_keeps_connector_properties_separate() {
             ),
             ("hive.timestamp-precision".into(), default.into()),
         ]);
+        settings.insert("hive.ignore-absent-partitions".into(), "true".into());
         let wait = if catalog == "precise" {
             settings.insert("hive.dynamic-filtering.wait-timeout".into(), "135ms".into());
             "135.00ms"
@@ -243,7 +244,36 @@ fn sealed_fe_catalog_registry_keeps_connector_properties_separate() {
                 &config.session_defaults(),
             )
             .unwrap();
-        assert_eq!(hive.declarations().count(), 12);
+        assert_eq!(hive.declarations().count(), 18);
+        assert_eq!(
+            hive.lookup("ignore_absent_partitions")
+                .unwrap()
+                .default_value(),
+            Some(&SessionPropertyValue::Boolean(true))
+        );
+        assert_eq!(
+            hive.lookup("parquet_ignore_statistics")
+                .unwrap()
+                .default_value(),
+            Some(&SessionPropertyValue::Boolean(false))
+        );
+        for (key, raw, valid) in [
+            ("parquet_max_read_block_row_count", "127", false),
+            ("parquet_max_read_block_row_count", "128", true),
+            ("parquet_max_read_block_row_count", "65536", true),
+            ("parquet_max_read_block_row_count", "65537", false),
+            ("parquet_max_read_block_size", "0B", true),
+            ("parquet_small_file_threshold", "15MB", true),
+            ("parquet_small_file_threshold", "16MB", false),
+            ("parquet_vectorized_decoding_enabled", "true", false),
+            ("parquet_vectorized_decoding_enabled", "false", false),
+        ] {
+            assert_eq!(
+                hive.prepare_header(catalog, key, raw).is_ok(),
+                valid,
+                "{key}={raw}"
+            );
+        }
         let key = "dynamic_filtering_wait_timeout";
         assert_eq!(
             hive.lookup(key).unwrap().default_value(),
@@ -285,6 +315,12 @@ fn sealed_fe_catalog_registry_keeps_connector_properties_separate() {
             key,
             "max_split_size",
             "parquet_max_split_size",
+            "parquet_ignore_statistics",
+            "parquet_use_bloom_filter",
+            "parquet_use_column_index",
+            "parquet_max_read_block_row_count",
+            "parquet_max_read_block_size",
+            "parquet_small_file_threshold",
             "size_based_split_weights_enabled",
             "minimum_assigned_split_weight",
             "ignore_absent_partitions",

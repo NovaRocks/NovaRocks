@@ -1205,6 +1205,10 @@ fn hive_workers_validate_public_settings_without_loading_coordinator_tls_files()
         "hive.metastore.thrift.client.read-timeout=no",
         "hive.metastore-timeout=1s\nhive.metastore.thrift.client.connect-timeout=2s",
         "hive.timestamp-precision=SECONDS",
+        "parquet.selected-positions-pushdown-enabled=true",
+        "parquet.selected-positions-pushdown-enabled=false",
+        "parquet.experimental.vectorized-decoding.enabled=true",
+        "parquet.experimental.vectorized-decoding.enabled=false",
         "iceberg.catalog.type=HIVE_METASTORE",
         "hive.unknown=private",
     ] {

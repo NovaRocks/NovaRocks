@@ -603,7 +603,7 @@ remove_orphan_files 的最小保留期。与快照过期分别约束，检查未
 
 Parquet 读取块的行数设置。配合块大小核对宽行、峰值内存与读请求。
 
-`catalog/*.properties` · FE · 128 至 65536 行 · 默认值为 `8192`。示例为 `parquet.max-read-block-row-count=8192`。
+`catalog/*.properties` · Iceberg 由 FE 设置，Hive 各角色一致配置 · 128 至 65536 行 · 默认值为 `8192`。示例为 `parquet.max-read-block-row-count=8192`。
 
 ### `parquet.max-read-block-size`
 
@@ -611,7 +611,7 @@ Parquet 读取块的行数设置。配合块大小核对宽行、峰值内存与
 
 Parquet 读取块大小设置。与分区、文件和网络请求大小分别观察。
 
-`catalog/*.properties` · FE · 非负数据量，读取时宜用正值 · 默认值为 `16MB`。示例为 `parquet.max-read-block-size=16MB`。
+`catalog/*.properties` · Iceberg 由 FE 设置，Hive 各角色一致配置 · 非负数据量，读取时宜用正值 · 默认值为 `16MB`。示例为 `parquet.max-read-block-size=16MB`。
 
 ### `parquet.use-column-index`
 
@@ -619,7 +619,7 @@ Parquet 读取块大小设置。与分区、文件和网络请求大小分别观
 
 控制 Parquet 列索引的使用。需文件带相应索引和可用过滤条件。用同快照的扫描读数验证。
 
-`catalog/*.properties` · BE · 布尔 · 默认值为 `true`。示例为 `parquet.use-column-index=true`。
+`catalog/*.properties` · Iceberg 在 BE 配置，Hive 各角色一致配置 · 布尔 · 默认值为 `true`。示例为 `parquet.use-column-index=true`。
 
 ## Paimon 目录配置
 
@@ -1160,6 +1160,54 @@ FE 打开加密 PEM 私钥的口令。使用本机环境引用提供。
 <!-- doc:config catalog/*.properties -->
 
 默认 `true`。查询只引用 ROW 的部分字段时，Hive 可按需读取 Parquet 叶列。过滤条件和访问策略引用的字段一起读取。设为 `false` 时读取所需顶层列的完整结构。可用目录会话属性 `projection_pushdown_enabled` 覆盖。
+
+### `parquet.ignore-statistics`
+
+<!-- doc:config catalog/*.properties -->
+
+Hive 默认 `false`。设为 `true` 时，Worker 不用文件列条件排除 Parquet 行组和页。分区选择及 SQL 过滤仍然生效。
+
+### `parquet.use-bloom-filter`
+
+<!-- doc:config catalog/*.properties -->
+
+Hive 默认 `true`。文件带 Bloom 过滤器且条件为可精确比较的离散值时，Worker 可以跳过没有任何候选值的行组。
+
+### `parquet.small-file-threshold`
+
+<!-- doc:config catalog/*.properties -->
+
+Hive 默认 `3MB`，最大 `15MB`。文件不超过该值时一次读入，在本次打开期间复用。`0B` 关闭整文件预读。
+
+### `parquet.max-merge-distance`
+
+<!-- doc:config catalog/*.properties -->
+
+Hive 合并相邻读取时允许的最大间隙，默认 `1MB`。`0B` 仍可合并连续区间。
+
+### `parquet.max-buffer-size`
+
+<!-- doc:config catalog/*.properties -->
+
+Hive 合并多个 Parquet 读取范围时使用的大小上限，默认 `8MB`，至少 `1MB`。单个列块可以大于该值。
+
+### `parquet.footer-read-size`
+
+<!-- doc:config catalog/*.properties -->
+
+Hive 首次读取文件尾部的大小，默认 `48kB`，范围为 `8B` 至 `128MB`。若元数据不全，继续读取缺少的前段。
+
+### `parquet.max-footer-read-size`
+
+<!-- doc:config catalog/*.properties -->
+
+Hive 允许的页脚总大小，包括末尾的长度和文件标记。默认 `15MB`，超过时读取失败。
+
+### `parquet.max-page-read-size`
+
+<!-- doc:config catalog/*.properties -->
+
+Hive 允许的单个数据页或字典页解压后大小，默认 `500MB`，至少 `4MB`。读者在解压前检查页头声明的长度。
 
 ### `hive.parquet.use-column-names`
 

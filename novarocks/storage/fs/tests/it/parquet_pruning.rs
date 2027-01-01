@@ -1231,3 +1231,83 @@ fn leaf_footer_and_uncompressed_page_limits_fail_before_delivery() {
         );
     }
 }
+
+// An Arrow predicate sees a decoded projection. The physical leaf reader
+// cannot consume that callback: its caller still needs original INT96 values
+// and the repetition/definition levels of the selected records.
+#[test]
+fn a_single_matching_row_inside_every_page_candidate_does_not_imply_late_materialization() {
+    use novarocks_fs::ParquetLeafValues::Binary;
+    use parquet::arrow::ProjectionMask;
+    use parquet::arrow::arrow_reader::{
+        ArrowPredicateFn, ParquetRecordBatchReaderBuilder, RowFilter,
+    };
+    let keys = vec![0, 2, 0, 2, 1, 2, 0, 2, 0];
+    let texts = (0..keys.len())
+        .map(|i| format!("{i}:{}", "x".repeat(4096)))
+        .collect::<Vec<_>>();
+    let batch = RecordBatch::try_from_iter([
+        ("k", Arc::new(Int32Array::from(keys.clone())) as ArrayRef),
+        (
+            "wide",
+            Arc::new(StringArray::from_iter_values(&texts)) as ArrayRef,
+        ),
+    ])
+    .unwrap();
+    for dictionary in [false, true] {
+        let props = properties()
+            .set_data_page_row_count_limit(3)
+            .set_column_dictionary_enabled("wide".into(), dictionary)
+            .build();
+        let file = write_groups(std::slice::from_ref(&batch), props);
+        assert_eq!(
+            read_facts(&file)
+                .row_group(0)
+                .column(1)
+                .dictionary_page_offset()
+                .is_some(),
+            dictionary
+        );
+        let builder = ParquetRecordBatchReaderBuilder::try_new(file.clone()).unwrap();
+        let projection = ProjectionMask::leaves(builder.parquet_schema(), [0]);
+        let predicate = ArrowPredicateFn::new(projection, |input: RecordBatch| {
+            let k = input
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap();
+            Ok(BooleanArray::from_iter(k.iter().map(|v| v.map(|v| v == 1))))
+        });
+        let arrow = builder
+            .with_row_filter(RowFilter::new(vec![Box::new(predicate)]))
+            .build()
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(arrow, [batch.slice(4, 1)]);
+        let (fixture, _) = stored(&file);
+        let (batches, metrics) = raw_leaves(
+            &fixture,
+            request(&fixture, &[equal(0, 1)], true),
+            leaf_options(),
+            vec![1],
+        )
+        .unwrap();
+        assert_eq!(metrics.page_index_rows_pruned, 0);
+        assert_eq!(metrics.rows_decoded, 9);
+        let mut positions = Vec::new();
+        for batch in batches {
+            let Binary(values) = &batch.columns[0].values else {
+                panic!("expected physical binary")
+            };
+            for (offset, value) in values.iter().enumerate() {
+                let i = batch.first_row as usize + offset;
+                assert_eq!(value.data(), texts[i].as_bytes());
+                positions.push(i);
+            }
+        }
+        assert_eq!(positions, (0..9).collect::<Vec<_>>());
+        positions.retain(|&i| keys[i] == 1);
+        assert_eq!(positions, [4]);
+    }
+}

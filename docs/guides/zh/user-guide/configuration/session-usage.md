@@ -552,25 +552,25 @@ SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
 
 ### `parquet_max_read_block_row_count`
 
-<!-- doc:session Iceberg -->
+<!-- doc:session Iceberg | Hive -->
 
-`integer`，128 至 65536 行。公开基准为 `8192`，来源为部署 `parquet.max-read-block-row-count。控制 Parquet 单次读取块的行数。对宽表同时观察读取大小和内存。
+`integer`，128 至 65536 行。公开基准为 `8192`，来源为部署 `parquet.max-read-block-row-count`。控制 Parquet 单次读取块的行数。对宽表同时观察读取大小和内存。
 
 `SET SESSION lake.parquet_max_read_block_row_count = 4096` · `RESET SESSION lake.parquet_max_read_block_row_count`
 
 ### `parquet_max_read_block_size`
 
-<!-- doc:session Iceberg -->
+<!-- doc:session Iceberg | Hive -->
 
-`varchar`，非负数据量文本。公开基准为 `16MB`，来源为部署 `parquet.max-read-block-size。指定 Parquet 读取块大小。0B 能被记录，正常读数据使用正大小，配合行数限制观察。
+`varchar`，非负数据量文本。公开基准为 `16MB`，来源为部署 `parquet.max-read-block-size`。指定 Parquet 读取块大小。0B 能被记录，正常读数据使用正大小，配合行数限制观察。
 
 `SET SESSION lake.parquet_max_read_block_size = '8MB'` · `RESET SESSION lake.parquet_max_read_block_size`
 
 ### `parquet_use_column_index`
 
-<!-- doc:session Iceberg -->
+<!-- doc:session Iceberg | Hive -->
 
-`boolean`，true 或 false。没有固定公开值，来源为执行节点 `parquet.use-column-index。默认由执行节点配置决定。即使 SHOW SESSION 的 Default 为空也不能推定关闭。检查文件有无列索引和可利用的谓词。
+`boolean`，true 或 false。Hive 默认沿用目录的 `parquet.use-column-index`，未指定时为 `true`。Iceberg 默认由执行节点决定，SHOW SESSION 的 Default 为空时仍可能启用。检查文件有无列索引和可利用的谓词。
 
 `SET SESSION lake.parquet_use_column_index = false` · `RESET SESSION lake.parquet_use_column_index`
 
@@ -678,6 +678,24 @@ SHOW SESSION LIKE 'lake.incremental_refresh_enabled';
 <!-- doc:session Hive -->
 
 默认沿用 `hive.projection-pushdown-enabled`，未配置时为 `true`。用 `SET SESSION shop.projection_pushdown_enabled = false` 可对照整列读取结果。用 `RESET SESSION shop.projection_pushdown_enabled` 恢复 shop 的部署值。参见[嵌套字段](catalogs.md#读取嵌套字段)。
+
+### `parquet_ignore_statistics`
+
+<!-- doc:session Hive -->
+
+`boolean`，默认 `false`。检查文件统计是否影响读取时可临时开启，查询仍执行原过滤。 目录可用 `parquet.ignore-statistics` 指定默认值。
+
+### `parquet_use_bloom_filter`
+
+<!-- doc:session Hive -->
+
+`boolean`，默认 `true`。允许用 Bloom 过滤器排除行组。留在候选集中的行仍需判断。 目录可用 `parquet.use-bloom-filter` 指定默认值。
+
+### `parquet_small_file_threshold`
+
+<!-- doc:session Hive -->
+
+`varchar`，填带单位的数据量，最大 `15MB`。默认 `3MB`。例如 `SET SESSION shop.parquet_small_file_threshold = '0B'` 可观察分段读取。 目录可用 `parquet.small-file-threshold` 指定默认值。
 
 ### `parquet_use_column_names`
 

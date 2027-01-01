@@ -922,12 +922,12 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             )
         };
         Ok(vec![
-            PropertyDeclaration::catalog(pq::SESSION_IGNORE,T::Boolean,Some(V::Boolean(*ignore_statistics)),"Ignore Parquet statistics when pruning files",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::IGNORE)),
-            PropertyDeclaration::catalog(pq::SESSION_INDEX,T::Boolean,Some(V::Boolean(*index)),"Use Parquet page indexes to skip rows",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::INDEX)),
-            PropertyDeclaration::catalog(pq::SESSION_BLOOM,T::Boolean,Some(V::Boolean(*bloom)),"Use Parquet Bloom filters to skip row groups",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::BLOOM)),
-            PropertyDeclaration::catalog(pq::SESSION_BLOCK,T::Varchar,Some(V::Varchar(format!("{block}B"))),"Target maximum size of a decoded Parquet batch",false,|v| match v {V::Varchar(value) if pq::size(pq::BLOCK,value).is_some()=>Ok(()), _=>Err("Invalid Parquet data size".into())})?.with_default_source(Source::Deployment(pq::BLOCK)),
-            PropertyDeclaration::catalog(pq::SESSION_ROWS,T::Integer,Some(V::Integer(*rows)),"Maximum number of rows in a Parquet batch",false,|v| match v {V::Integer(n) if pq::row_count(*n).is_some()=>Ok(()), _=>Err("Expected 128 to 65536 rows".into())})?.with_default_source(Source::Deployment(pq::ROWS)),
-            PropertyDeclaration::catalog(pq::SESSION_SMALL,T::Varchar,Some(V::Varchar(format!("{small}B"))),"Read small Parquet files in a single request",false,|v| match v {V::Varchar(value) if pq::size(pq::SMALL,value).is_some()=>Ok(()), _=>Err("Invalid Parquet data size".into())})?.with_default_source(Source::Deployment(pq::SMALL)),
+            PropertyDeclaration::catalog(pq::SESSION_IGNORE,T::Boolean,Some(V::Boolean(*ignore_statistics)),"Ignore statistics from Parquet to allow querying files with corrupted or incorrect statistics",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::IGNORE)),
+            PropertyDeclaration::catalog(pq::SESSION_INDEX,T::Boolean,Some(V::Boolean(*index)),"Use Parquet column index",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::INDEX)),
+            PropertyDeclaration::catalog(pq::SESSION_BLOOM,T::Boolean,Some(V::Boolean(*bloom)),"Use Parquet Bloom filters",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::BLOOM)),
+            PropertyDeclaration::catalog(pq::SESSION_BLOCK,T::Varchar,Some(V::Varchar(format!("{block}B"))),"Parquet: Maximum size of a block to read",false,|v| match v {V::Varchar(value) if pq::size(pq::BLOCK,value).is_some()=>Ok(()), _=>Err("Invalid Parquet data size".into())})?.with_default_source(Source::Deployment(pq::BLOCK)),
+            PropertyDeclaration::catalog(pq::SESSION_ROWS,T::Integer,Some(V::Integer(*rows)),"Parquet: Maximum number of rows read in a batch",false,|v| match v {V::Integer(n) if pq::row_count(*n).is_some()=>Ok(()), _=>Err("Expected 128 to 65536 rows".into())})?.with_default_source(Source::Deployment(pq::ROWS)),
+            PropertyDeclaration::catalog(pq::SESSION_SMALL,T::Varchar,Some(V::Varchar(format!("{small}B"))),"Parquet: Size below which a parquet file will be read entirely",false,|v| match v {V::Varchar(value) if pq::size(pq::SMALL,value).is_some()=>Ok(()), _=>Err("Invalid Parquet data size".into())})?.with_default_source(Source::Deployment(pq::SMALL)),
             PropertyDeclaration::catalog(
                 SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT,
                 T::Varchar,

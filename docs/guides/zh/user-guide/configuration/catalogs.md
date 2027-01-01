@@ -93,6 +93,25 @@ SELECT * FROM shop.sales."orders$properties";
 
 `$partitions` 只适用于分区表，每个分区名返回一行，列类型与分区键一致。空分区也会出现。例如 `p=007` 和 `p=7` 的整数值都为 7，查询保留两行。`$properties` 返回一行，列名来自 HMS 表参数，值为原始字符串。两种表都无需打开 Hive 数据文件。若目录把查询转给 Iceberg，`$partitions` 则按 Iceberg 快照返回文件聚合。
 
+### 检查 Hive 的 Parquet 读取
+
+在能按原值比较的普通列上，Worker 先用行组统计排除不匹配的行组。离散值还可使用 Bloom 过滤器，全部数据页都用字典编码的列可检查字典。允许 NULL 且行组可能含 NULL 时，仅凭字典或 Bloom 中没有某个值无法排除这个行组。
+
+列索引给出各页的取值范围，偏移索引给出页所在的文件位置和起始行。不同列的页边界可以不同，读者只保留所有条件都可能命中的行区间。例如一列的候选行为 0 到 39，另一列为 25 到 69，交集为 25 到 39。这 15 行还要经过原 SQL 过滤。缺少一列的索引时，其他列仍可缩小范围。
+
+排查时可在同一目录和同一组文件上依次执行下面的语句。对比查询结果、读取字节和请求数。小文件通常一次读完，少解码几页不一定减少请求。
+
+```sql
+SET SESSION shop.parquet_small_file_threshold = '0B';
+SELECT amount FROM shop.sales.items WHERE amount = 32;
+SET SESSION shop.parquet_use_column_index = false;
+SELECT amount FROM shop.sales.items WHERE amount = 32;
+RESET SESSION shop.parquet_use_column_index;
+RESET SESSION shop.parquet_small_file_threshold;
+```
+
+要停用包括行组统计在内的文件列裁剪，可以设置 `shop.parquet_ignore_statistics = true`。这不会跳过文件格式检查。Hive 当前按候选行区间一起解码请求的列。过滤后只剩一行时，宽列也可能已经解码了整个区间。暂不支持 `parquet.selected-positions-pushdown-enabled`、`parquet.experimental.vectorized-decoding.enabled` 和会话属性 `parquet_vectorized_decoding_enabled`，请省略这些设置。
+
 ### 读取嵌套字段
 
 假设表声明 `customer ROW(id BIGINT, city VARCHAR)`，旧分区只有 `id INT`。文件的三行分别是 NULL、编号为 7 的客户、编号为 NULL 的客户。
