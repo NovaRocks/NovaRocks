@@ -238,9 +238,23 @@ fn sealed_fe_catalog_registry_keeps_connector_properties_separate() {
                 &config.session_defaults(),
             )
             .unwrap();
-        assert_eq!(hive.declarations().count(), 5);
+        assert_eq!(hive.declarations().count(), 9);
+        for size in ["max_split_size", "parquet_max_split_size"] {
+            assert!(hive.prepare_header(catalog, size, "3kB").is_ok());
+            assert!(hive.prepare_header(catalog, size, "0B").is_err());
+        }
+        for weight in ["0", "1.001", "NaN", "Infinity"] {
+            assert!(
+                hive.prepare_header(catalog, "minimum_assigned_split_weight", weight)
+                    .is_err()
+            );
+        }
         let schemas = "query_partition_filter_required_schemas";
         for name in [
+            "max_split_size",
+            "parquet_max_split_size",
+            "size_based_split_weights_enabled",
+            "minimum_assigned_split_weight",
             "ignore_absent_partitions",
             "query_partition_filter_required",
             schemas,

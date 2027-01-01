@@ -20,9 +20,13 @@
 | [`hive.domain-compaction-threshold`](connector-keys.md#hivedomain-compaction-threshold) | coordinator, worker | supported |
 | [`hive.iceberg-catalog-name`](connector-keys.md#hiveiceberg-catalog-name) | coordinator, worker | supported |
 | [`hive.ignore-absent-partitions`](connector-keys.md#hiveignore-absent-partitions) | coordinator, worker | supported |
+| [`hive.max-outstanding-splits`](connector-keys.md#hivemax-outstanding-splits) | coordinator, worker | supported |
+| [`hive.max-outstanding-splits-size`](connector-keys.md#hivemax-outstanding-splits-size) | coordinator, worker | supported |
 | [`hive.max-partitions-for-eager-load`](connector-keys.md#hivemax-partitions-for-eager-load) | coordinator, worker | supported |
 | [`hive.max-partitions-per-scan`](connector-keys.md#hivemax-partitions-per-scan) | coordinator, worker | supported |
 | [`hive.max-split-iterator-threads`](connector-keys.md#hivemax-split-iterator-threads) | coordinator, worker | supported |
+| [`hive.max-split-size`](connector-keys.md#hivemax-split-size) | coordinator, worker | supported |
+| [`hive.max-splits-per-second`](connector-keys.md#hivemax-splits-per-second) | coordinator, worker | supported |
 | [`hive.metastore`](connector-keys.md#hivemetastore) | coordinator, worker | supported |
 | [`hive.metastore-timeout`](connector-keys.md#hivemetastore-timeout) | coordinator, worker | mapped |
 | [`hive.metastore.authentication.type`](connector-keys.md#hivemetastoreauthenticationtype) | coordinator, worker | supported |
@@ -75,6 +79,8 @@
 | [`hive.metastore.uri`](connector-keys.md#hivemetastoreuri) | coordinator | required |
 | [`hive.metastore.username`](connector-keys.md#hivemetastoreusername) | coordinator | supported |
 | [`hive.metastore.username`](connector-keys.md#hivemetastoreusername) | coordinator | supported |
+| [`hive.minimum-assigned-split-weight`](connector-keys.md#hiveminimum-assigned-split-weight) | coordinator, worker | supported |
+| [`hive.parquet.max-split-size`](connector-keys.md#hiveparquetmax-split-size) | coordinator, worker | supported |
 | [`hive.partition-projection-enabled`](connector-keys.md#hivepartition-projection-enabled) | coordinator, worker | supported |
 | [`hive.query-partition-filter-required`](connector-keys.md#hivequery-partition-filter-required) | coordinator, worker | supported |
 | [`hive.query-partition-filter-required-schemas`](connector-keys.md#hivequery-partition-filter-required-schemas) | coordinator, worker | supported |
@@ -82,6 +88,7 @@
 | [`hive.s3-glacier-filter`](connector-keys.md#hives3-glacier-filter) | coordinator, worker | supported |
 | [`hive.s3.storage-class-filter`](connector-keys.md#hives3storage-class-filter) | coordinator, worker | mapped |
 | [`hive.security`](connector-keys.md#hivesecurity) | coordinator, worker | supported |
+| [`hive.size-based-split-weights-enabled`](connector-keys.md#hivesize-based-split-weights-enabled) | coordinator, worker | supported |
 | [`hive.split-loader-concurrency`](connector-keys.md#hivesplit-loader-concurrency) | coordinator, worker | supported |
 | [`hive.timestamp-precision`](connector-keys.md#hivetimestamp-precision) | coordinator, worker | supported |
 | [`iceberg.add-files-procedure.enabled`](connector-keys.md#icebergadd-files-procedureenabled) | coordinator | supported |

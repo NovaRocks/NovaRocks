@@ -62,6 +62,7 @@ Its production runtime is the NovaRocks FE/BE role model:
   - Hive 投影分区按同一扫描的压缩域和时间边界生成原名，恢复模板位置后走常规文件授权。见 `novarocks/connector/hive/src/read/partition/projection.rs` 和 ADR-0491。
   - Hive 的普通目录和 Symlink 目标在 `novarocks/connector/hive/src/read/splits/` 按实际父目录筛选。S3 归档属性来自同一页对象响应。清单按行保留重复引用，见 ADR-0492。
   - Hive 按候选分区名分批请求详情，按单项取出计扫描上限。等待和关闭沿用 SplitSupply。并发目录游标受扫描与目录实例两个范围的限制，见 ADR-0493。
+  - Hive 在 `novarocks/connector/hive/src/read/splits/` 按文件描述限制队列，借出后按 Parquet 上限切段。调度权重按通用大小计算，Worker 实际取走后释放，见 ADR-0494。
   - FE 在逻辑改写后按扫描取得 Hive 分区选择。完整清单可确认分区域，延迟来源按压缩域从头重放。强制过滤检查最终扫描，装载上限按取出的分区详情计数，见 `novarocks/connector/hive/src/read/partition/selection.rs` 与 ADR-0490。
   - Hive 静态目录由 FE 按本地 HMS 配置发现库、表和列。固定 HMS 身份不改变 SQL 用户权限。普通 Parquet 表由 FE 默认列举顶层文件，BE 以本地身份按范围读，行组归属取首个物理列块的有效起点。分区按 HMS 原名取详情，按各自的真实位置与格式读取，日期、整数或字符串分区值按实际行数补入。当前文件数据列限 BIGINT 和 STRING，不开放写入。见 `novarocks/connector/hive/src/{discovery,columns,read}.rs`、`read/{partition,splits,pages}.rs` 和 ADR-0484 至 ADR-0486。
   - Iceberg REST 由 `novarocks/connector/iceberg/src/catalog/rest/names.rs` 按身份解析远端名称。

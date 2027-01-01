@@ -81,6 +81,8 @@ pub(crate) struct Table {
     #[serde(skip)]
     partitions: Option<Arc<partition::Prepared>>,
     #[serde(skip)]
+    splittable: bool,
+    #[serde(skip)]
     blocked: bool,
     columns: Vec<FieldRead>,
     row_count: String,
@@ -210,6 +212,8 @@ impl Table {
             id: uuid::Uuid::now_v7().into_bytes(),
             directory,
             recursive: catalog.recursive,
+            splittable: keys.is_empty() && splits::can_split(original.parameters.as_ref(), sd)?,
+
             partitions,
             blocked: partition::blocked(original.parameters.as_ref()),
             columns,
@@ -320,6 +324,8 @@ impl Table {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Split {
+    #[serde(with = "splits::weight")]
+    weight: SplitWeight,
     modified_ms: i64,
     partition: Option<partition::Selected>,
     id: Id,
@@ -337,6 +343,9 @@ impl std::fmt::Debug for Split {
     }
 }
 impl ConnectorSplit for Split {
+    fn split_weight(&self) -> SplitWeight {
+        self.weight
+    }
     fn retained_size_in_bytes(&self) -> u64 {
         (size_of::<Self>()
             + self.path.len()

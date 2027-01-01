@@ -10,24 +10,100 @@ use std::collections::BTreeMap;
 use std::task::{Context, Poll, Waker};
 use tokio::sync::{SemaphorePermit, watch};
 
-// HiveConfig.getParquetMaxSplitSize and HiveSplitSource in Trino 484.
-const PARQUET_SPLIT_BYTES: u64 = 120 * 1024 * 1024;
+use crate::properties::{
+    SESSION_MIN_WEIGHT, SESSION_PARQUET_SIZE, SESSION_SIZE, SESSION_WEIGHTED, SplitSettings,
+    split_size, valid_weight,
+};
+use novarocks_hive_metastore::Parameters;
+mod rate;
+use rate::Rate;
 
-fn length(remaining: u64) -> u64 {
-    if remaining <= PARQUET_SPLIT_BYTES {
+pub(super) const HEADER: &str = "skip.header.line.count";
+pub(super) const FOOTER: &str = "skip.footer.line.count";
+pub(super) fn can_split(table: Option<&Parameters>, storage: &Storage) -> Result<bool, Error> {
+    let serde = storage.serde.as_ref().and_then(|s| s.parameters.as_ref());
+    allow_ranges(table, serde)
+}
+
+fn allow_ranges(table: Option<&Parameters>, serde: Option<&Parameters>) -> Result<bool, Error> {
+    let count = |key: &str| match table
+        .and_then(|p| p.get(key))
+        .or_else(|| serde.and_then(|p| p.get(key)))
+    {
+        None => Ok(0),
+        Some(raw) => raw
+            .parse::<i32>()
+            .ok()
+            .filter(|n| *n >= 0)
+            .ok_or_else(|| bad_metadata("Invalid Hive header or footer count")),
+    };
+    Ok(count(FOOTER)? == 0 && count(HEADER)? <= 1)
+}
+
+pub(super) mod weight {
+    use super::*;
+    pub(crate) fn serialize<S: serde::Serializer>(
+        weight: &SplitWeight,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u64(weight.raw_value())
+    }
+    pub(crate) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<SplitWeight, D::Error> {
+        SplitWeight::try_from_raw(u64::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
+impl SplitSettings {
+    fn resolve(self, session: &ConnectorSession) -> Result<Self, Error> {
+        let size = |name, default| match session.property(name) {
+            Some(ConnectorValue::Varchar(text)) => split_size(text).ok_or_else(invalid),
+            None => Ok(default),
+            _ => Err(invalid()),
+        };
+        Ok(Self {
+            general: size(SESSION_SIZE, self.general)?,
+            parquet: size(SESSION_PARQUET_SIZE, self.parquet)?,
+            weighted: match session.property(SESSION_WEIGHTED) {
+                Some(ConnectorValue::Boolean(value)) => *value,
+                None => self.weighted,
+                _ => return Err(invalid()),
+            },
+            minimum: match session.property(SESSION_MIN_WEIGHT) {
+                Some(ConnectorValue::Double(value)) if valid_weight(*value) => *value,
+                None => self.minimum,
+                _ => return Err(invalid()),
+            },
+        })
+    }
+
+    fn weight(self, length: u64) -> Result<SplitWeight, Error> {
+        if !self.weighted {
+            return Ok(SplitWeight::STANDARD);
+        }
+        SplitWeight::from_proportion((length as f64 / self.general as f64).clamp(self.minimum, 1.0))
+    }
+}
+
+fn length(remaining: u64, bound: u64) -> u64 {
+    if remaining <= bound {
         remaining
-    } else if remaining <= 2 * PARQUET_SPLIT_BYTES {
+    } else if remaining <= bound.saturating_mul(2) {
         remaining / 2
     } else {
-        PARQUET_SPLIT_BYTES
+        bound
     }
 }
 mod listing;
+mod queue;
+use queue::Queue;
 mod symlink;
 use crate::properties::SESSION_IGNORE_ABSENT;
 use listing::{prefix, visible};
 use novarocks_connector_types::ConnectorValue;
 struct File {
+    splittable: bool,
     partition: Option<partition::Selected>,
     path: String,
     size: u64,
@@ -35,11 +111,17 @@ struct File {
     start: u64,
 }
 impl File {
-    fn take(&mut self, id: Id) -> Split {
+    fn take(&mut self, id: Id, settings: SplitSettings) -> Result<Split, Error> {
         let start = self.start;
-        let length = length(self.size - start);
+        let remaining = self.size - start;
+        let length = if self.splittable {
+            length(remaining, settings.parquet)
+        } else {
+            remaining
+        };
         self.start += length;
-        Split {
+        Ok(Split {
+            weight: settings.weight(length)?,
             partition: self.partition.clone(),
             id,
             path: self.path.clone(),
@@ -47,7 +129,7 @@ impl File {
             modified_ms: self.modified_ms,
             start,
             length,
-        }
+        })
     }
 }
 impl Split {
@@ -72,6 +154,7 @@ impl Split {
 }
 
 struct Feedback {
+    partitions: Arc<partition::Prepared>,
     columns: BTreeMap<Key, String>,
     current: watch::Sender<TupleDomain<String>>,
 }
@@ -81,7 +164,9 @@ struct Source {
     runtime: tokio::runtime::Handle,
     id: Id,
     files: Option<BoxStream<'static, Result<File, Error>>>,
-    file: Option<File>,
+    queue: Queue,
+    settings: SplitSettings,
+    rate: Option<Rate>,
     stop: FileCancellation,
     failure: Option<Error>,
     waiting: Option<Waker>,
@@ -90,7 +175,9 @@ impl Source {
     fn stop(&mut self) {
         self.stop.cancel();
         self.files = None;
-        self.file = None;
+        self.feedback = None;
+        self.queue.clear();
+        self.rate = None;
         if let Some(waker) = self.waiting.take() {
             waker.wake();
         }
@@ -106,19 +193,11 @@ impl Source {
         if max == 0 {
             return Poll::Ready(Err(invalid()));
         }
-        let mut splits = Vec::new();
-        while splits.len() < max {
+        while self.queue.has_space() {
             let Some(stream) = self.files.as_mut() else {
                 break;
             };
             self.stop.check()?;
-            if let Some(file) = self.file.as_mut() {
-                splits.push(file.take(self.id));
-                if file.start == file.size {
-                    self.file = None;
-                }
-                continue;
-            }
             // The split scheduler polls on a connector thread. Object listing
             // needs the owning FE reactor for both HTTP and request deadlines.
             let next = {
@@ -126,13 +205,32 @@ impl Source {
                 stream.as_mut().poll_next(cx)
             };
             match next {
-                Poll::Ready(Some(result)) => self.file = Some(result?),
+                Poll::Ready(Some(result)) => self.queue.push(result?)?,
                 Poll::Ready(None) => self.files = None,
-                Poll::Pending if splits.is_empty() => return Poll::Pending,
+                Poll::Pending if self.queue.len() == 0 => return Poll::Pending,
                 Poll::Pending => break,
             }
         }
-        Poll::Ready(Ok(ConnectorSplitBatch::new(splits, self.files.is_none())))
+        let mut count = max.min(self.queue.len());
+        if count > 0
+            && let Some(rate) = &mut self.rate
+        {
+            self.stop.check()?;
+            let _entered = self.runtime.enter();
+            count = std::task::ready!(rate.poll(cx, count));
+        }
+        let splits = self.queue.borrow(count, |file| {
+            self.stop.check()?;
+            if let (Some(feedback), Some(part)) = (&self.feedback, &file.partition)
+                && !feedback
+                    .partitions
+                    .allows(part, &feedback.current.borrow())?
+            {
+                return Ok(None);
+            }
+            file.take(self.id, self.settings).map(Some)
+        })?;
+        Poll::Ready(Ok(ConnectorSplitBatch::new(splits, self.is_finished())))
     }
 }
 impl TypedConnectorSplitSource<Runtime> for Source {
@@ -181,8 +279,11 @@ impl TypedConnectorSplitSource<Runtime> for Source {
         }
         result
     }
+    fn profile_snapshot(&self) -> SplitSourceProfile {
+        self.queue.profile
+    }
     fn is_finished(&self) -> bool {
-        self.files.is_none() && self.failure.is_none()
+        self.files.is_none() && self.queue.len() == 0 && self.failure.is_none()
     }
     fn close(&mut self) -> Result<(), Error> {
         self.stop();
@@ -221,6 +322,7 @@ fn directory<'a>(
             Some(p) => &p.directory,
             None => table.directory.as_ref().ok_or_else(invalid)?,
         };
+        let splittable = selected.as_ref().map_or(table.splittable, |part|part.splittable);
         let mut entries = match directory {
             Directory::Data(root) => listing::files(listing, request, root, table.recursive, ignore_absent, stop),
             Directory::Symlink(root) => symlink::files(listing, request, root, stop),
@@ -233,7 +335,7 @@ fn directory<'a>(
             stop.check()?;
             let listing::Status { path, size, modified_ms } = entry?;
             if size > 0 {
-                yield File { path, size, modified_ms, start: 0, partition: selected.clone() };
+                yield File { splittable, path, size, modified_ms, start: 0, partition: selected.clone() };
             }
         }
     })
@@ -305,14 +407,18 @@ impl TypedConnectorSplitManager for Runtime {
             };
             let stop = FileCancellation::from_connector_request(request);
             let (current, filter) = watch::channel(TupleDomain::all());
-            let feedback = table
-                .partitions
-                .as_ref()
-                .map(|partitions| partitions.filter_columns(table.id, dynamic_filter_columns))
-                .filter(|columns| !columns.is_empty())
-                .map(|columns| Feedback { columns, current });
+            let feedback = table.partitions.as_ref().and_then(|partitions| {
+                let columns = partitions.filter_columns(table.id, dynamic_filter_columns);
+                (!columns.is_empty()).then(|| Feedback {
+                    partitions: partitions.clone(),
+                    columns,
+                    current,
+                })
+            });
             Ok(Box::new(Source {
                 feedback,
+                settings: listing.loaders.splits.resolve(session)?,
+                rate: listing.loaders.rate.map(Rate::new),
                 runtime: listing.runtime.clone(),
                 id: table.id,
                 files: Some(files(
@@ -323,7 +429,7 @@ impl TypedConnectorSplitManager for Runtime {
                     stop.clone(),
                     filter,
                 )),
-                file: None,
+                queue: Queue::new(listing.loaders.outstanding, listing.loaders.buffer_bytes),
                 stop,
                 failure: None,
                 waiting: None,

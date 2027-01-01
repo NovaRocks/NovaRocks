@@ -7,6 +7,7 @@ use novarocks_connector_types::{ConnectorValue as Value, Domain, TupleDomain};
 
 pub(super) fn plan(ty: KeyType) -> Plan {
     Plan {
+        line_settings: Default::default(),
         schema: "sales".into(),
         table: "orders".into(),
         data: vec![],

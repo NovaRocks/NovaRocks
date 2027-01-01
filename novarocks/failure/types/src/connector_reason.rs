@@ -137,6 +137,31 @@ impl FailureProjection for HivePartitionLimit {
     }
 }
 
+/// A Hive source exceeded its per-scan limit on queued metadata.
+pub const HIVE_EXCEEDED_SPLIT_BUFFERING_LIMIT: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(81).unwrap());
+
+#[derive(Debug)]
+pub struct HiveSplitBufferingLimit {
+    pub bytes: u64,
+    pub limit: u64,
+}
+impl std::fmt::Display for HiveSplitBufferingLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Hive split buffering requires {} bytes, exceeding the limit of {} bytes",
+            self.bytes, self.limit
+        )
+    }
+}
+impl std::error::Error for HiveSplitBufferingLimit {}
+impl FailureProjection for HiveSplitBufferingLimit {
+    fn failure_fact(&self) -> FailureFact {
+        FailureFact::new(FailureClass::Data, HIVE_EXCEEDED_SPLIT_BUFFERING_LIMIT)
+    }
+}
+
 /// A requested partition name was listed earlier but no longer resolves.
 pub const HIVE_PARTITION_DROPPED_DURING_QUERY: FailureReason =
     FailureReason::new(domain::CONNECTOR, NonZeroU16::new(80).unwrap());

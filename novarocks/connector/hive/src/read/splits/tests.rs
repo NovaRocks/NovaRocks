@@ -3,6 +3,13 @@
 //! Check raw paths, split boundaries and asynchronous delivery before dispatch.
 use super::*;
 
+const SETTINGS: SplitSettings = SplitSettings {
+    general: 64 << 20,
+    parquet: 120 << 20,
+    weighted: true,
+    minimum: 0.05,
+};
+
 #[test]
 fn visible_objects_are_relative_to_the_unmodified_root() {
     let root = prefix("s3a://bucket/_data//");
@@ -20,6 +27,7 @@ fn visible_objects_are_relative_to_the_unmodified_root() {
 fn split_ranges_are_contiguous_and_share_the_tail() {
     let mb = 1024 * 1024;
     let mut file = File {
+        splittable: true,
         partition: None,
         path: "s3://bucket/part".into(),
         size: 300 * mb + 1,
@@ -28,7 +36,7 @@ fn split_ranges_are_contiguous_and_share_the_tail() {
     };
     let mut start = 0;
     for len in [120 * mb, 90 * mb, 90 * mb + 1] {
-        let split = file.take([7; 16]);
+        let split = file.take([7; 16], SETTINGS).unwrap();
         assert_eq!(
             (split.start, split.length, split.modified_ms),
             (start, len, 72)
@@ -36,9 +44,11 @@ fn split_ranges_are_contiguous_and_share_the_tail() {
         start += len;
     }
     assert_eq!(start, file.size);
-    assert_eq!(length(1), 1);
-    assert_eq!(length(120 * mb), 120 * mb);
-    assert_eq!(length(120 * mb + 1), 60 * mb);
+    let first = length(15, 10);
+    assert_eq!((first, length(15 - first, 10)), (7, 8));
+    assert_eq!(length(1, SETTINGS.parquet), 1);
+    assert_eq!(length(120 * mb, SETTINGS.parquet), 120 * mb);
+    assert_eq!(length(120 * mb + 1, SETTINGS.parquet), 60 * mb);
 }
 
 #[test]
@@ -59,7 +69,9 @@ fn listing_uses_the_coordinator_reactor_on_a_plain_connector_thread() {
         runtime: handle,
         id: [0; 16],
         files: Some(Box::pin(files)),
-        file: None,
+        settings: SETTINGS,
+        rate: None,
+        queue: Queue::new(3, 1024 * 1024),
         stop: FileCancellation::new(),
         failure: None,
         waiting: None,
@@ -99,7 +111,9 @@ fn source(files: BoxStream<'static, Result<File, Error>>) -> Source {
         runtime: tokio::runtime::Handle::current(),
         id: [0; 16],
         files: Some(files),
-        file: None,
+        settings: SETTINGS,
+        rate: None,
+        queue: Queue::new(3, 1024 * 1024),
         stop: FileCancellation::new(),
         failure: None,
         waiting: None,
@@ -109,6 +123,7 @@ fn source(files: BoxStream<'static, Result<File, Error>>) -> Source {
 
 fn single(path: &str) -> File {
     File {
+        splittable: true,
         partition: None,
         path: path.into(),
         size: 1,
@@ -193,6 +208,185 @@ async fn a_pending_tail_allows_delivery_and_its_failure_is_retained_until_close(
         );
         assert!(!source.is_finished());
     }
+    source.close().unwrap();
+    assert!(source.is_finished());
+}
+
+#[test]
+fn metadata_limit_counts_exactly_one_charge_until_the_last_range_or_discard() {
+    let mut long = single("long");
+    long.size = 150 * 1024 * 1024;
+    let short = single("bb");
+    let limit = long.retained_bytes() + short.retained_bytes();
+    let mut queue = Queue::new(3, limit);
+    queue.push(long).unwrap();
+    queue.push(short).unwrap();
+    let take = |file: &mut File| file.take([0; 16], SETTINGS).map(Some);
+    let first = queue.borrow(1, take).unwrap();
+    assert_eq!(first[0].length, 75 * 1024 * 1024);
+    let discarded = queue.borrow(1, |_| Ok(None)).unwrap();
+    assert!(discarded.is_empty());
+    let error = queue.push(single("bbb")).unwrap_err();
+    assert!(error.message().contains(&(limit + 1).to_string()));
+    queue.push(single("bb")).unwrap();
+    let last = queue.borrow(2, take).unwrap();
+    assert_eq!(
+        (last[0].start, last[0].length),
+        (75 * 1024 * 1024, 75 * 1024 * 1024)
+    );
+    queue.push(single("long")).unwrap();
+    queue.push(single("bb")).unwrap();
+    assert_eq!(queue.profile.files_pruned, 1);
+    assert_eq!(queue.profile.files_expanded, 2);
+    assert_eq!(queue.profile.splits_emitted, 3);
+}
+
+#[tokio::test]
+async fn count_limit_resumes_the_producer_only_after_finishing_a_file() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let pulled = Arc::new(AtomicUsize::new(0));
+    let calls = pulled.clone();
+    let mut long = single("long");
+    long.size = 150 * 1024 * 1024;
+    let mut source = source(Box::pin(
+        futures::stream::iter([Ok(long), Ok(single("short"))]).inspect(move |_| {
+            calls.fetch_add(1, Ordering::Relaxed);
+        }),
+    ));
+    source.queue = Queue::new(1, 1024 * 1024);
+    for (path, count) in [("long", 1), ("long", 1), ("short", 2)] {
+        let batch = futures::future::poll_fn(|cx| source.poll(cx, 10))
+            .await
+            .unwrap();
+        assert_eq!(batch.splits().len(), 1);
+        assert_eq!(batch.splits()[0].path, path);
+        assert_eq!(pulled.load(Ordering::Relaxed), count);
+        assert!(!source.is_finished());
+    }
+    let end = futures::future::poll_fn(|cx| source.poll(cx, 10))
+        .await
+        .unwrap();
+    assert!(end.no_more_splits() && end.is_empty());
+}
+
+#[test]
+fn range_weights_use_the_general_size_and_round_up_after_clamping() {
+    use std::time::SystemTime;
+    let session = ConnectorSession::try_new("q", "u", "UTC", "en", SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .try_with_properties(BTreeMap::from([
+            (SESSION_SIZE.into(), ConnectorValue::Varchar("1000B".into())),
+            (
+                SESSION_PARQUET_SIZE.into(),
+                ConnectorValue::Varchar("101B".into()),
+            ),
+            (SESSION_MIN_WEIGHT.into(), ConnectorValue::Double(0.06)),
+            (SESSION_WEIGHTED.into(), ConnectorValue::Boolean(true)),
+        ]))
+        .unwrap();
+    let settings = SETTINGS.resolve(&session).unwrap();
+    let mut file = single("uneven");
+    file.size = 250;
+    for (len, weight) in [(101, 11), (74, 8), (75, 8)] {
+        let split = file.take([4; 16], settings).unwrap();
+        assert_eq!(
+            (split.length, split.split_weight().raw_value()),
+            (len, weight)
+        );
+    }
+    assert_eq!(settings.weight(1).unwrap().raw_value(), 6);
+    assert_eq!(settings.weight(1010).unwrap(), SplitWeight::STANDARD);
+    assert_eq!(
+        SplitSettings {
+            weighted: false,
+            ..settings
+        }
+        .weight(1)
+        .unwrap(),
+        SplitWeight::STANDARD
+    );
+    let mut whole = single("whole");
+    whole.size = 499;
+    whole.splittable = false;
+    let split = whole.take([4; 16], settings).unwrap();
+    assert_eq!((split.length, split.split_weight().raw_value()), (499, 50));
+}
+
+#[test]
+fn header_and_footer_come_from_table_then_selected_serde() {
+    let mut table = Parameters::new();
+    let serde = Parameters::from([(HEADER.into(), "2".into()), (FOOTER.into(), "1".into())]);
+    assert!(allow_ranges(None, None).unwrap());
+    assert!(!allow_ranges(None, Some(&serde)).unwrap());
+    table.insert(HEADER.into(), "1".into());
+    assert!(!allow_ranges(Some(&table), Some(&serde)).unwrap());
+    table.insert(FOOTER.into(), "0".into());
+    assert!(allow_ranges(Some(&table), Some(&serde)).unwrap());
+    table.insert(HEADER.into(), "2".into());
+    assert!(!allow_ranges(Some(&table), None).unwrap());
+    for bad in ["x", "-1", "2147483648"] {
+        table.insert(HEADER.into(), bad.into());
+        assert!(allow_ranges(Some(&table), None).is_err());
+    }
+}
+
+#[tokio::test]
+async fn closing_a_rate_wait_discards_the_charged_remainder() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Notify(AtomicBool);
+    impl std::task::Wake for Notify {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let notify = Arc::new(Notify(AtomicBool::new(false)));
+    let waker = Waker::from(notify.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut file = single("paused");
+    file.size = 150 << 20;
+    let mut source = source(Box::pin(futures::stream::iter([Ok(file)])));
+    source.rate = Some(Rate::new(1));
+    let all = DynamicFilterSnapshot::all_complete();
+    assert!(
+        matches!(source.poll_next_batch(&mut cx,10,&all),Poll::Ready(Ok(b)) if b.splits().len()==1 && !b.no_more_splits())
+    );
+    assert!(source.poll_next_batch(&mut cx, 10, &all).is_pending());
+    assert_eq!(source.queue.len(), 1);
+    source.close().unwrap();
+    assert!(source.rate.is_none() && source.is_finished());
+    assert!(notify.0.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn a_filtered_borrow_charges_a_permit_and_keeps_the_next_file_pending() {
+    let selected = partition::Selected {
+        name: "p=07".into(),
+        directory: Directory::Data("s3://bucket/p=07".into()),
+        values: Default::default(),
+        splittable: true,
+    };
+    let files = ["a", "b"].map(|path| {
+        Ok(File {
+            partition: Some(selected.clone()),
+            ..single(path)
+        })
+    });
+    let mut source = source(Box::pin(futures::stream::iter(files)));
+    let (current, _) = watch::channel(TupleDomain::all());
+    source.feedback = Some(Feedback {
+        current,
+        columns: BTreeMap::from([(Key(source.id, Some(0)), "p".into())]),
+        partitions: Arc::new(partition::Prepared::queued_integer(&selected.name)),
+    });
+    source.rate = Some(Rate::new(1));
+    let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+    let none = DynamicFilterSnapshot::new(TupleDomain::none(), true);
+    assert!(
+        matches!(source.poll_next_batch(&mut cx,10,&none),Poll::Ready(Ok(b)) if b.is_empty() && !b.no_more_splits())
+    );
+    assert_eq!(source.profile_snapshot().files_pruned, 1);
+    assert_eq!(source.queue.len(), 1);
+    assert!(source.poll_next_batch(&mut cx, 10, &none).is_pending());
     source.close().unwrap();
     assert!(source.is_finished());
 }

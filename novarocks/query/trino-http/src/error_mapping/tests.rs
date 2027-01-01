@@ -727,6 +727,27 @@ fn execution(reason: QueryFailureReason) -> QueryExecutionError {
     ))
 }
 #[test]
+fn hive_buffer_limit_keeps_the_original_public_byte_counts() {
+    use novarocks_failure_types::FailureProjection;
+    let source =
+        novarocks_connector_types::ConnectorError::hive_split_buffering_limit(1048577, 1048576);
+    let detail = source.public_failure_detail().unwrap();
+    let error = QueryExecutionError::from_execution(ExecutionFailureInput::new(
+        source.failure_fact(),
+        SafeDetail::truncating(detail),
+        ExecutionFailureSite::Coordinator,
+    ));
+    let projected = query_error(TrinoErrorSource::Execution {
+        error: &error,
+        sql: "SELECT * FROM shop.sales.items",
+    });
+    assert_eq!(projected.error_code, 0x0100_0026);
+    assert_eq!(projected.error_name, "HIVE_EXCEEDED_SPLIT_BUFFERING_LIMIT");
+    assert_eq!(projected.error_type, "USER_ERROR");
+    assert_eq!(projected.message, detail);
+}
+
+#[test]
 fn open_iceberg_partition_limit_projects_the_typed_counts() {
     use novarocks_failure_types::{
         FailureClass, FailureFact, ResourceDimension, ResourceFacts, ResourceScope,

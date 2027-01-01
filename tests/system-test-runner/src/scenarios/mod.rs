@@ -46,6 +46,7 @@ mod hive_partition_requests;
 mod hive_read_authorization;
 mod hive_redirection;
 mod hive_scan_fixture;
+mod hive_split_pressure;
 mod hive_storage_roles;
 mod iceberg_cache_affinity;
 mod iceberg_complex_defaults;
@@ -210,6 +211,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<hive_read_authorization::Authorization>::default());
     scenarios.push(Box::<hive_file_discovery::HiveFileDiscovery>::default());
     scenarios.push(Box::<hive_incremental_splits::HiveIncrementalSplits>::default());
+    scenarios.push(Box::<hive_split_pressure::HiveSplitPressure>::default());
     scenarios.push(Box::<hive_parquet_scan::HiveParquetScan>::default());
     scenarios.push(Box::<hive_partition_access::HivePartitionAccess>::default());
     scenarios.push(Box::<hive_partition_projection::HivePartitionProjection>::default());

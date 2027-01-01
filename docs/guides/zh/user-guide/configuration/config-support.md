@@ -85,9 +85,13 @@
 | `hive.domain-compaction-threshold` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Range count above which to simplify a column domain |
 | `hive.iceberg-catalog-name` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Catalog for Iceberg tables |
 | `hive.ignore-absent-partitions` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Ignore missing partition directories |
+| `hive.max-outstanding-splits` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Number of queued Hive split descriptors per scan |
+| `hive.max-outstanding-splits-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum retained size of queued Hive split descriptors per scan |
 | `hive.max-partitions-for-eager-load` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum partitions retained during planning |
 | `hive.max-partitions-per-scan` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum partitions loaded per scan |
 | `hive.max-split-iterator-threads` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Concurrent split loading operations per Hive catalog |
+| `hive.max-split-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | General split size used to normalize Hive split weights |
+| `hive.max-splits-per-second` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum Hive split delivery rate per scan |
 | `hive.metastore` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Only the Thrift metastore is supported |
 | `hive.metastore-cache-maximum-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.metastore-cache-ttl` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
@@ -167,6 +171,7 @@
 | `hive.metastore.uri` | `catalog/*.properties` | coordinator | required |  | novarocks-iceberg | Ordered Hive Metastore Thrift endpoints |
 | `hive.metastore.username` | `catalog/*.properties` | coordinator | supported |  | novarocks-hive | Fixed coordinator HMS user for set_ugi |
 | `hive.metastore.username` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Fixed coordinator user for set_ugi |
+| `hive.minimum-assigned-split-weight` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Minimum weight for a size-based Hive split |
 | `hive.orc.bloom-filters.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.orc.default-bloom-filter-fpp` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.orc.lazy-read-small-ranges` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
@@ -192,6 +197,7 @@
 | `hive.orc.writer.writer-identification` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.parquet.fail-on-corrupted-statistics` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.parquet.max-read-block-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
+| `hive.parquet.max-split-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum size of a splittable Hive Parquet range |
 | `hive.parquet.optimized-writer.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.parquet.writer.block-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.parquet.writer.page-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
@@ -202,6 +208,7 @@
 | `hive.s3-glacier-filter` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Filter S3 Glacier and Deep Archive objects during file listing |
 | `hive.s3.storage-class-filter` | `catalog/*.properties` | coordinator, worker | mapped |  | novarocks-hive | Alias of hive.s3-glacier-filter |
 | `hive.security` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Hive catalog policy, allow-all, read-only, file or system |
+| `hive.size-based-split-weights-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Estimate Hive split weights from range lengths |
 | `hive.split-loader-concurrency` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Concurrent split loaders per Hive scan |
 | `hive.target-max-file-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.timestamp-precision` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Timestamp precision for data columns |

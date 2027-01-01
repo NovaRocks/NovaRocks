@@ -41,12 +41,15 @@ pub(super) struct Plan {
     schema: String,
     table: String,
     data: Vec<FieldRead>,
+    line_settings: Parameters,
     pub(super) keys: Vec<FieldRead>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Selected {
+    #[serde(skip)]
+    pub(super) splittable: bool,
     pub(super) name: String,
     pub(super) directory: Directory,
     pub(super) values: BTreeMap<usize, String>,
@@ -100,6 +103,13 @@ impl Plan {
             schema: table.database.clone(),
             table: table.name.clone(),
             data: data.to_vec(),
+            line_settings: table
+                .parameters
+                .iter()
+                .flat_map(|p| p.iter())
+                .filter(|(key, _)| matches!(key.as_str(), splits::HEADER | splits::FOOTER))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
             keys,
         })
     }
@@ -139,6 +149,7 @@ impl Plan {
             .map(|(field, raw)| (field.ordinal, raw))
             .collect();
         Ok(Selected {
+            splittable: splits::can_split(Some(&self.line_settings), storage)?,
             name,
             directory,
             values,
@@ -194,6 +205,9 @@ impl Plan {
 }
 
 impl Prepared {
+    pub(super) fn allows(&self, selected: &Selected, current: &Domains) -> Result<bool, Error> {
+        Ok(current.is_all() || self.plan.matching(&selected.name, current)?.is_some())
+    }
     pub(super) fn filter_columns(
         &self,
         id: Id,
