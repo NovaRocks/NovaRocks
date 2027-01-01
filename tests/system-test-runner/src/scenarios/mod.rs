@@ -32,6 +32,7 @@ mod glue_native_lifecycle;
 mod glue_native_maintenance;
 mod glue_native_publication;
 mod hive_catalog_discovery;
+mod hive_file_discovery;
 mod hive_hms;
 mod hive_hms_failover;
 mod hive_hms_protocol;
@@ -206,6 +207,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<hive_iceberg_hms_cutover::IcebergHms>::default());
     scenarios.push(Box::<hive_redirection::Redirection>::default());
     scenarios.push(Box::<hive_read_authorization::Authorization>::default());
+    scenarios.push(Box::<hive_file_discovery::HiveFileDiscovery>::default());
     scenarios.push(Box::<hive_parquet_scan::HiveParquetScan>::default());
     scenarios.push(Box::<hive_partition_access::HivePartitionAccess>::default());
     scenarios.push(Box::<hive_partition_projection::HivePartitionProjection>::default());

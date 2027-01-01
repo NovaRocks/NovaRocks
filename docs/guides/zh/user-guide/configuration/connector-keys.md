@@ -1095,6 +1095,32 @@ FE 打开加密 PEM 私钥的口令。使用本机环境引用提供。
 
 每次扫描可实际取出的分区详情数，默认为 1000000，最小为 1。超过上限返回 `HIVE_EXCEEDED_PARTITION_LIMIT`。假设有 1、2、3 三个分区，查询 `p IN (1,3)`，范围阈值为 1，扫描上限为 2。预加载上限为 2 时只读取 1 和 3。将预加载上限降到 1 后，扫描会依次取出 1、2、3，在第三个分区报错。
 
+### `hive.recursive-directories`
+
+<!-- doc:config catalog/*.properties -->
+
+默认 `false`，读取普通表目录或分区目录顶层的文件。设为 `true` 时也读取子目录。相对于读取根目录，名字以点或下划线开头的文件和目录会被忽略。例如分区中有 `a.parquet`、`more/b.parquet` 和 `_tmp/c.parquet` 时，默认只读 a，开启后读 a 和 b。
+
+使用 SymlinkTextInputFormat 时，清单目录始终递归列举，按清单文件自身的名字排除隐藏文件。每一行引用一个 Parquet 文件，两行指向同一文件就会读两次。清单目标按其父目录检查，目标缺失或被过滤会导致查询失败。
+
+### `hive.ignore-absent-partitions`
+
+<!-- doc:config catalog/*.properties -->
+
+默认 `false`。普通目录筛选后为空时，协调节点会检查目录是否存在。对象存储无法确定空前缀是否存在时返回零行。设为 `true` 可跳过这项检查。该选项不会忽略访问拒绝、清单目标缺失、已选文件消失或文件损坏。
+
+### `hive.s3-glacier-filter`
+
+<!-- doc:config catalog/*.properties -->
+
+控制普通数据文件和清单目标的选择。默认 `READ_ALL`，保留所有存储类别。未恢复的归档对象可能在读取时报错。`READ_NON_GLACIER` 排除 S3 的 GLACIER 和 DEEP_ARCHIVE 对象。`READ_NON_GLACIER_AND_RESTORED` 还会读这两类中由 S3 列举响应给出恢复到期日期的对象。查询不会发起恢复。
+
+### `hive.s3.storage-class-filter`
+
+<!-- doc:config catalog/*.properties -->
+
+[`hive.s3-glacier-filter`](#hives3-glacier-filter) 的别名。配置时选用其中一个键。
+
 ### `hive.partition-projection-enabled`
 
 <!-- doc:config catalog/*.properties -->

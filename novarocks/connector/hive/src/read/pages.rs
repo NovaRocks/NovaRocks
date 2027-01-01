@@ -284,7 +284,7 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
         let observed = progress.clone();
         let stream = async_stream::try_stream! {
             resources.checkpoint()?;
-            let identity = FileIdentity::new(split.path, split.size, None);
+            let identity = FileIdentity::new(split.path, split.size, Some(split.modified_ms));
             let range = FileReadRange::bounded(split.start, split.length)?;
             let file = storage.open(&request, identity, &context.cancellation).await?;
             let mut reader = Reader::open(file, range, options, context, &columns, split.partition.as_ref(), &resources).await?;

@@ -85,11 +85,21 @@ pub enum ConditionalCreateOutcome {
     AlreadyExists,
 }
 
+/// Only the S3 ListObjectsV2 adapter can establish a Glacier class.
+/// A restore in progress has no expiry and does not count as restored.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum S3Archive {
+    Glacier { restored: bool },
+    DeepArchive { restored: bool },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FsListEntry {
     location: String,
     size: u64,
     is_dir: bool,
+    modified_ms: Option<i64>,
+    archive: Option<S3Archive>,
 }
 
 impl FsListEntry {
@@ -105,9 +115,23 @@ impl FsListEntry {
         self.is_dir
     }
 
+    pub const fn modified_ms(&self) -> Option<i64> {
+        self.modified_ms
+    }
+
+    pub const fn archive(&self) -> Option<S3Archive> {
+        self.archive
+    }
+
     /// Transfer the already-owned URI without a second provider path copy.
-    pub fn into_parts(self) -> (String, u64, bool) {
-        (self.location, self.size, self.is_dir)
+    pub fn into_parts(self) -> (String, u64, bool, Option<i64>, Option<S3Archive>) {
+        (
+            self.location,
+            self.size,
+            self.is_dir,
+            self.modified_ms,
+            self.archive,
+        )
     }
 }
 
@@ -600,6 +624,11 @@ impl FsAccessHandle {
                 location,
                 size: entry.metadata().content_length(),
                 is_dir: entry.metadata().is_dir(),
+                modified_ms: entry
+                    .metadata()
+                    .last_modified()
+                    .map(|t| t.into_inner().as_millisecond()),
+                archive: None,
             })
         })))
     }
@@ -4299,15 +4328,18 @@ mod tests {
         location.push_str("s3://bucket/warehouse/a");
         let pointer = location.as_ptr();
         let capacity = location.capacity();
-        let (moved, size, is_dir) = FsListEntry {
+        let (moved, size, is_dir, time, archive) = FsListEntry {
             location,
             size: 7,
             is_dir: false,
+            modified_ms: Some(42),
+            archive: Some(S3Archive::Glacier { restored: true }),
         }
         .into_parts();
         assert_eq!(moved.as_ptr(), pointer);
         assert_eq!(moved.capacity(), capacity);
-        assert_eq!((size, is_dir), (7, false));
+        assert_eq!((size, is_dir, time), (7, false, Some(42)));
+        assert_eq!(archive, Some(S3Archive::Glacier { restored: true }));
     }
 
     fn memory_operator() -> FileResult<Operator> {

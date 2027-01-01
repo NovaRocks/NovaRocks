@@ -74,7 +74,8 @@ struct FieldRead {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Table {
     id: Id,
-    directory: Option<String>,
+    directory: Option<Directory>,
+    recursive: bool,
     // Planning observations stay on the coordinator. Workers receive only
     // the selected location and the values of their own requested keys.
     #[serde(skip)]
@@ -107,31 +108,41 @@ fn check_layout(sd: &Storage) -> Result<(), Error> {
     }
     Ok(())
 }
-fn parquet_directory(sd: &Storage) -> Result<String, Error> {
-    let serde = sd.serde.as_ref().and_then(|s| s.library.as_deref());
-    if !matches!(
-        serde,
-        Some(
-            "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe"
-                | "parquet.hive.serde.ParquetHiveSerDe"
-        )
-    ) || !matches!(
-        sd.input_format.as_deref(),
-        Some(
-            "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat"
-                | "parquet.hive.DeprecatedParquetInputFormat"
-                | "parquet.hive.MapredParquetInputFormat"
-        )
-    ) {
-        return Err(unavailable("Expected a Hive Parquet storage format"));
+#[derive(Clone, Serialize, Deserialize)]
+enum Directory {
+    Data(String),
+    Symlink(String),
+}
+impl Directory {
+    fn location(&self) -> &str {
+        match self {
+            Self::Data(path) | Self::Symlink(path) => path,
+        }
     }
+}
+
+fn parquet_directory(sd: &Storage) -> Result<Directory, Error> {
+    const PARQUET: &str = "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe";
     let directory = sd
         .location
         .as_ref()
         .filter(|p| !p.is_empty())
-        .ok_or_else(|| bad_metadata("Missing Hive table location"))?
-        .clone();
-    Ok(directory)
+        .ok_or_else(|| bad_metadata("Missing Hive table location"))?;
+    let serde = sd.serde.as_ref().and_then(|s| s.library.as_deref());
+    match (sd.input_format.as_deref(), serde) {
+        (Some("org.apache.hadoop.hive.ql.io.SymlinkTextInputFormat"), Some(PARQUET)) => {
+            Ok(Directory::Symlink(directory.clone()))
+        }
+        (
+            Some(
+                "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat"
+                | "parquet.hive.DeprecatedParquetInputFormat"
+                | "parquet.hive.MapredParquetInputFormat",
+            ),
+            Some(PARQUET | "parquet.hive.serde.ParquetHiveSerDe"),
+        ) => Ok(Directory::Data(directory.clone())),
+        _ => Err(unavailable("Expected a Hive Parquet storage format")),
+    }
 }
 fn data_columns(sd: &Storage) -> Result<Vec<FieldRead>, Error> {
     let raw = sd
@@ -198,6 +209,7 @@ impl Table {
         Ok(Table {
             id: uuid::Uuid::now_v7().into_bytes(),
             directory,
+            recursive: catalog.recursive,
             partitions,
             blocked: partition::blocked(original.parameters.as_ref()),
             columns,
@@ -308,6 +320,7 @@ impl Table {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Split {
+    modified_ms: i64,
     partition: Option<partition::Selected>,
     id: Id,
     path: String,
@@ -504,6 +517,7 @@ impl TypedConnectorReadMetadata for Runtime {
 }
 
 pub(crate) struct Listing {
+    pub(crate) settings: crate::properties::FileSettings,
     pub(crate) client: Arc<Client>,
     pub(crate) storage: Arc<RoleStorage>,
     pub(crate) runtime: tokio::runtime::Handle,

@@ -84,6 +84,7 @@
 | `hive.delete-schema-locations-fallback` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.domain-compaction-threshold` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Range count above which to simplify a column domain |
 | `hive.iceberg-catalog-name` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Catalog for Iceberg tables |
+| `hive.ignore-absent-partitions` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Ignore missing partition directories |
 | `hive.max-partitions-for-eager-load` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum partitions retained during planning |
 | `hive.max-partitions-per-scan` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum partitions loaded per scan |
 | `hive.metastore` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Only the Thrift metastore is supported |
@@ -194,6 +195,9 @@
 | `hive.partition-projection-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Enable AWS Athena partition projection |
 | `hive.query-partition-filter-required` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Require a partition column filter |
 | `hive.query-partition-filter-required-schemas` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Schemas requiring a partition filter when enabled |
+| `hive.recursive-directories` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Read nested directories under Hive table and partition locations |
+| `hive.s3-glacier-filter` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Filter S3 Glacier and Deep Archive objects during file listing |
+| `hive.s3.storage-class-filter` | `catalog/*.properties` | coordinator, worker | mapped |  | novarocks-hive | Alias of hive.s3-glacier-filter |
 | `hive.security` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Hive catalog policy, allow-all, read-only, file or system |
 | `hive.target-max-file-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.timestamp-precision` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Timestamp precision for data columns |

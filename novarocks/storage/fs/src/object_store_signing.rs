@@ -814,7 +814,13 @@ impl Service for ObjectStorePresignService {
         // The qualified file API supplies an absolute bucket path. SDK
         // operations use relative paths or "/" and keep their own semantics.
         if path.is_empty() || (path.starts_with('/') && path != "/") {
-            return super::object_keys::pages(ctx, self.bucket_url.clone(), path, args);
+            return super::object_keys::pages(
+                ctx,
+                self.bucket_url.clone(),
+                path,
+                args,
+                matches!(self.signer.protocol, ProtocolSigner::S3(_)),
+            );
         }
         self.inner.list(ctx, path, args)
     }

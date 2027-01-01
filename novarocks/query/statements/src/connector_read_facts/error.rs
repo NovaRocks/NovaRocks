@@ -74,11 +74,13 @@ impl ConnectorReadError {
     pub fn into_compile(self) -> novarocks_sql::compiler::SqlCompileError {
         use novarocks_sql::compiler::SqlCompileError;
         if let Self::Connector { error, .. } = &self
-            && matches!(
+            && (matches!(
                 error.failure_fact().reason(),
                 novarocks_failure_types::connector_reason::PARTITION_FILTER_REQUIRED
                     | novarocks_failure_types::connector_reason::INVALID_COLUMN_PROPERTY
-            )
+            ) || (error.kind() == novarocks_connector_types::ConnectorErrorKind::Unsupported
+                && error.source().is_none()
+                && error.public_failure_detail().is_some()))
         {
             return SqlCompileError::CompilationSource(
                 self.into_original_cause().expect("connector source"),
@@ -233,6 +235,38 @@ impl Error for ConnectorReadError {
 mod tests {
     use super::*;
     use crate::execution_error::ExecutionFailureSite;
+
+    #[test]
+    fn explicitly_public_unsupported_read_keeps_only_its_approved_diagnostic() {
+        use crate::execution_error::has_explicit_connector_detail;
+        use crate::session_error::QueryServiceError;
+        use novarocks_connector_types::ConnectorErrorKind;
+        use novarocks_scalar_types::CompileControlError;
+        use novarocks_sql::compiler::SqlCompileError;
+
+        let detail = "Unsupported input format";
+        let error = ConnectorError::new(ConnectorErrorKind::Unsupported, detail)
+            .with_public_failure_detail()
+            .map_message(|message| format!("private object path: {message}"));
+        let SqlCompileError::CompilationSource(source) = ConnectorReadError::from(error)
+            .context("private relation")
+            .into_compile()
+        else {
+            panic!("missing read admission source");
+        };
+        let service = QueryServiceError::from_compile_control(CompileControlError::Source(source));
+        assert!(has_explicit_connector_detail(&service));
+        assert_eq!(
+            service.execution_failure().unwrap().detail().as_str(),
+            detail
+        );
+
+        let private = ConnectorError::new(ConnectorErrorKind::Unsupported, "internal detail");
+        let service = QueryServiceError::from_compile_control(CompileControlError::Source(
+            SharedFailureCause::new(private),
+        ));
+        assert!(!has_explicit_connector_detail(&service));
+    }
 
     #[test]
     fn original_codec_domain_and_control_source_are_not_rewrapped() {

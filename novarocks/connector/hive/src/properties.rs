@@ -40,6 +40,11 @@ pub const REQUIRE_FILTER: &str = "hive.query-partition-filter-required";
 pub const FILTER_SCHEMAS: &str = "hive.query-partition-filter-required-schemas";
 pub const SESSION_REQUIRE_FILTER: &str = "query_partition_filter_required";
 pub const SESSION_FILTER_SCHEMAS: &str = "query_partition_filter_required_schemas";
+pub const IGNORE_ABSENT: &str = "hive.ignore-absent-partitions";
+pub const SESSION_IGNORE_ABSENT: &str = "ignore_absent_partitions";
+const RECURSIVE: &str = "hive.recursive-directories";
+const GLACIER: &str = "hive.s3-glacier-filter";
+const GLACIER_ALIAS: &str = "hive.s3.storage-class-filter";
 const PROJECTION: &str = "hive.partition-projection-enabled";
 const SCAN: &str = "hive.max-partitions-per-scan";
 const EAGER: &str = "hive.max-partitions-for-eager-load";
@@ -84,6 +89,7 @@ pub fn extension(key: &str) -> bool {
 pub fn targets(key: &str) -> Option<&'static [&'static str]> {
     match key {
         "fs.native-s3.enabled" => Some(&["fs.s3.enabled"]),
+        GLACIER_ALIAS => Some(&[GLACIER]),
         TIMEOUT_ALIAS => Some(&[CONNECT, READ]),
         IMPERSONATION_ALIAS => Some(&[IMPERSONATION]),
         _ => None,
@@ -93,6 +99,25 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: crate::CONNECTOR_NAME,
     owner: OWNER,
     properties: &[
+        property(
+            IGNORE_ABSENT,
+            Trino("false"),
+            false,
+            "Ignore missing partition directories",
+        ),
+        property(
+            RECURSIVE,
+            Trino("false"),
+            false,
+            "Read nested directories under Hive table and partition locations",
+        ),
+        property(
+            GLACIER,
+            Trino("READ_ALL"),
+            false,
+            "Filter S3 Glacier and Deep Archive objects during file listing",
+        ),
+        alias(GLACIER_ALIAS, "Alias of hive.s3-glacier-filter"),
         property(
             REQUIRE_FILTER,
             Trino("false"),
@@ -369,8 +394,23 @@ pub(crate) struct PartitionSettings {
     pub(crate) canonical: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GlacierFilter {
+    All,
+    NonGlacier,
+    NonGlacierAndRestored,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FileSettings {
+    pub(crate) recursive: bool,
+    pub(crate) ignore_absent: bool,
+    pub(crate) glacier: GlacierFilter,
+}
+
 #[derive(Clone)]
 pub struct Config {
+    pub(crate) files: FileSettings,
     pub(crate) partitions: PartitionSettings,
     require_filter: bool,
     filter_schemas: Vec<String>,
@@ -389,6 +429,10 @@ impl Config {
         };
         BTreeMap::from([
             (SESSION_PRECISION, Public(Enum(self.precision))),
+            (
+                SESSION_IGNORE_ABSENT,
+                Public(Boolean(self.files.ignore_absent)),
+            ),
             (SESSION_REQUIRE_FILTER, Public(Boolean(self.require_filter))),
             (
                 SESSION_FILTER_SCHEMAS,
@@ -467,6 +511,23 @@ impl Config {
                 .map_err(|_| anyhow::anyhow!("{key} requires true or false"))
         };
         Ok(Self {
+            files: FileSettings {
+                recursive: flag(RECURSIVE, "false")?,
+                ignore_absent: flag(IGNORE_ABSENT, "false")?,
+                glacier: match get(GLACIER)
+                    .unwrap_or("READ_ALL")
+                    .to_ascii_uppercase()
+                    .replace('-', "_")
+                    .as_str()
+                {
+                    "READ_ALL" => GlacierFilter::All,
+                    "READ_NON_GLACIER" => GlacierFilter::NonGlacier,
+                    "READ_NON_GLACIER_AND_RESTORED" => GlacierFilter::NonGlacierAndRestored,
+                    _ => anyhow::bail!(
+                        "{GLACIER} requires READ_ALL, READ_NON_GLACIER or READ_NON_GLACIER_AND_RESTORED"
+                    ),
+                },
+            },
             partitions: PartitionSettings {
                 scan: positive(SCAN, "1000000")?,
                 eager: positive(EAGER, "100000")?,

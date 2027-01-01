@@ -69,7 +69,7 @@ pub use access::{
     FileIdentity, FileReference, FsAccessHandle, FsAccessResolver, FsListEntry, FsListStream,
     FsLocation, FsScheme, ObjectStoreAccessContext, ObjectStoreConfig, ObjectStoreEndpointConfig,
     ObjectStoreProtocol, ObjectStoreProviderPool, ObjectStoreProviderPoolMetrics,
-    ObjectStoreProviderPoolOptions, ObjectStoreSecretMaterial, ResolvedFsPath,
+    ObjectStoreProviderPoolOptions, ObjectStoreSecretMaterial, ResolvedFsPath, S3Archive,
     StaticObjectStoreIdentity, is_object_store_location_parse_only, map_object_store_io_error,
     map_object_store_listing_error, normalize_s3_endpoint, parse_object_store_path_parse_only,
     regional_s3_endpoint,

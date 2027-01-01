@@ -36,3 +36,34 @@ fn partition_defaults_and_positive_integer_limits_are_catalog_local() {
     assert_eq!(required.filter_schemas, ["db", "sales"]);
     assert_eq!(required.partitions.compact, 1);
 }
+
+#[test]
+fn file_selection_modes_are_strict_and_preserve_catalog_defaults() {
+    let mut values = BTreeMap::from([(
+        "hive.metastore.uri".into(),
+        "thrift://localhost:9083".into(),
+    )]);
+    let defaults = Config::parse(&values, true).unwrap().files;
+    assert!(!defaults.ignore_absent && !defaults.recursive);
+    assert_eq!(defaults.glacier, GlacierFilter::All);
+    assert_eq!(targets(GLACIER_ALIAS), Some([GLACIER].as_slice()));
+    for (name, mode) in [
+        ("READ_NON_GLACIER", GlacierFilter::NonGlacier),
+        (
+            "read-non-glacier-and-restored",
+            GlacierFilter::NonGlacierAndRestored,
+        ),
+    ] {
+        values.insert(GLACIER.into(), name.into());
+        values.insert(RECURSIVE.into(), "true".into());
+        values.insert(IGNORE_ABSENT.into(), "true".into());
+        let files = Config::parse(&values, false).unwrap().files;
+        assert!(files.ignore_absent && files.recursive);
+        assert_eq!(files.glacier, mode);
+    }
+    for key in [GLACIER, RECURSIVE, IGNORE_ABSENT] {
+        values.insert(key.into(), "unknown".into());
+        assert!(Config::parse(&values, true).is_err());
+        values.remove(key);
+    }
+}
