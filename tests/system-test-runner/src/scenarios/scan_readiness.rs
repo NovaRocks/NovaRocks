@@ -110,7 +110,7 @@ const HELD_PAIMON: &str = "uea4a3_paimon_held";
 const PAIMON_DATABASE: &str = "fixture";
 // One row written in one append. Independently check shape, contents and
 // actual split placement before arming either proxy.
-const PAIMON_SAMPLE:&str="append_snappy";
+const PAIMON_SAMPLE: &str = "append_snappy";
 const SPLIT_MARKER: &str = novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED;
 const HOLD_ENTRY_TIMEOUT: Duration = Duration::from_secs(30);
 const MARKER_TIMEOUT: Duration = Duration::from_secs(15);
@@ -365,11 +365,6 @@ fn connect(context: &ScenarioContext, operation: &str) -> Result<SqlSession> {
 struct Rows {
     signatures: Vec<novarocks_test_trino_client::TypeSignature>,
     rows: Vec<Vec<TrinoValue>>,
-}
-impl Rows {
-    fn len(&self) -> usize {
-        self.rows.len()
-    }
 }
 fn value_order(left: &TrinoValue, right: &TrinoValue) -> std::cmp::Ordering {
     use TrinoValue::*;
@@ -656,19 +651,21 @@ struct ScanProducerReadiness {
     catalogs: Mutex<Option<Catalogs>>,
 }
 
-const HELD_ICE_STATEMENT:usize=1;
-const HELD_PAIMON_STATEMENT:usize=2;
-const INDEPENDENT_ICE_STATEMENT:usize=3;
-const INDEPENDENT_PAIMON_STATEMENT:usize=4;
-const SCAN_COOPERATION_STATEMENT:usize=5;
+const HELD_ICE_STATEMENT: usize = 1;
+const HELD_PAIMON_STATEMENT: usize = 2;
+const INDEPENDENT_ICE_STATEMENT: usize = 3;
+const INDEPENDENT_PAIMON_STATEMENT: usize = 4;
+const SCAN_COOPERATION_STATEMENT: usize = 5;
 
-fn held_sqls(iceberg:&str)->Vec<String>{
-    vec![PaimonTable::sql(PAIMON_SAMPLE,DIRECT_PAIMON),
+fn held_sqls(iceberg: &str) -> Vec<String> {
+    vec![
+        PaimonTable::sql(PAIMON_SAMPLE, DIRECT_PAIMON),
         format!("SELECT COUNT(*), SUM(v) FROM {HELD_ICEBERG}.{DATABASE}.{iceberg}"),
-        PaimonTable::sql(PAIMON_SAMPLE,HELD_PAIMON)]
+        PaimonTable::sql(PAIMON_SAMPLE, HELD_PAIMON),
+    ]
 }
 fn readiness_sqls() -> Vec<String> {
-    let mut sqls=held_sqls("t_open");
+    let mut sqls = held_sqls("t_open");
     let independent = format!("SELECT COUNT(*), SUM(v) FROM {DIRECT_ICEBERG}.{DATABASE}.t_peer");
     // The same source is executed in two distinct readiness phases.
     sqls.extend([independent.clone(), independent]);
@@ -826,18 +823,37 @@ fn run_readiness_case(
 
 /// The statement observation has drained when selected_result returns. Wait
 /// for placement evidence and check the independent, unmodified S1 row.
-fn one_split_paimon_table(context:&mut ScenarioContext,intent:&SqlIntentOwner)->Result<PaimonTable>{
-    let mut control=connect(context,"connect Paimon probe session")?;
-    let name=PAIMON_SAMPLE;
-    let offsets=log_offsets(context)?;
-    let sql=PaimonTable::sql(name,DIRECT_PAIMON);
-    let expected=query_rows(selected_result(context,&mut control,intent.take(0)?,&sql)?)?;
-    ensure!(expected.rows==vec![vec![TrinoValue::Integer(10),TrinoValue::Text("snappy".into())]]
-        && expected.signatures.len()==2 && expected.signatures[0].raw_type=="integer"
-        && expected.signatures[1].raw_type=="varchar","unexpected Paimon one-split reference answer");
-    let placement=await_single_split(context,&offsets,"Paimon direct append probe")?;
-    context.action(format!("Paimon {name} returned the reference row with one split on backend {}",placement.backend));
-    Ok(PaimonTable{name,expected})
+fn one_split_paimon_table(
+    context: &mut ScenarioContext,
+    intent: &SqlIntentOwner,
+) -> Result<PaimonTable> {
+    let mut control = connect(context, "connect Paimon probe session")?;
+    let name = PAIMON_SAMPLE;
+    let offsets = log_offsets(context)?;
+    let sql = PaimonTable::sql(name, DIRECT_PAIMON);
+    let expected = query_rows(selected_result(
+        context,
+        &mut control,
+        intent.take(0)?,
+        &sql,
+    )?)?;
+    ensure!(
+        expected.rows
+            == vec![vec![
+                TrinoValue::Integer(10),
+                TrinoValue::Text("snappy".into())
+            ]]
+            && expected.signatures.len() == 2
+            && expected.signatures[0].raw_type == "integer"
+            && expected.signatures[1].raw_type == "varchar",
+        "unexpected Paimon one-split reference answer"
+    );
+    let placement = await_single_split(context, &offsets, "Paimon direct append probe")?;
+    context.action(format!(
+        "Paimon {name} returned the reference row with one split on backend {}",
+        placement.backend
+    ));
+    Ok(PaimonTable { name, expected })
 }
 
 impl Scenario for ScanProducerReadiness {
@@ -1022,7 +1038,7 @@ struct ScanProducerCancel {
 #[derive(Serialize)]
 struct CancelPhase {
     phase: &'static str,
-    assignment:SplitPlacement,
+    assignment: SplitPlacement,
     kill_to_error_millis: u128,
     converged_while_held: bool,
     independent_millis: u128,
@@ -1044,15 +1060,15 @@ fn run_cancel_case(
         "{phase}: hold the scan's object read, KILL the query, converge while held"
     ));
     let baseline = resource_baseline(context)?;
-    let offsets=log_offsets(context)?;
+    let offsets = log_offsets(context)?;
     let hold = hold.arm(proxy)?;
-    let held = RunningQuery::start(context, selected.sql.clone(),Some(selected), query_rows)?;
+    let held = RunningQuery::start(context, selected.sql.clone(), Some(selected), query_rows)?;
     let mut entered = false;
     let operation = (|| -> Result<CancelPhase> {
         hold.wait_until_entered(HOLD_ENTRY_TIMEOUT)
             .with_context(|| format!("{phase}: the held query's object read never arrived"))?;
         entered = true;
-        let assignment=await_single_split(context,&offsets,phase)?;
+        let assignment = await_single_split(context, &offsets, phase)?;
         let held_connection = held_request_connection(proxy);
         ensure!(
             still_running(&held)?,
@@ -1097,7 +1113,8 @@ fn run_cancel_case(
             kill_to_error.as_millis()
         ));
         Ok(CancelPhase {
-            phase,assignment,
+            phase,
+            assignment,
             kill_to_error_millis: kill_to_error.as_millis(),
             converged_while_held: true,
             independent_millis: elapsed.as_millis(),
@@ -1272,8 +1289,20 @@ mod tests {
                 assert_eq!(grants.len(), 3);
             }
         }
-        assert!(owner.take(HELD_ICE_STATEMENT).unwrap().sql.contains("t_cancel"));
-        assert!(owner.take(HELD_PAIMON_STATEMENT).unwrap().sql.contains("append_snappy"));
+        assert!(
+            owner
+                .take(HELD_ICE_STATEMENT)
+                .unwrap()
+                .sql
+                .contains("t_cancel")
+        );
+        assert!(
+            owner
+                .take(HELD_PAIMON_STATEMENT)
+                .unwrap()
+                .sql
+                .contains("append_snappy")
+        );
         assert!(owner.take(INDEPENDENT_ICE_STATEMENT).is_err());
     }
 
@@ -1286,21 +1315,21 @@ mod tests {
         let lines = [
             line(
                 0,
-                &*format!(
+                &format!(
                     "{} execution_id=-1:7:1 task_key=1:2 plan_node=3 enqueued=1 duplicate=0 accepted_through=1",
                     novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED
                 ),
             ),
             line(
                 1,
-                &*format!(
+                &format!(
                     "{} execution_id=-1:7:1 task_key=1:3 plan_node=3 enqueued=0 duplicate=0 accepted_through=0",
                     novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED
                 ),
             ),
             line(
                 2,
-                &*format!(
+                &format!(
                     "{} execution_id=-1:7:1 task_key=1:4 plan_node=3",
                     novarocks_observation_markers::TASK_SPLIT_NO_MORE
                 ),
@@ -1313,7 +1342,7 @@ mod tests {
 
     #[test]
     fn marker_fields_come_from_the_marker_line_only() {
-        let text = &*format!(
+        let text = &format!(
             "prefix enqueued=9 {} execution_id=a enqueued=2",
             novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED
         );
