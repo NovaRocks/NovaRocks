@@ -50,7 +50,7 @@ use super::connector::{
     await_resource_convergence, connector_reader_environment, require_three_backends,
     resource_baseline,
 };
-use super::declarations::{PAIMON_SUSPENDED, PREPARED_DATASET};
+use super::declarations::PREPARED_DATASET;
 use super::paimon::scan_statement_actor::{ScanActor, combine};
 use super::paimon::{FIXTURE_MANIFEST_INPUT, PAIMON_S3_ACCESS_KEY, PAIMON_S3_SECRET_KEY};
 use super::paimon::{Fixture as PaimonFixture, load_shared_fixture};
@@ -108,14 +108,9 @@ const HELD_ICEBERG: &str = "uea4a3_ice_held";
 const DIRECT_PAIMON: &str = "uea4a3_paimon_direct";
 const HELD_PAIMON: &str = "uea4a3_paimon_held";
 const PAIMON_DATABASE: &str = "fixture";
-/// Append-only fixture tables first: their reads touch data files directly.
-const PAIMON_CANDIDATES: [&str; 5] = [
-    "append_none",
-    "append_snappy",
-    "append_lz4",
-    "pk_default",
-    "pk_sequence",
-];
+// One row written in one append. Independently check shape, contents and
+// actual split placement before arming either proxy.
+const PAIMON_SAMPLE:&str="append_snappy";
 const SPLIT_MARKER: &str = novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED;
 const HOLD_ENTRY_TIMEOUT: Duration = Duration::from_secs(30);
 const MARKER_TIMEOUT: Duration = Duration::from_secs(15);
@@ -372,9 +367,6 @@ struct Rows {
     rows: Vec<Vec<TrinoValue>>,
 }
 impl Rows {
-    fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
     fn len(&self) -> usize {
         self.rows.len()
     }
@@ -664,28 +656,19 @@ struct ScanProducerReadiness {
     catalogs: Mutex<Option<Catalogs>>,
 }
 
-const HELD_ICE_STATEMENT: usize = PAIMON_CANDIDATES.len();
-const HELD_PAIMON_STATEMENTS: usize = HELD_ICE_STATEMENT + 1;
-const INDEPENDENT_ICE_STATEMENT: usize = HELD_PAIMON_STATEMENTS + PAIMON_CANDIDATES.len();
-const INDEPENDENT_PAIMON_STATEMENT: usize = INDEPENDENT_ICE_STATEMENT + 1;
-const SCAN_COOPERATION_STATEMENT: usize = INDEPENDENT_PAIMON_STATEMENT + 1;
+const HELD_ICE_STATEMENT:usize=1;
+const HELD_PAIMON_STATEMENT:usize=2;
+const INDEPENDENT_ICE_STATEMENT:usize=3;
+const INDEPENDENT_PAIMON_STATEMENT:usize=4;
+const SCAN_COOPERATION_STATEMENT:usize=5;
 
-fn candidate_sqls() -> Vec<String> {
-    PAIMON_CANDIDATES
-        .into_iter()
-        .map(|name| PaimonTable::sql(name, DIRECT_PAIMON))
-        .collect()
+fn held_sqls(iceberg:&str)->Vec<String>{
+    vec![PaimonTable::sql(PAIMON_SAMPLE,DIRECT_PAIMON),
+        format!("SELECT COUNT(*), SUM(v) FROM {HELD_ICEBERG}.{DATABASE}.{iceberg}"),
+        PaimonTable::sql(PAIMON_SAMPLE,HELD_PAIMON)]
 }
 fn readiness_sqls() -> Vec<String> {
-    let mut sqls = candidate_sqls();
-    sqls.push(format!(
-        "SELECT COUNT(*), SUM(v) FROM {HELD_ICEBERG}.{DATABASE}.t_open"
-    ));
-    sqls.extend(
-        PAIMON_CANDIDATES
-            .into_iter()
-            .map(|name| PaimonTable::sql(name, HELD_PAIMON)),
-    );
+    let mut sqls=held_sqls("t_open");
     let independent = format!("SELECT COUNT(*), SUM(v) FROM {DIRECT_ICEBERG}.{DATABASE}.t_peer");
     // The same source is executed in two distinct readiness phases.
     sqls.extend([independent.clone(), independent]);
@@ -841,39 +824,20 @@ fn run_readiness_case(
     held.settle(context, combine(operation, completion))
 }
 
-/// Picks a Paimon fixture table whose read is one split, reading it through
-/// the direct catalog.
-fn one_split_paimon_table(
-    context: &mut ScenarioContext,
-    intent: &SqlIntentOwner,
-) -> Result<PaimonTable> {
-    let mut control = connect(context, "connect Paimon probe session")?;
-    for (index, name) in PAIMON_CANDIDATES.into_iter().enumerate() {
-        let offsets = log_offsets(context)?;
-        let sql = PaimonTable::sql(name, DIRECT_PAIMON);
-        let expected = query_rows(selected_result(
-            context,
-            &mut control,
-            intent.take(index)?,
-            &sql,
-        )?)
-        .with_context(|| format!("probe Paimon fixture table {name}"))?;
-        // Only the probe runs, so every placement seen belongs to it.
-        thread::sleep(Duration::from_millis(200));
-        let placements = split_placements(&lines_since(context, &offsets)?);
-        let splits: u64 = placements
-            .values()
-            .flat_map(|backends| backends.values())
-            .sum();
-        if !expected.is_empty() && placements.len() == 1 && splits == 1 {
-            context.action(format!(
-                "Paimon fixture table {name} reads as one split ({} rows)",
-                expected.len()
-            ));
-            return Ok(PaimonTable { name, expected });
-        }
-    }
-    bail!("no Paimon fixture table in {PAIMON_CANDIDATES:?} reads as exactly one split")
+/// The statement observation has drained when selected_result returns. Wait
+/// for placement evidence and check the independent, unmodified S1 row.
+fn one_split_paimon_table(context:&mut ScenarioContext,intent:&SqlIntentOwner)->Result<PaimonTable>{
+    let mut control=connect(context,"connect Paimon probe session")?;
+    let name=PAIMON_SAMPLE;
+    let offsets=log_offsets(context)?;
+    let sql=PaimonTable::sql(name,DIRECT_PAIMON);
+    let expected=query_rows(selected_result(context,&mut control,intent.take(0)?,&sql)?)?;
+    ensure!(expected.rows==vec![vec![TrinoValue::Integer(10),TrinoValue::Text("snappy".into())]]
+        && expected.signatures.len()==2 && expected.signatures[0].raw_type=="integer"
+        && expected.signatures[1].raw_type=="varchar","unexpected Paimon one-split reference answer");
+    let placement=await_single_split(context,&offsets,"Paimon direct append probe")?;
+    context.action(format!("Paimon {name} returned the reference row with one split on backend {}",placement.backend));
+    Ok(PaimonTable{name,expected})
 }
 
 impl Scenario for ScanProducerReadiness {
@@ -885,7 +849,6 @@ impl Scenario for ScanProducerReadiness {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PublishedRest)
-            .with_pause(PAIMON_SUSPENDED)
             .with_heavy(PREPARED_DATASET)
             .with_environment(&SCAN_INPUTS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -947,10 +910,6 @@ impl Scenario for ScanProducerReadiness {
         let long = IcebergTable::create(&mut control, "t_long", LONG_TABLE_ROWS)?;
         drop(control);
         let paimon = one_split_paimon_table(context, &self.intent)?;
-        let paimon_index = PAIMON_CANDIDATES
-            .iter()
-            .position(|name| *name == paimon.name)
-            .context("selected Paimon table is outside the finite candidate list")?;
         let independent_sql = peer.count_and_sum_sql(DIRECT_ICEBERG);
         let independent_expected = peer.expected_count_and_sum();
 
@@ -979,7 +938,7 @@ impl Scenario for ScanProducerReadiness {
                     held_expected: paimon.expected.clone(),
                     independent_sql,
                     independent_expected,
-                    held_statement: self.intent.take(HELD_PAIMON_STATEMENTS + paimon_index)?,
+                    held_statement: self.intent.take(HELD_PAIMON_STATEMENT)?,
                     independent_statement: self.intent.take(INDEPENDENT_PAIMON_STATEMENT)?,
                 },
             )?,
@@ -1063,6 +1022,7 @@ struct ScanProducerCancel {
 #[derive(Serialize)]
 struct CancelPhase {
     phase: &'static str,
+    assignment:SplitPlacement,
     kill_to_error_millis: u128,
     converged_while_held: bool,
     independent_millis: u128,
@@ -1076,7 +1036,7 @@ fn run_cancel_case(
     proxy: &DelayedS3Proxy,
     phase: &'static str,
     hold: Hold<'_>,
-    held_sql: String,
+    selected: SelectedStatement,
     independent_sql: &str,
     independent_expected: &Rows,
 ) -> Result<CancelPhase> {
@@ -1084,13 +1044,15 @@ fn run_cancel_case(
         "{phase}: hold the scan's object read, KILL the query, converge while held"
     ));
     let baseline = resource_baseline(context)?;
+    let offsets=log_offsets(context)?;
     let hold = hold.arm(proxy)?;
-    let held = RunningQuery::start(context, held_sql, None, query_rows)?;
+    let held = RunningQuery::start(context, selected.sql.clone(),Some(selected), query_rows)?;
     let mut entered = false;
     let operation = (|| -> Result<CancelPhase> {
         hold.wait_until_entered(HOLD_ENTRY_TIMEOUT)
             .with_context(|| format!("{phase}: the held query's object read never arrived"))?;
         entered = true;
+        let assignment=await_single_split(context,&offsets,phase)?;
         let held_connection = held_request_connection(proxy);
         ensure!(
             still_running(&held)?,
@@ -1135,7 +1097,7 @@ fn run_cancel_case(
             kill_to_error.as_millis()
         ));
         Ok(CancelPhase {
-            phase,
+            phase,assignment,
             kill_to_error_millis: kill_to_error.as_millis(),
             converged_while_held: true,
             independent_millis: elapsed.as_millis(),
@@ -1167,7 +1129,6 @@ impl Scenario for ScanProducerCancel {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PublishedRest)
-            .with_pause(PAIMON_SUSPENDED)
             .with_heavy(PREPARED_DATASET)
             .with_environment(&SCAN_INPUTS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -1211,7 +1172,7 @@ impl Scenario for ScanProducerCancel {
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
-            scan_specs(candidate_sqls(), cluster_size),
+            scan_specs(held_sqls("t_cancel"), cluster_size),
             &[],
             cluster_size,
             deadline,
@@ -1227,7 +1188,7 @@ impl Scenario for ScanProducerCancel {
         let cancel = IcebergTable::create(&mut control, "t_cancel", 1_000)?;
         let peer = IcebergTable::create(&mut control, "t_peer", 2_000)?;
         drop(control);
-        let paimon = one_split_paimon_table(context, &self.intent)?;
+        one_split_paimon_table(context, &self.intent)?;
         let independent_sql = peer.count_and_sum_sql(DIRECT_ICEBERG);
         let independent_expected = peer.expected_count_and_sum();
 
@@ -1237,7 +1198,7 @@ impl Scenario for ScanProducerCancel {
                 proxy,
                 "iceberg-footer",
                 Hold::Object(&cancel.data_file_suffix),
-                cancel.count_and_sum_sql(HELD_ICEBERG),
+                self.intent.take(HELD_ICE_STATEMENT)?,
                 &independent_sql,
                 &independent_expected,
             )?,
@@ -1246,7 +1207,7 @@ impl Scenario for ScanProducerCancel {
                 proxy,
                 "paimon-data",
                 Hold::Extension(".parquet"),
-                PaimonTable::sql(paimon.name, HELD_PAIMON),
+                self.intent.take(HELD_PAIMON_STATEMENT)?,
                 &independent_sql,
                 &independent_expected,
             )?,
@@ -1257,8 +1218,7 @@ impl Scenario for ScanProducerCancel {
 
 // ------------------------------------------------------------------ fanout
 
-// Retained while Paimon-dependent scenario tests are suspended.
-#[cfg(all(test, any()))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1266,7 +1226,7 @@ mod tests {
     fn readiness_grants_fit_one_role_and_distinguish_repeated_peer_queries() {
         let owner = SqlIntentOwner::default();
         let sqls = readiness_sqls();
-        assert_eq!(sqls.len(), 14);
+        assert_eq!(sqls.len(), 6);
         let plan = owner
             .freeze(
                 scan_specs(sqls, 3),
@@ -1278,9 +1238,9 @@ mod tests {
         for launch in plan.planned_launch_summaries().as_array().unwrap() {
             let grants = launch["grants"].as_array().unwrap();
             if launch["role"] == "fe" {
-                assert_eq!(grants.len(), 43);
+                assert_eq!(grants.len(), 19);
             } else {
-                assert_eq!(grants.len(), 14);
+                assert_eq!(grants.len(), 6);
                 assert!(grants.iter().all(|grant| {
                     grant["action"]
                         == novarocks_observation_markers::ObservationAction::ReaderMarker.as_str()
@@ -1294,11 +1254,11 @@ mod tests {
     }
 
     #[test]
-    fn cancel_scene_observes_only_five_bounded_candidate_probes() {
+    fn cancel_scene_records_the_reference_and_both_held_queries() {
         let owner = SqlIntentOwner::default();
         let plan = owner
             .freeze(
-                scan_specs(candidate_sqls(), 3),
+                scan_specs(held_sqls("t_cancel"), 3),
                 &[],
                 3,
                 Instant::now() + Duration::from_secs(5),
@@ -1307,12 +1267,14 @@ mod tests {
         for launch in plan.planned_launch_summaries().as_array().unwrap() {
             let grants = launch["grants"].as_array().unwrap();
             if launch["role"] == "fe" {
-                assert_eq!(grants.len(), 16);
+                assert_eq!(grants.len(), 10);
             } else {
-                assert_eq!(grants.len(), 5);
+                assert_eq!(grants.len(), 3);
             }
         }
-        assert!(owner.take(HELD_ICE_STATEMENT).is_err());
+        assert!(owner.take(HELD_ICE_STATEMENT).unwrap().sql.contains("t_cancel"));
+        assert!(owner.take(HELD_PAIMON_STATEMENT).unwrap().sql.contains("append_snappy"));
+        assert!(owner.take(INDEPENDENT_ICE_STATEMENT).is_err());
     }
 
     fn line(backend: usize, text: &str) -> (usize, String) {
