@@ -40,8 +40,8 @@ novarocks-concat.workspace = true
 novarocks-functions.workspace = true
 
 regex-syntax = "=0.8.12"
-icu_normalizer = { version = "=2.1.1", default-features = false, features = ["compiled_data", "utf8_iter"] }
-icu_casemap = "=2.1.1"
+icu_normalizer = { version = "=2.2.0", default-features = false, features = ["compiled_data", "utf8_iter"] }
+icu_casemap = "=2.2.0"
 xxhash-rust = { workspace = true, features = ["xxh64"] }
 hex.workspace = true
 base64.workspace = true

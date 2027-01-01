@@ -86,9 +86,6 @@ ci_set_runtime_context retained-fe retained-sql 1
 ci_render_summary PASS
 grep -Fx -- '- Trino port: 1' "$CI_SUMMARY" >/dev/null
 
-code=0
-bash "$REPO_ROOT/docker/paimon-read/tests/run.sh" >"$test_root/fixture.log" 2>&1 || code=$?
-test "$code" -eq 2
-grep -F 'DISABLED: Paimon fixture tests' "$test_root/fixture.log" >/dev/null
-
-echo "paimon-tests-disabled-test: PASS (selection and orchestration only)"
+# Fixture contract tests use synthetic inputs only. No product reader or Spark writer.
+bash "$REPO_ROOT/docker/paimon-read/tests/run.sh"
+echo "paimon-tests-disabled-test: PASS (selection, orchestration and offline fixtures)"

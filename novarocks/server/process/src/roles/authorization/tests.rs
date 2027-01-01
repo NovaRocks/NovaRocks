@@ -37,6 +37,11 @@ async fn only_complete_rule_responses_are_accepted() {
                 while !request.ends_with(b"\r\n\r\n") {
                     request.push(stream.read_u8().await.unwrap());
                 }
+                assert!(
+                    !String::from_utf8_lossy(&request)
+                        .to_ascii_lowercase()
+                        .contains("\r\naccept-encoding:")
+                );
                 stream
                 .write_all(
                     format!(

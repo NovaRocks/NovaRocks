@@ -21,7 +21,7 @@
 use crate::scenario::ScenarioEnv;
 use crate::scenario::ScenarioHeavyReason;
 
-pub(super) const PAIMON_SUSPENDED: &str = "Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14";
+pub(super) const PAIMON_SUSPENDED: &str = "Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads";
 
 pub(super) const PRIVATE_REST: ScenarioHeavyReason = ScenarioHeavyReason {
     reason: "fixture",
