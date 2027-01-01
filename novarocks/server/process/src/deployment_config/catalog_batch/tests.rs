@@ -1046,3 +1046,4 @@ fn paimon_rejects_invalid_batch_before_lookup_and_requires_cache_manager() {
 }
 
 mod paimon_io;
+mod paimon_split;

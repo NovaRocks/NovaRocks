@@ -87,22 +87,6 @@ impl Session {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_literal_single_components_can_name_objects() {
-        for bad in [
-            "", "..", "../bad", "a%2fb", "a/b", "a\\b", "x$files", "t@dev", " s", "s?", "x#y",
-            "t\n",
-        ] {
-            assert!(component(bad).is_err());
-        }
-        assert_eq!(component("append_rename").unwrap(), "append_rename");
-    }
-}
-
 // Reuse the same authorized capture for a directly supplied static role.
 impl crate::recipe::PaimonReadView {
     pub async fn current(
@@ -122,5 +106,21 @@ impl crate::recipe::PaimonReadView {
         let input = catalog.capture(request).await?;
         let fields = input.view.schema.fields().iter().map(|f| f.id()).collect();
         Self::freeze(&input.view, handle, fields)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_literal_single_components_can_name_objects() {
+        for bad in [
+            "", "..", "../bad", "a%2fb", "a/b", "a\\b", "x$files", "t@dev", " s", "s?", "x#y",
+            "t\n",
+        ] {
+            assert!(component(bad).is_err());
+        }
+        assert_eq!(component("append_rename").unwrap(), "append_rename");
     }
 }

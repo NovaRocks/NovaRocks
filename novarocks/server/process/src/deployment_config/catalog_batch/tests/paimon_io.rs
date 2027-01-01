@@ -34,7 +34,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn store() -> BTreeMap<String, String> {
+pub(super) fn store() -> BTreeMap<String, String> {
     let path = std::env::var_os("NOVA_PAI2_STORE").expect("required private MinIO inputs");
     serde_json::from_slice(&fs::read(path).unwrap()).expect("read private input file")
 }
@@ -134,9 +134,10 @@ async fn isolated_role() {
     let role = std::env::var("NOVA_PAI2_ROLE").expect("controller required");
     let prefix = std::env::var("NOVA_PAI2_PREFIX").unwrap();
     let signal = std::path::PathBuf::from(std::env::var_os("NOVA_PAI2_SIGNAL").unwrap());
-    let warehouse = format!("s3://novarocks/{prefix}");
+    let replay = role.starts_with("split-");
+    let warehouse = if replay {std::env::var("NOVA_PAI2_WAREHOUSE").unwrap()} else {format!("s3://novarocks/{prefix}")};
     let path = format!("{warehouse}/data");
-    let is_fe = role == "fe";
+    let is_fe = role == "fe" || role == "split-fe";
     let cache = role == "be";
     let local = if is_fe { "fe" } else { "be" };
     let kind = if is_fe {
@@ -211,6 +212,10 @@ async fn isolated_role() {
         .install(&handle, &resources, service.clone())
         .unwrap();
     let installation = configuration.installation().unwrap();
+    if replay {
+        super::paimon_split::exercise(&role,&prefix,&signal,handle,installation,service.as_ref()).await;
+        return;
+    }
     let meter = ConnectorIoBytes::default();
     let open = || {
         let context = ConnectorRequestContext::try_new(
