@@ -534,6 +534,44 @@ fn registry_listing_preserves_default_selection_and_explicit_opt_in() {
 }
 
 #[test]
+fn paimon_and_cross_catalog_consumers_stay_explicit_and_selectable() {
+    let scenarios = crate::scenarios::all();
+    let defaults = list_scenarios(&scenarios, true);
+    let expected = [
+        "catalog-planning/direct-and-proxied-connector-rows",
+        "query-cancel/held-iceberg-read",
+        "catalog-planning/worker-memory-refusal-and-recovery",
+        "catalog-planning/independent-progress-during-held-read",
+        "catalog/connector-read-queued-progress",
+        "scan/producer-readiness",
+        "query-cancel/held-scan-producer",
+    ];
+    let mut consumers = std::collections::BTreeSet::new();
+    for scenario in scenarios
+        .iter()
+        .filter(|s| s.name().contains("paimon") || expected.contains(&s.name()))
+    {
+        let name = scenario.name();
+        assert!(consumers.insert(name));
+        assert!(scenario.is_explicit_stage(), "{name}");
+        assert!(scenario.declaration().heavy.is_some(), "{name}");
+        assert!(!defaults.iter().any(|s| s.name() == name));
+        assert_eq!(
+            select(&scenarios, &[name.to_owned()]).unwrap()[0].name(),
+            name
+        );
+    }
+    for name in expected.into_iter().chain([
+        "connector/paimon-hms",
+        "connector/paimon-read-data",
+        "connector/paimon-system-tables",
+        "connector/paimon-pushdown",
+    ]) {
+        assert!(consumers.contains(name), "{name}");
+    }
+}
+
+#[test]
 fn empty_registry_rejects_unknown_selector() {
     assert!(select(&[], &["missing".to_string()]).is_err());
 }
