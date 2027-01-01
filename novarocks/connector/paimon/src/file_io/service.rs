@@ -253,8 +253,9 @@ impl oio::ReadStream for Body {
             return Ok(Buffer::new());
         }
         // Bound each delivery to one host range segment, including whole-file reads.
-        let length = (self.end - self.offset).min(8 * 1024 * 1024);
+        let length = (self.end - self.offset).min(super::RANGE_BYTES);
         let range = FileReadRange::bounded(self.offset, length).map_err(error)?;
+        let start = std::time::Instant::now();
         let bytes = match &self.session.ranges {
             Some(binding) => {
                 let mut read = binding
@@ -271,6 +272,14 @@ impl oio::ReadStream for Body {
                 "short Paimon object read",
             )));
         }
+        use std::sync::atomic::Ordering::Relaxed;
+        let io = &self.session.delivered;
+        io.requests.fetch_add(1, Relaxed);
+        io.nanos.fetch_add(
+            start.elapsed().as_nanos().try_into().unwrap_or(u64::MAX),
+            Relaxed,
+        );
+        io.bytes.fetch_add(length, Relaxed);
         self.offset += length;
         Ok(Buffer::from(bytes))
     }

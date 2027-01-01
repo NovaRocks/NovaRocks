@@ -16,13 +16,22 @@
 // under the License.
 
 //! Registered Paimon roles with static filesystem metadata.
-use crate::CONNECTOR_NAME;
+use crate::{
+    CONNECTOR_NAME,
+    pages::stream::Factory,
+    read::{Planning, Runtime},
+    read_compiler::Codec,
+};
 use futures::future::BoxFuture;
 use novarocks_config_declaration::{
     CatalogDeclarationSet, CatalogPropertyDeclaration, Component, DefaultPolicy, Policy, Recovery,
     ValueSyntax,
 };
+use novarocks_connector_api::connector::read_stack::adapter::{
+    PageSourceProviderFactoryAdapter, ReadRuntimeAdapter,
+};
 use novarocks_connector_api::connector::*;
+use novarocks_connector_types::ConnectorReadBinding;
 use novarocks_connector_types::{
     CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogProperties, ConnectorError,
     ConnectorErrorKind, ConnectorName, ConnectorScanHandle, ConnectorTableHandle,
@@ -163,9 +172,16 @@ impl ConnectorScanPlanning for PaimonGenericControl {
 impl ConnectorExecutionDistribution for PaimonGenericControl {
     fn declaration(
         &self,
-        _context: &ConnectorRequestContext,
+        context: &ConnectorRequestContext,
     ) -> Result<LocalConnectorBinding, ConnectorError> {
-        Err(suspended())
+        context.original_operation_control().check_active()?;
+        self.installation.as_ref().ok_or_else(suspended)?;
+        LocalConnectorBinding::try_new(
+            connector_name(),
+            self.key.catalog_name(),
+            self.key.incarnation(),
+            "default",
+        )
     }
 }
 
@@ -227,6 +243,23 @@ impl ConnectorCatalogControlFactory for PaimonControlRoleBindingFactory {
                     .and_then(PausedPaimonDeployment::installation)
                     .cloned(),
             });
+            let read = generic.installation.as_ref().map(|_| {
+                let runtime = Arc::new(Runtime {
+                    binding: ConnectorReadBinding::new(
+                        catalog_properties.handle().clone(),
+                        connector_name(),
+                    ),
+                    catalog: Some(generic.clone()),
+                    request: None,
+                });
+                let adapter = Arc::new(ReadRuntimeAdapter::new(runtime.clone()));
+                ConnectorControlReadBinding::new(
+                    adapter.clone(),
+                    adapter.clone(),
+                    Some(Arc::new(Planning(runtime))),
+                    Arc::new(Codec((*adapter).clone())),
+                )
+            });
             let control = ConnectorControlBinding::try_new(
                 descriptor,
                 incarnation,
@@ -245,7 +278,7 @@ impl ConnectorCatalogControlFactory for PaimonControlRoleBindingFactory {
                 std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
                 properties,
                 Arc::new(control),
-                None,
+                read,
                 None,
             )
             .map_err(ConnectorMaterializationError::from)
@@ -278,7 +311,25 @@ impl ConnectorExecutionRoleBindingFactory for PaimonExecutionRoleBindingFactory 
             return Err(suspended().into());
         };
         validate_role_properties(properties.as_catalog_properties(), Some(catalogs))?;
-        ConnectorExecutionRoleBinding::try_new(properties.clone(), None, None)
+        let handle = properties.as_catalog_properties().handle();
+        let read = catalogs
+            .get(handle)
+            .and_then(PausedPaimonDeployment::installation)
+            .map(|install| {
+                let adapter = ReadRuntimeAdapter::new(Arc::new(Runtime {
+                    binding: ConnectorReadBinding::new(handle.clone(), connector_name()),
+                    catalog: None,
+                    request: None,
+                }));
+                ConnectorExecutionReadBinding::new(
+                    Arc::new(PageSourceProviderFactoryAdapter::new(
+                        adapter.clone(),
+                        Arc::new(Factory(install.clone())),
+                    )),
+                    Arc::new(Codec(adapter)),
+                )
+            });
+        ConnectorExecutionRoleBinding::try_new(properties.clone(), read, None)
             .map_err(ConnectorMaterializationError::from)
     }
 }
