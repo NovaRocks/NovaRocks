@@ -775,6 +775,42 @@ fn paused_paimon_catalogs(
     )
 }
 
+fn redirect_property(
+    defaults: &novarocks_connector_api::connector::ConnectorSessionDefaults,
+    name: &'static str,
+    key: &'static str,
+    description: &'static str,
+) -> Result<
+    novarocks_query::sql::session::registry::PropertyDeclaration,
+    novarocks_query::sql::session::registry::SessionPropertyError,
+> {
+    use novarocks_connector_api::connector::{
+        ConnectorSessionDefault as D, ConnectorSessionDefaultValue::RedirectCatalog,
+    };
+    use novarocks_query::sql::session::registry::{
+        PropertyDeclaration, SessionPropertyDefaultSource as Source,
+        SessionPropertyDefaultVisibility as Visibility, SessionPropertyError,
+        SessionPropertyType as T, SessionPropertyValue as V,
+    };
+    let (value, visibility) = match defaults.get(name) {
+        Some(D::Public(RedirectCatalog(value))) => {
+            (value.clone().map(V::Varchar), Visibility::Public)
+        }
+        Some(D::Private(RedirectCatalog(_))) => (None, Visibility::Private),
+        None => (None, Visibility::Public),
+        _ => {
+            return Err(SessionPropertyError::InvalidDeclaration {
+                detail: "Expected a redirect catalog name",
+            });
+        }
+    };
+    Ok(
+        PropertyDeclaration::catalog(name, T::Varchar, value, description, true, |_| Ok(()))?
+            .with_default_source(Source::Deployment(key))
+            .with_default_visibility(visibility),
+    )
+}
+
 struct HiveSessionProperties(novarocks_connector_types::ConnectorName);
 
 impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
@@ -806,6 +842,9 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             });
         };
         Ok(vec![
+            redirect_property(defaults, novarocks_hive::properties::SESSION_ICEBERG_CATALOG,
+                novarocks_hive::properties::ICEBERG_CATALOG,
+                "Catalog to redirect to when an Iceberg table is referenced")?,
             PropertyDeclaration::catalog(
                 SESSION_PRECISION,
                 T::Varchar,
@@ -1187,6 +1226,12 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             .with_default_visibility(visibility))
         };
         Ok(vec![
+            redirect_property(
+                defaults,
+                "hive_catalog_name",
+                "iceberg.hive-catalog-name",
+                "Catalog to redirect to when a Hive table is referenced",
+            )?,
             PropertyDeclaration::catalog(
                 MAX_PARTITIONS_PER_WRITER_SESSION_PROPERTY,
                 T::Integer,

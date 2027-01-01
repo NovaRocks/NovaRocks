@@ -1074,3 +1074,49 @@ fn connector_properties_reject_out_of_range_and_duplicate_ordinals() {
         })
     ));
 }
+
+#[test]
+fn redirected_fact_answers_only_its_original_sql_lookup() {
+    use novarocks_connector_types::{
+        CatalogName, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
+    };
+    let mut source = catalog_need(
+        1,
+        CatalogLookupTarget::Table {
+            mode: TableLookupMode::SchemaOnly,
+        },
+    );
+    source.relation.catalog = "shop".into();
+    source.relation.table = "orders$entries".into();
+    let binding = LocalConnectorBindingKey {
+        catalog_name: CatalogName::parse("iceberg").unwrap(),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([2; 16]),
+    };
+    let effective = source.at_catalog(&binding, "iceberg").unwrap();
+    assert_eq!(
+        effective.relation(),
+        &TableIdentity::new("iceberg", "db", "orders")
+    );
+    let make = || {
+        resolved_catalog_table(SqlScanKind::Metadata {
+            kind: MetadataTableKind::Entries,
+            version: crate::planner::table::SqlTableVersionSelector::Current,
+        })
+    };
+    assert!(CatalogRelationFact::resolved(&source, make()).is_err());
+    let facts = SqlFactBatch::CatalogRelations(Box::from([CatalogRelationFact::resolved(
+        &effective,
+        make(),
+    )
+    .unwrap()]));
+    validate_fact_semantics(
+        &SqlNeedBatch::CatalogRelations(Box::from([source.clone()])),
+        &facts,
+    )
+    .unwrap();
+    source.relation.catalog = "another".into();
+    assert!(matches!(
+        validate_fact_semantics(&SqlNeedBatch::CatalogRelations(Box::from([source])), &facts),
+        Err(CompletionProtocolError::CatalogRelationMismatch { .. })
+    ));
+}

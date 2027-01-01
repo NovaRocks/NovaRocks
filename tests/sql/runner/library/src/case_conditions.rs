@@ -95,6 +95,8 @@ pub struct CaseConditions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hive_prepared_input: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) hive_iceberg: Option<crate::hive_input::Mixed>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub spark: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_inputs: Option<Vec<ReferenceInput>>,
@@ -209,6 +211,7 @@ impl CaseConditions {
             prepared_dataset,
             case_input,
             hive_prepared_input,
+            hive_iceberg,
             spark,
             reference_inputs,
             env_inputs,
@@ -314,6 +317,10 @@ impl CaseRequirements {
                 || (c.case_input.is_none()
                     && c.reference_inputs.as_ref().is_none_or(Vec::is_empty)),
             "case_input and reference_inputs require explicit_only"
+        );
+        ensure!(
+            c.hive_iceberg.is_none() || c.hive_prepared_input == Some(true),
+            "hive_iceberg requires the prepared Hive input"
         );
         if c.hive_prepared_input == Some(true) {
             ensure!(

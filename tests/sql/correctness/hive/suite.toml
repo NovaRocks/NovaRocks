@@ -33,3 +33,15 @@ primary = "catalog.planning"
 
 [case_functions.hive_selected_partitions]
 primary = "catalog.planning"
+
+[case_conditions.hive_redirect_direct]
+hive_iceberg = "direct"
+
+[case_functions.hive_redirect_direct]
+primary = "trino.interop"
+
+[case_conditions.hive_redirect_both]
+hive_iceberg = "both"
+
+[case_functions.hive_redirect_both]
+primary = "trino.interop"

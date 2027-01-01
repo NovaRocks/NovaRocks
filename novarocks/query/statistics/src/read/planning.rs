@@ -91,7 +91,7 @@ pub(super) struct PlanningServices<V: CatalogViews> {
 }
 
 pub(super) struct ReadPlanning {
-    services: Arc<dyn PolicyPlanner>,
+    pub(super) services: Arc<dyn PolicyPlanner>,
     pub cpu: Arc<CoordinatorPlanningCpuSource>,
     execution: QueryExecutionContext,
 }
@@ -165,6 +165,12 @@ impl ReadPlanning {
 }
 #[async_trait::async_trait]
 pub(super) trait PolicyPlanner: Send + Sync {
+    async fn redirected_pin(
+        &self,
+        context: ConnectorRequestContext,
+        initial: ConnectorControlPlanningPin,
+        target: StatisticsTableTarget,
+    ) -> Result<Option<ConnectorControlPlanningPin>, QueryServiceError>;
     fn dispatch(&self) -> novarocks_query::cpu::DispatchExecutor;
     async fn project(
         &self,
@@ -178,6 +184,33 @@ pub(super) trait PolicyPlanner: Send + Sync {
 }
 #[async_trait::async_trait]
 impl<V: CatalogViews> PolicyPlanner for PlanningServices<V> {
+    async fn redirected_pin(
+        &self,
+        context: ConnectorRequestContext,
+        initial: ConnectorControlPlanningPin,
+        target: StatisticsTableTarget,
+    ) -> Result<Option<ConnectorControlPlanningPin>, QueryServiceError> {
+        let app = self
+            .completion
+            .catalog_application
+            .as_deref()
+            .ok_or_else(|| service_error("statistics catalog application is unavailable"))?;
+        let source = novarocks_catalog_types::naming::TableIdentity::new(
+            &target.catalog,
+            &target.namespace,
+            &target.table,
+        );
+        novarocks_catalog::query_materializer::redirected_statistics_pin(
+            app,
+            self.completion.connector_control.as_ref(),
+            &context,
+            &initial,
+            &source,
+        )
+        .await
+        .map_err(compile_error)
+    }
+
     fn dispatch(&self) -> novarocks_query::cpu::DispatchExecutor {
         self.dispatch.clone()
     }

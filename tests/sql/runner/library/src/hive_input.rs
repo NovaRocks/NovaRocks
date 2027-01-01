@@ -23,8 +23,25 @@ use novarocks_cluster_harness::hive_input::HiveInput;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Mixed {
+    Direct,
+    Both,
+}
+
+pub(crate) const PAIRS: [(&str, &str); 2] = [("hive", "iceberg"), ("hive_named", "iceberg_named")];
+
+pub(crate) fn aliases(mode: Option<Mixed>) -> impl Iterator<Item = &'static str> {
+    PAIRS
+        .into_iter()
+        .flat_map(move |(hive, iceberg)| std::iter::once(hive).chain(mode.map(|_| iceberg)))
+}
+
+#[derive(Clone)]
 pub(crate) struct PreparedInput {
-    pub receipt: HiveInput,
+    pub receipt: std::sync::Arc<HiveInput>,
+    pub mixed: Option<Mixed>,
     pub env_file: Option<PathBuf>,
     pub target: BTreeMap<String, String>,
 }
@@ -100,10 +117,25 @@ impl PreparedInput {
                 .context("decode ordinary Hive input")?;
         receipt.validate()?;
         Ok(Self {
-            receipt,
+            receipt: std::sync::Arc::new(receipt),
+            mixed: None,
             env_file: None,
             target: BTreeMap::new(),
         })
+    }
+
+    pub(crate) fn for_batch(&self, mixed: Option<Mixed>) -> Self {
+        Self {
+            mixed,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn pair(&self, name: &str) -> (&'static str, &'static str) {
+        PAIRS
+            .into_iter()
+            .find(|(hive, ice)| name == *hive || (self.mixed.is_some() && name == *ice))
+            .expect("installed Hive pair")
     }
 
     pub(crate) fn table_locations(&self, alias: &str) -> [(&'static str, &str); 2] {
@@ -147,16 +179,97 @@ impl PreparedInput {
             ("s3.aws-access-key".into(), format!("${{ENV:{access}}}")),
             ("s3.aws-secret-key".into(), format!("${{ENV:{secret}}}")),
         ]);
-        if alias == "hive_named" {
+        let (hive, iceberg) = self.pair(alias);
+        if alias == iceberg {
+            properties.insert("connector.name".into(), "iceberg".into());
+            properties.remove("hive.security");
+            properties.insert("iceberg.catalog.type".into(), "hive_metastore".into());
+            properties.insert("iceberg.security".into(), "READ_ONLY".into());
+            if self.mixed == Some(Mixed::Both) {
+                properties.insert("iceberg.hive-catalog-name".into(), hive.into());
+            }
+        } else if self.mixed == Some(Mixed::Both) {
+            properties.insert("hive.iceberg-catalog-name".into(), iceberg.into());
+        }
+        if hive == "hive_named" {
             properties.insert(
                 "hive.metastore.thrift.catalog-name".into(),
-                self.receipt.catalogs[alias].catalog.clone(),
+                self.receipt.catalogs[hive].catalog.clone(),
             );
         }
         properties
     }
+    /// Check both directions before the first case on either endpoint. The
+    /// producer read the UUID and snapshot from the pointed-to metadata file.
+    pub(crate) fn check_pairs(
+        &self,
+        client: &novarocks_test_trino_client::TrinoClient,
+        side: Side,
+    ) -> Result<()> {
+        use novarocks_test_trino_client::{ClientSession, StatementFailure, TrinoValue};
+        use std::time::{Duration, Instant};
+        let Some(mode) = self.mixed else {
+            return Ok(());
+        };
+        let schema = &self.receipt.schema;
+        let execute = |sql: &str| {
+            client.execute(
+                &mut ClientSession::new("UTC"),
+                sql,
+                Instant::now() + Duration::from_secs(30),
+            )
+        };
+        for (hive, iceberg) in PAIRS {
+            let refunds = &self.receipt.catalogs[hive].refunds;
+            let snapshot = |alias: &str| -> Result<()> {
+                let sql =
+                    format!(r#"SELECT snapshot_id FROM {alias}.{schema}."refunds$snapshots""#);
+                let result = execute(&sql)?;
+                ensure!(
+                    result.rows == [vec![TrinoValue::Integer(refunds.snapshot_id)]],
+                    "unexpected snapshot for {alias}.refunds"
+                );
+                Ok(())
+            };
+            snapshot(iceberg)?;
+            let sql = format!("SELECT count(*) FROM {iceberg}.{schema}.flat_orders");
+            match mode {
+                Mixed::Direct => {
+                    let expected = match side {
+                        Side::Target => "NOT_SUPPORTED",
+                        Side::Reference => "UNSUPPORTED_TABLE_TYPE",
+                    };
+                    for query in [sql, format!("SELECT count(*) FROM {hive}.{schema}.refunds")] {
+                        ensure!(
+                            matches!(execute(&query),Err(StatementFailure::Trino(error)) if error.error_name==expected),
+                            "unexpected cross-format access for {hive} and {iceberg}"
+                        );
+                    }
+                }
+                Mixed::Both => {
+                    snapshot(hive)?;
+                    let count = if hive == "hive" { 3 } else { 2 };
+                    ensure!(
+                        execute(&sql)?.rows == [vec![TrinoValue::Integer(count)]],
+                        "unexpected reverse target for {iceberg}"
+                    );
+                }
+            }
+            println!(
+                "hive_pair side={} mode={mode:?} hive={hive} iceberg={iceberg} uuid={} snapshot={}",
+                match side {
+                    Side::Target => "novarocks",
+                    Side::Reference => "trino",
+                },
+                refunds.table_uuid,
+                refunds.snapshot_id
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) fn install(&self, dir: &Path) -> Result<()> {
-        for alias in CATALOGS {
+        for alias in aliases(self.mixed) {
             let properties = self.properties(alias, Side::Reference);
             std::fs::write(
                 dir.join(format!("{alias}.properties")),
@@ -167,6 +280,7 @@ impl PreparedInput {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Side {
     Reference,
     Target,

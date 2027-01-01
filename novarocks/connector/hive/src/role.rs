@@ -66,6 +66,7 @@ impl ConnectorExecutionDistribution for Catalog {
 }
 
 pub(crate) struct Catalog {
+    pub(crate) iceberg_catalog: Option<String>,
     pub(crate) key: LocalConnectorBindingKey,
     pub(crate) runtime: ConnectorControlRuntimeId,
     pub(crate) client: Arc<Client>,
@@ -179,6 +180,7 @@ impl ConnectorCatalogControlFactory for Factory {
                 },
                 runtime,
                 precision: config.precision,
+                iceberg_catalog: config.iceberg_catalog.clone(),
                 client: config
                     .client
                     .clone()

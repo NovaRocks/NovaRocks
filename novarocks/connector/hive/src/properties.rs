@@ -34,6 +34,8 @@ const fn property(
     }
 }
 
+pub const ICEBERG_CATALOG: &str = "hive.iceberg-catalog-name";
+pub const SESSION_ICEBERG_CATALOG: &str = "iceberg_catalog_name";
 pub const PRECISION: &str = "hive.timestamp-precision";
 pub const SESSION_PRECISION: &str = "timestamp_precision";
 pub const PRECISIONS: &[&str] = &["MILLISECONDS", "MICROSECONDS", "NANOSECONDS"];
@@ -78,6 +80,12 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: crate::CONNECTOR_NAME,
     owner: OWNER,
     properties: &[
+        property(
+            ICEBERG_CATALOG,
+            Unavailable,
+            false,
+            "Catalog for Iceberg tables",
+        ),
         property(
             "fs.s3.enabled",
             Trino("false"),
@@ -280,16 +288,24 @@ pub fn precision(value: &str) -> Option<&'static str> {
 }
 
 pub struct Config {
+    pub(crate) iceberg_catalog: Option<String>,
     pub policy: ConnectorPolicy,
     pub(crate) precision: &'static str,
     pub(crate) client: Option<Arc<Client>>,
 }
 impl Config {
     pub fn session_defaults(&self) -> novarocks_connector_api::connector::ConnectorSessionDefaults {
+        use novarocks_connector_api::connector::ConnectorSessionDefaultValue::RedirectCatalog;
         use novarocks_connector_api::connector::{
             ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
         };
-        BTreeMap::from([(SESSION_PRECISION, Public(Enum(self.precision)))])
+        BTreeMap::from([
+            (SESSION_PRECISION, Public(Enum(self.precision))),
+            (
+                SESSION_ICEBERG_CATALOG,
+                Public(RedirectCatalog(self.iceberg_catalog.clone())),
+            ),
+        ])
     }
 
     pub fn parse(values: &BTreeMap<String, String>, coordinator: bool) -> Result<Self> {
@@ -326,6 +342,7 @@ impl Config {
             None
         };
         Ok(Self {
+            iceberg_catalog: get(ICEBERG_CATALOG).map(str::to_owned),
             policy,
             precision,
             client,

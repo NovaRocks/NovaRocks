@@ -47,6 +47,8 @@ if [ "$primary" -eq 0 ]; then
     "$sql_runner" --config "$NOVAROCKS_SQL_TEST_CONFIG" --mode diff \
       --cluster-mode cross-process --cluster-size 3 --member sql-case:hive/hive_flat_orders \
       --member sql-case:hive/hive_selected_partitions \
+      --member sql-case:hive/hive_redirect_direct \
+      --member sql-case:hive/hive_redirect_both \
       --results-file "$attempt/flat.jsonl" || primary=$?
 fi
 if [ "$primary" -eq 0 ]; then
@@ -67,6 +69,12 @@ test "$primary" -eq 0 && test "$cleanup" -eq 0
 实际版本和两个目录中外表的位置都必须与本次准备相符。独立的 10 条预期
 保存在 [hive_reference_orders.result](../../correctness/hive/result/hive_reference_orders.result)，
 只运行 Trino 不能证明 NovaRocks 已经支持 Hive。
+
+### 同库混合表
+
+`hive_redirect_direct` 与 `hive_redirect_both` 使用各自的独立批次，在默认和具名 HMS 目录中分别安装 `hive/iceberg`、`hive_named/iceberg_named`。两端先核对回执中的当前退款快照。直读批次还要求两种跨格式读取都被拒绝。双向批次从 Hive 核对 Iceberg 快照，从 Iceberg 核对普通表行数，然后交换两张表的入口计算净额。默认和具名目录的预期分别为 33 和 380。生产者在登记表时逐一核对 HMS 指针及其指向文件中的表 UUID 和当前快照。
+
+外接 Trino 时，每次只选择一种配置的成员，分别提供相符的服务。Runner 只读取外接目录。两端必须保留准备者的库和对象，最后由同一准备者统一清理。
 
 ## 核对与中断恢复
 

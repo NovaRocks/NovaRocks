@@ -118,3 +118,32 @@ fn prepared_input_rejects_crossed_catalogs_missing_objects_and_shared_pointers()
             .contains("share an Iceberg identity")
     );
 }
+
+#[test]
+fn two_pairs_follow_the_receipt_without_crossing_hms_catalogs() {
+    let prepared = prepared();
+    for mode in [Mixed::Direct, Mixed::Both] {
+        let input = prepared.for_batch(Some(mode));
+        for (hive, iceberg) in PAIRS {
+            for side in [Side::Target, Side::Reference] {
+                let orders = input.properties(hive, side);
+                let refunds = input.properties(iceberg, side);
+                let named = (hive == "hive_named").then_some(&input.receipt.catalogs[hive].catalog);
+                for map in [&orders, &refunds] {
+                    assert_eq!(map.get("hive.metastore.thrift.catalog-name"), named);
+                }
+                assert_eq!(orders["connector.name"], "hive");
+                assert_eq!(refunds["iceberg.catalog.type"], "hive_metastore");
+                assert!(!refunds.contains_key("hive.security"));
+                assert_eq!(
+                    orders.get("hive.iceberg-catalog-name").map(String::as_str),
+                    (mode == Mixed::Both).then_some(iceberg)
+                );
+                assert_eq!(
+                    refunds.get("iceberg.hive-catalog-name").map(String::as_str),
+                    (mode == Mixed::Both).then_some(hive)
+                );
+            }
+        }
+    }
+}

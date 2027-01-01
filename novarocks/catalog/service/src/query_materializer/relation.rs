@@ -584,6 +584,58 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
         complete_first: bool,
         defer_view: bool,
     ) -> Result<CatalogRelationFact, SqlCompileError> {
+        if matches!(need.target(), CatalogLookupTarget::IcebergMetadata { .. }) {
+            return self
+                .resolve_external_fact(need, complete_first, defer_view)
+                .await;
+        }
+        if let Some(fact) = self.local_view_fact(need) {
+            return fact;
+        }
+        if let Some(fact) = self.system_relation_fact(need) {
+            return fact;
+        }
+        if let Some(fact) = self.local_relation_fact(need) {
+            return fact;
+        }
+        if let (Some(app), Some((controls, context))) = (
+            self.catalog_application,
+            self.loader.connector_read_context(),
+        ) && let Some(destination) = redirection::resolve(
+            &self.bindings,
+            app,
+            controls,
+            context,
+            need.subject(),
+            need.relation(),
+        )
+        .await?
+        {
+            let target = need.at_catalog(&destination.binding, destination.connector.as_str())?;
+            let redirected = target.relation().catalog != need.relation().catalog;
+            if redirected || target.target() != need.target() {
+                let fact = self
+                    .resolve_external_fact(&target, complete_first, defer_view)
+                    .await?;
+                if redirected
+                    && let novarocks_sql::compiler::CatalogRelationOutcome::Missing { kind, .. } =
+                        fact.outcome()
+                {
+                    return Err(redirection::missing(*kind));
+                }
+                return Ok(fact);
+            }
+        }
+        self.resolve_external_fact(need, complete_first, defer_view)
+            .await
+    }
+
+    async fn resolve_external_fact(
+        &self,
+        need: &CatalogRelationNeed,
+        complete_first: bool,
+        defer_view: bool,
+    ) -> Result<CatalogRelationFact, SqlCompileError> {
         let relation = need.relation();
         if let CatalogLookupTarget::IcebergMetadata { kind } = need.target() {
             return catalog_fact_from(
@@ -597,15 +649,6 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
                 )
                 .await,
             );
-        }
-        if let Some(fact) = self.local_view_fact(need) {
-            return fact;
-        }
-        if let Some(fact) = self.system_relation_fact(need) {
-            return fact;
-        }
-        if let Some(fact) = self.local_relation_fact(need) {
-            return fact;
         }
         let observation = match self.require_catalog_admission(&relation.catalog) {
             Ok(observation) => observation,

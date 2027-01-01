@@ -25,6 +25,11 @@ use novarocks_user_error::{
     ErrorCodeDescriptor, ErrorCodeId, ErrorCodeStatus, ErrorPhase, RetryClass, UserError,
 };
 
+const TABLE_REDIRECTION: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.table_redirection"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const UNKNOWN_TABLE: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.unknown_table"),
     phase: ErrorPhase::Analyze,
@@ -402,6 +407,7 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     INVALID_PLAN,
     INVALID_COLUMN_REFERENCE,
     UNSUPPORTED_SUBQUERY,
+    TABLE_REDIRECTION,
     UNKNOWN_TABLE,
     UNKNOWN_CATALOG,
     UNKNOWN_SCHEMA,
@@ -472,6 +478,7 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
 /// The semantic category owned by SQL analysis.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AnalyzeErrorKind {
+    TableRedirection,
     UnknownTable,
     UnknownCatalog,
     UnknownSchema,
@@ -554,6 +561,7 @@ impl AnalyzeErrorKind {
     /// Returns the sole descriptor for this semantic category.
     pub const fn descriptor(self) -> ErrorCodeDescriptor {
         match self {
+            Self::TableRedirection => TABLE_REDIRECTION,
             Self::UnknownTable => UNKNOWN_TABLE,
             Self::UnknownCatalog => UNKNOWN_CATALOG,
             Self::UnknownSchema => UNKNOWN_SCHEMA,
@@ -988,6 +996,14 @@ impl AnalyzeError {
             ),
         };
         Self::at_optional(kind, message, None)
+    }
+
+    pub fn table_redirection(message: impl Into<String>) -> Self {
+        Self::at(
+            AnalyzeErrorKind::TableRedirection,
+            message,
+            novarocks_sql_parser::SYNTHETIC,
+        )
     }
 
     pub fn unknown_table(message: impl Into<String>, span: Span) -> Self {

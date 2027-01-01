@@ -17,6 +17,7 @@
 | [`fs.native-s3.enabled`](../storage/properties.md#fsnative-s3enabled) | coordinator, worker | mapped |
 | [`fs.s3.enabled`](../storage/properties.md#fss3enabled) | coordinator, worker | supported |
 | [`fs.s3.enabled`](../storage/properties.md#fss3enabled) | coordinator, worker | supported |
+| [`hive.iceberg-catalog-name`](connector-keys.md#hiveiceberg-catalog-name) | coordinator, worker | supported |
 | [`hive.metastore`](connector-keys.md#hivemetastore) | coordinator, worker | supported |
 | [`hive.metastore-timeout`](connector-keys.md#hivemetastore-timeout) | coordinator, worker | mapped |
 | [`hive.metastore.authentication.type`](connector-keys.md#hivemetastoreauthenticationtype) | coordinator, worker | supported |
@@ -76,6 +77,7 @@
 | [`iceberg.expire-snapshots.min-retention`](connector-keys.md#icebergexpire-snapshotsmin-retention) | coordinator | supported |
 | [`iceberg.extended-statistics.collect-on-write`](connector-keys.md#icebergextended-statisticscollect-on-write) | coordinator | supported |
 | [`iceberg.glue.cache-table-metadata`](connector-keys.md#iceberggluecache-table-metadata) | coordinator | supported |
+| [`iceberg.hive-catalog-name`](connector-keys.md#iceberghive-catalog-name) | coordinator | supported |
 | [`iceberg.incremental-refresh-enabled`](connector-keys.md#icebergincremental-refresh-enabled) | coordinator | supported |
 | [`iceberg.materialized-views.refresh-max-snapshots-to-expire`](connector-keys.md#icebergmaterialized-viewsrefresh-max-snapshots-to-expire) | coordinator | supported |
 | [`iceberg.materialized-views.refresh-snapshot-retention-period`](connector-keys.md#icebergmaterialized-viewsrefresh-snapshot-retention-period) | coordinator | supported |

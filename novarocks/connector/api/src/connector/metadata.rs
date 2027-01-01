@@ -534,6 +534,18 @@ pub enum ConnectorDropPreparation {
 }
 
 pub trait ConnectorMetadata: Send + Sync {
+    /// Inspect the base object using the originating request. A catalog
+    /// suggestion changes only the catalog, never the authored table name.
+    /// The coordinator owns traversal, version selection and access checks.
+    fn redirect_table<'a>(
+        &'a self,
+        _table: &'a novarocks_connector_types::ConnectorTableIdentity,
+        _context: &'a super::ConnectorRequestContext,
+        _session: Option<&'a super::read_stack::ConnectorSession>,
+    ) -> futures::future::BoxFuture<'a, Result<Option<String>, ConnectorError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn system_routines(&self) -> &'static [ConnectorSystemRoutine] {
         &[]
     }

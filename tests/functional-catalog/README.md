@@ -237,6 +237,7 @@ Connector metadata planning, admission, and scan preparation
 - `system-scenario:catalog/connector-read-queued-progress` · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 - `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
+- `system-scenario:connector/hive-redirection` · [definition](../system-test-runner/src/scenarios/hive_redirection.rs)
 
 **System secondary**
 
@@ -2792,6 +2793,8 @@ Compatibility with Trino clients and independent Trino oracles
 
 **SQL primary**
 
+- `sql-case:hive/hive_redirect_both`
+- `sql-case:hive/hive_redirect_direct`
 - `sql-case:hive/hive_reference_orders` (paused: The reference also reads partitioned ORC and Parquet files.)
 
 **System primary**

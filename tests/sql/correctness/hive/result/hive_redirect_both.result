@@ -1,0 +1,22 @@
+-- query 1
+-- types	bigint	bigint	bigint	bigint
+user_id	amount	refund	net
+1	10	2	8
+2	25	0	25
+
+-- query 2
+-- types	bigint
+net
+33
+
+-- query 3
+-- types	bigint	bigint	bigint	bigint
+user_id	amount	refund	net
+1	100	20	80
+2	250	0	250
+3	50	0	50
+
+-- query 4
+-- types	bigint
+net
+380

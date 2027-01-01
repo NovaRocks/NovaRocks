@@ -349,16 +349,19 @@ impl FixtureCatalogs {
             .map(CatalogPurpose::name)
             .collect::<Vec<_>>();
         if let Some(input) = hive {
-            for name in crate::hive_input::CATALOGS {
+            for name in crate::hive_input::aliases(input.mixed) {
+                let (hive, iceberg) = input.pair(name);
                 entries.push(RoleCatalogFixture {
                     name: name.into(),
                     properties: input.properties(name, crate::hive_input::Side::Target),
-                    extension: None,
+                    extension: (name == iceberg).then(|| {
+                        BTreeMap::from([("hms.warehouse".into(), "s3://warehouse".into())])
+                    }),
                     trino_compatible: true,
                 });
                 facts.bind_preconfigured(name, Catalog::Other)?;
                 names.push(name);
-                bindings.insert(name.into(),serde_json::json!({"kind":"hive","run_id":input.receipt.run_id,"catalog":input.receipt.catalogs[name].catalog}));
+                bindings.insert(name.into(),serde_json::json!({"kind":if name==iceberg {"iceberg"} else {"hive"},"run_id":input.receipt.run_id,"catalog":input.receipt.catalogs[hive].catalog,"mode":input.mixed}));
             }
         }
         let source_dir = launch_dir.is_none().then(tempfile::tempdir).transpose()?;

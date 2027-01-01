@@ -37,6 +37,7 @@ pub(crate) enum CatalogQualificationObservation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct QualifiedCatalogRead {
+    pub(crate) can_redirect: bool,
     runtime: CatalogRuntimeObservation,
     binding: LocalConnectorBindingKey,
 }
@@ -124,7 +125,16 @@ impl QualifiedCatalogRead {
                 "catalog configuration observation returned another catalog",
             ));
         }
+        use novarocks_connector_api::connector::{
+            ConnectorSessionDefault as D, ConnectorSessionDefaultValue::RedirectCatalog,
+        };
         Ok(Self {
+            can_redirect: observation.session_defaults.values().any(|default| {
+                matches!(
+                    default,
+                    D::Public(RedirectCatalog(_)) | D::Private(RedirectCatalog(_))
+                )
+            }),
             runtime: observation.runtime,
             binding: observation.binding_key,
         })
@@ -147,7 +157,7 @@ impl QualifiedCatalogRead {
     ) -> Result<ConnectorControlPlanningPin, CatalogReadFenceError> {
         self.verify_current(catalogs)
             .map_err(CatalogReadFenceError::Catalog)?;
-        // Only a selected metadata alias or table_changes call binds the
+        // Only a selected alias, redirection probe or table_changes call binds the
         // catalog. The SQL prepass can also observe names it never uses.
         bind(&self.runtime).map_err(|message| {
             CatalogReadFenceError::Catalog(CatalogApplicationError::new(

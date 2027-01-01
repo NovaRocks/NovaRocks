@@ -46,6 +46,7 @@ pub enum MemoizedQueryRelation {
 
 #[derive(Default)]
 pub struct StatementCatalog {
+    pub(crate) routes: crate::query_materializer::redirection::Routes,
     qualifications: Mutex<super::quoted_metadata_qualification::CatalogQualificationBook>,
     relations: Mutex<
         HashMap<QueryRelationRequestKey, Result<MemoizedQueryRelation, CatalogResolutionError>>,
@@ -156,7 +157,12 @@ impl CatalogSelection for StatementCatalog {
             let qualification = match observation {
                 CatalogQualificationObservation::Absent => CatalogQualification::Absent,
                 CatalogQualificationObservation::Unavailable => CatalogQualification::Unavailable,
-                CatalogQualificationObservation::Ready(read) => read.sql_qualification(),
+                CatalogQualificationObservation::Ready(read) => {
+                    if read.can_redirect {
+                        result.defer_metadata(instance.clone());
+                    }
+                    read.sql_qualification()
+                }
             };
             result.record(instance.clone(), qualification)?;
         }

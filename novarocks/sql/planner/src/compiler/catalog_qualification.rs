@@ -40,10 +40,16 @@ pub enum CatalogQualification {
 /// A catalog reported absent or unavailable cannot be observed again by a saved view.
 #[derive(Clone, Debug, Default)]
 pub struct CatalogQualifications {
+    deferred: std::collections::BTreeSet<CatalogName>,
     entries: BTreeMap<CatalogName, CatalogQualification>,
 }
 
 impl CatalogQualifications {
+    /// The last catalog decides whether a quoted name is a metadata relation.
+    pub fn defer_metadata(&mut self, name: CatalogName) {
+        self.deferred.insert(name);
+    }
+
     pub fn observation(
         &self,
         selected_catalog_name: &CatalogName,
@@ -79,6 +85,7 @@ impl CatalogQualifications {
     }
 
     pub(super) fn merge(&mut self, other: &Self) -> Result<(), super::SqlCompileError> {
+        self.deferred.extend(other.deferred.iter().cloned());
         for (selected_catalog_name, observation) in &other.entries {
             self.record(selected_catalog_name.clone(), observation.clone())?;
         }
@@ -87,6 +94,30 @@ impl CatalogQualifications {
 
     pub(super) fn entries(&self) -> impl Iterator<Item = (&CatalogName, &CatalogQualification)> {
         self.entries.iter()
+    }
+
+    /// Only the quoted form in a catalog that can redirect may bypass
+    /// ordinary identifier grammar. Preserve the suffix in the lookup key.
+    pub(super) fn deferred_name(
+        &self,
+        name: &ObjectName,
+        catalog: Option<&str>,
+        database: &str,
+    ) -> Option<TableIdentity> {
+        let (namespace, instance, authored) = quoted_catalog(name, catalog, database)?;
+        if !self.deferred.contains(&instance) {
+            return None;
+        }
+        let (base, suffix) = authored.value.split_once('$')?;
+        let table = normalize_identifier(base).ok()?;
+        if !table.eq_ignore_ascii_case(base) || MetadataTableKind::parse(suffix).is_err() {
+            return None;
+        }
+        Some(TableIdentity::new(
+            &namespace.catalog,
+            &namespace.namespace,
+            &authored.value.to_ascii_lowercase(),
+        ))
     }
 
     /// The caller owns complete-name CTE precedence.
@@ -102,7 +133,7 @@ impl CatalogQualifications {
         else {
             return None;
         };
-        if connector.as_str() != "iceberg" {
+        if connector.as_str() != "iceberg" || self.deferred.contains(&selected_catalog_name) {
             return None;
         }
         let (base, suffix) = authored.value.split_once('$')?;

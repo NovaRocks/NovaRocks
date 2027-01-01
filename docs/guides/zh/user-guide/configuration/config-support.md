@@ -82,6 +82,7 @@
 | `fs.s3.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Enable the S3 filesystem |
 | `fs.tracking.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.delete-schema-locations-fallback` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `hive.iceberg-catalog-name` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Catalog for Iceberg tables |
 | `hive.metastore` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Only the Thrift metastore is supported |
 | `hive.metastore-cache-maximum-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.metastore-cache-ttl` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
@@ -216,7 +217,7 @@
 | `iceberg.file-format` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.format-version` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.glue.cache-table-metadata` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Cache Iceberg column metadata in Glue |
-| `iceberg.hive-catalog-name` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `iceberg.hive-catalog-name` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Catalog for non-Iceberg tables in Hive Metastore |
 | `iceberg.hive-catalog.locking-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.idle-writer-min-file-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.incremental-refresh-enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Enable incremental materialized-view refresh |

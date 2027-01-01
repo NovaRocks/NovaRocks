@@ -230,7 +230,14 @@ fn sealed_fe_catalog_registry_keeps_connector_properties_separate() {
                 &std::collections::BTreeMap::from([("timestamp_precision", Public(Enum(default)))]),
             )
             .unwrap();
-        assert_eq!(hive.declarations().count(), 1);
+        assert_eq!(hive.declarations().count(), 2);
+        let redirect = hive.lookup("iceberg_catalog_name").unwrap();
+        assert!(redirect.hidden());
+        assert_eq!(
+            hive_inventory["sessions"]["iceberg_catalog_name"]["description"],
+            redirect.description()
+        );
+        assert!(redirect.default_value().is_none());
         let property = hive.lookup("timestamp_precision").unwrap();
         assert_eq!(reference["hidden"], property.hidden());
         assert_eq!(reference["description"], property.description());

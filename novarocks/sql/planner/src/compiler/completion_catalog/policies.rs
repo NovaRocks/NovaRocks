@@ -285,7 +285,8 @@ impl CatalogCompletionState {
                         {
                             branch = Some(name.clone());
                         }
-                        if let CatalogTargetKey::IcebergMetadata(kind) = key.target {
+                        if let SqlScanKind::Metadata { kind, .. } = source.kind {
+                            relation = table.catalog.identity.clone();
                             let suffix = match kind {
                                 SqlMetadataTableKind::Files => "files",
                                 SqlMetadataTableKind::Snapshots => "snapshots",
@@ -360,7 +361,7 @@ impl CatalogCompletionState {
                     batch.push(need);
                     Ok(id)
                 };
-                if reference.partitions
+                if (reference.partitions || key.relation.table.ends_with("$partitions"))
                     && let Some(CatalogEntry::Resolved(table)) = catalog.entries.get(key)
                     && let Some(view) = &table.derived_view
                 {

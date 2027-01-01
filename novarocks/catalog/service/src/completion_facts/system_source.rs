@@ -63,6 +63,7 @@ pub trait InventoryCursor<R>: Send {
 }
 pub type Operation<R> = Pin<Box<dyn Future<Output = Response<R>> + Send>>;
 pub enum Response<R> {
+    Redirect(Result<Option<String>, SqlCompileError>),
     Names(Result<Vec<String>, SystemTableError>),
     MetadataNames(Result<MetadataNames, SystemTableError>),
     Relations(Result<Option<Vec<ListedRelation>>, SystemTableError>),
@@ -544,6 +545,42 @@ impl<V: CatalogViews> StatementSystemTableSource for CoordinatorSystemTableFacts
             panic!("original public view discovery response");
         };
         result.map(|value| value.map(|boxed| *boxed))
+    }
+
+    async fn redirected_catalog(
+        &self,
+        catalog: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<Option<String>, SqlCompileError> {
+        let Some(app) = self.owners.catalog_application.clone() else {
+            return Ok(None);
+        };
+        let bindings = Arc::clone(self.scope.access.bindings());
+        let controls = self.owners.connector_control.clone();
+        let context = self.scope.access.connector_context().clone();
+        let source = novarocks_catalog_types::naming::TableIdentity::new(catalog, schema, table);
+        self.install(Box::pin(async move {
+            let result = crate::query_materializer::redirection::resolve(
+                &bindings,
+                app.as_ref(),
+                controls.as_ref(),
+                &context,
+                &novarocks_sql::compiler::CheckSubject::Statement,
+                &source,
+            )
+            .await;
+            Response::Redirect(result.map(|target| {
+                target
+                    .map(|t| t.binding.catalog_name.as_str().to_owned())
+                    .filter(|name| name != &source.catalog)
+            }))
+        }))
+        .map_err(novarocks_query::system_tables::sql_error)?;
+        let Response::Redirect(result) = self.receive().await else {
+            panic!("original table redirection response");
+        };
+        result
     }
 
     async fn discover_relation(

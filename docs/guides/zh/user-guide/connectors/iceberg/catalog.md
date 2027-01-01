@@ -284,11 +284,31 @@ hive.metastore.uri=thrift://metastore.example:9083
 | 观察到的情况 | 如何处理 |
 | --- | --- |
 | 表不存在 | 核对 HMS 目录、库和表名。 |
-| 对象不是 Iceberg 基表 | 确认对象格式，普通 Hive 表请从 Hive 目录读取。 |
+| 对象不是 Iceberg 基表 | 确认对象格式，普通 Hive 表请从 Hive 目录读取，或配置表重定向。 |
 | Iceberg 表没有 `metadata_location` 或指向的元数据文件已丢失或损坏 | 核对写入方发布的表指针和对象。 |
 | 读取被拒绝 | 分别核对 HMS 的服务身份、协调器的元数据访问和 Worker 的文件权限。 |
 
 读取边界见 [ADR-0487](../../../../../adr/ADR-0487-read-iceberg-hms-pointers-under-the-original-request.md)。
+
+### 在两个目录之间重定向读表请求
+
+同一 HMS 库同时存放普通 Hive 表和 Iceberg 表时，可以按表格式选择读取目录。两个方向默认关闭，可以单独开启。假设 Hive 目录名为 `shop`，上面的 Iceberg 目录名为 `hms`。
+
+| 目录文件 | 增加的设置 | 作用 |
+| --- | --- | --- |
+| `catalog/shop.properties` | `hive.iceberg-catalog-name=hms` | 遇到 Iceberg 表时交给 `hms` |
+| `catalog/hms.properties` | `iceberg.hive-catalog-name=shop` | 遇到普通 Hive 表时交给 `shop` |
+
+配置值是 NovaRocks 目录名。两端应指向同一个 HMS 服务并选择相同的 HMS 内部目录。使用默认目录时，两端都省略 `hive.metastore.thrift.catalog-name`。各角色按原目录分别安装文件系统设置和凭据。
+
+```sql
+SELECT snapshot_id FROM shop.sales."refunds$snapshots";
+SELECT sum(amount) FROM hms.sales.orders WHERE ds = DATE '2026-01-01';
+```
+
+第一句由 Iceberg 解释退款表的快照。第二句由 Hive 读取订单分区。可用会话属性 `shop.iceberg_catalog_name` 或 `hms.hive_catalog_name` 覆盖对应方向。查询的列权限、过滤、掩码和文件访问按最终目录执行。`SHOW COLUMNS` 查看目标列，`SHOW TABLES` 仍列出来源目录的对象。重定向不会开放写入或使普通 Hive 表支持时间旅行。
+
+遇到 `TABLE_REDIRECTION_ERROR` 时，检查目标目录、库和表是否存在，以及两个目录是否把同一张表来回转发。路由最多查询十个目录，包含最后一次查找。
 
 ## 生命周期与边界
 

@@ -541,6 +541,7 @@ pub fn parse_dynamic_filtering_wait_timeout(text: &str) -> Option<ConnectorMaint
 
 #[derive(Clone)]
 pub struct IcebergCatalogSessionConfig {
+    pub(crate) hive_catalog: Option<String>,
     pub statistics_enabled: bool,
     pub query_partition_filter_required: bool,
     pub sorted_writing_enabled: bool,
@@ -554,6 +555,7 @@ pub struct IcebergCatalogSessionConfig {
 impl Default for IcebergCatalogSessionConfig {
     fn default() -> Self {
         Self {
+            hive_catalog: None,
             statistics_enabled: true,
             query_partition_filter_required: false,
             sorted_writing_enabled: true,
@@ -616,6 +618,7 @@ impl IcebergCatalogSessionConfig {
             })
         };
         Ok(Self {
+            hive_catalog: properties.get("iceberg.hive-catalog-name").cloned(),
             statistics_enabled: flag(TABLE_STATISTICS_ENABLED, true)?,
             query_partition_filter_required: flag(QUERY_PARTITION_FILTER_REQUIRED, false)?,
             sorted_writing_enabled: flag(SORTED_WRITING_ENABLED, true)?,
@@ -705,6 +708,12 @@ impl IcebergCatalogConfiguration {
             (PARQUET_USE_COLUMN_INDEX_SESSION_PROPERTY, D::ExecutionNode),
         ]
         .into_iter()
+        .chain((self.kind == IcebergCatalogKind::Hive).then(|| {
+            project(
+                "hive_catalog_name",
+                V::RedirectCatalog(self.session.hive_catalog.clone()),
+            )
+        }))
         .collect()
     }
 
@@ -1014,6 +1023,12 @@ pub fn prepare_hms_deployment_configuration<'a>(
     )]);
     let mut config = hive_configuration(properties, None, None, client)
         .map_err(|_| Error::InvalidConfiguration)?;
+    if let Some(target) = input("iceberg.hive-catalog-name") {
+        config.session.hive_catalog = Some(target.value.to_owned());
+        if target.sensitive {
+            config.session.private_defaults.insert("hive_catalog_name");
+        }
+    }
     config.deployment_sensitivity.warehouse = warehouse.sensitive;
     Ok(config)
 }

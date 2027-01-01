@@ -89,6 +89,15 @@ fn show_connector_error(error: SystemTableError) -> CoordinatorQueryCompilerErro
     CoordinatorQueryCompilerError::from_compile(sql_error(error))
 }
 
+fn missing_target(kind: &str) -> CoordinatorQueryCompilerError {
+    CoordinatorQueryCompilerError::from_compile(
+        novarocks_sql::analyze_error::AnalyzeError::table_redirection(format!(
+            "Target {kind} does not exist for redirected table"
+        ))
+        .into(),
+    )
+}
+
 fn show_error(
     error: ShowAdmitError,
     show: &ShowInput,
@@ -252,7 +261,7 @@ impl StatementShow<'_> {
                 )
                 .await
                 .map_err(CoordinatorQueryCompilerError::from_compile)?;
-                self.require_show_schema(&show, node.span, &catalog, &schema)
+                self.require_show_schema(&show, node.span, &catalog, &schema, false)
                     .await?;
                 facts.schema = Some((catalog.clone(), schema.clone()));
                 (
@@ -272,6 +281,13 @@ impl StatementShow<'_> {
             TrinoShowAction::Columns(node) => {
                 let (catalog, schema, table) = table_scope(&show, &node.table, node.span)?;
                 self.require_show_catalog(&names, &show, node.span, &catalog)?;
+                let target = self
+                    .source
+                    .redirected_catalog(&catalog, &schema, &table)
+                    .await
+                    .map_err(CoordinatorQueryCompilerError::from_compile)?;
+                let redirected = target.is_some();
+                let catalog = target.unwrap_or(catalog);
                 wait_for_access(
                     context.stop(),
                     node.span,
@@ -282,7 +298,7 @@ impl StatementShow<'_> {
                 )
                 .await
                 .map_err(CoordinatorQueryCompilerError::from_compile)?;
-                self.require_show_schema(&show, node.span, &catalog, &schema)
+                self.require_show_schema(&show, node.span, &catalog, &schema, redirected)
                     .await?;
                 let registry = self.system_relations;
                 if catalog == SYSTEM_CATALOG || schema == INFORMATION_SCHEMA {
@@ -298,7 +314,11 @@ impl StatementShow<'_> {
                         self.discover_show_columns(&catalog, &schema, &table)
                             .await?
                             .ok_or_else(|| {
-                                missing_table(&show, node.span, &catalog, &schema, &table)
+                                if redirected {
+                                    missing_target("table")
+                                } else {
+                                    missing_table(&show, node.span, &catalog, &schema, &table)
+                                }
                             })?,
                     );
                 }
@@ -550,6 +570,7 @@ impl StatementShow<'_> {
         span: Span,
         catalog: &str,
         schema: &str,
+        redirected: bool,
     ) -> Result<(), CoordinatorQueryCompilerError> {
         let exists = if schema == INFORMATION_SCHEMA {
             true
@@ -565,6 +586,9 @@ impl StatementShow<'_> {
                 .map_err(show_connector_error)?
         };
         if !exists {
+            if redirected {
+                return Err(missing_target("schema"));
+            }
             return Err(show_error(
                 ShowAdmitError::SchemaNotFound,
                 show,

@@ -112,6 +112,7 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("TABLE_HAS_NO_COLUMNS", 101, "USER_ERROR"),
     ("INVALID_RANGE", 102, "USER_ERROR"),
     ("INVALID_PATTERN_RECOGNITION_FUNCTION", 103, "USER_ERROR"),
+    ("TABLE_REDIRECTION_ERROR", 104, "USER_ERROR"),
     ("MISSING_ARGUMENT", 111, "USER_ERROR"),
     ("DUPLICATE_PARAMETER_NAME", 112, "USER_ERROR"),
     ("DUPLICATE_COLUMN_OR_PATH_NAME", 127, "USER_ERROR"),
@@ -222,6 +223,7 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.analyze.unknown_schema"
         | "sql.analyze.table_reference_schema_not_found"
         | "sql.admit.show_schema_not_found" => "SCHEMA_NOT_FOUND",
+        "sql.analyze.table_redirection" => "TABLE_REDIRECTION_ERROR",
         "sql.analyze.unknown_table"
         | "sql.analyze.table_reference_not_found"
         | "sql.admit.show_table_not_found" => "TABLE_NOT_FOUND",

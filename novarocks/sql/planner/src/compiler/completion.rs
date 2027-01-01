@@ -133,6 +133,7 @@ pub enum CatalogLookupTarget {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogRelationNeed {
+    origin: Option<std::sync::Arc<CatalogRelationNeed>>,
     pub(super) policy: Option<Box<super::RelationPolicyRequest>>,
     id: CompileNeedId,
     relation: TableIdentity,
@@ -149,6 +150,49 @@ mod period;
 pub(super) use period::{CatalogTableSelection, PeriodKey};
 
 impl CatalogRelationNeed {
+    /// Keep period expressions, their evaluated constants and the checking
+    /// subject together. Only interpret the suffix in the terminal catalog.
+    pub fn at_catalog(
+        &self,
+        binding: &novarocks_connector_types::LocalConnectorBindingKey,
+        connector: &str,
+    ) -> Result<Self, super::SqlCompileError> {
+        let mut selected = self.clone();
+        selected.origin = Some(std::sync::Arc::new(self.clone()));
+        selected.relation.catalog = binding.catalog_name.as_str().to_owned();
+        selected.local_view_shadow = false;
+        selected.allow_fresh_mv_storage = false;
+        if connector == "hive"
+            && let Some(version) = self.version()
+        {
+            return Err(crate::analyze_error::AnalyzeError::unsupported_query_shape(
+                "This connector does not support versioned tables",
+                version.span,
+            )
+            .into());
+        }
+        if connector == "iceberg"
+            && let Some((base, suffix)) = self.relation.table.rsplit_once('$')
+            && !base.is_empty()
+            && !base.contains(['$', '@'])
+            && let Ok(kind) = MetadataTableKind::parse(suffix)
+        {
+            if let Some(version) = self.version() {
+                return Err(crate::analyze_error::AnalyzeError::unsupported_query_shape(
+                    "time travel is not supported on metadata relations",
+                    version.span,
+                )
+                .into());
+            }
+            selected.relation.table = base.to_owned();
+            selected.target = CatalogLookupTarget::IcebergMetadata {
+                kind: kind.connector_kind(),
+            };
+            selected.quoted_metadata_binding = Some(Box::new(binding.clone()));
+        }
+        Ok(selected)
+    }
+
     pub fn policy_request(&self) -> Option<&super::RelationPolicyRequest> {
         self.policy.as_deref()
     }
@@ -169,6 +213,7 @@ impl CatalogRelationNeed {
             allow_fresh_mv_storage: false,
             policy: None,
             selection: None,
+            origin: None,
             quoted_metadata_binding: None,
         })
     }
@@ -311,6 +356,7 @@ impl CatalogRelationNeed {
                     subject: self.subject.clone(),
                     selection: self.selection.clone(),
                     quoted_metadata_binding: None,
+                    origin: self.origin.clone(),
                     view_qualifications: None,
                     policy_caller: None,
                     view_owner: None,
@@ -1479,6 +1525,9 @@ pub enum CatalogTimeTravelResolution {
 
 #[derive(Debug)]
 pub struct CatalogRelationFact {
+    /// The SQL lookup key differs from the physical relation only after a
+    /// connector-directed hop or deferred metadata interpretation.
+    pub(super) origin: Option<std::sync::Arc<CatalogRelationNeed>>,
     pub(super) policy_caller: Option<novarocks_access_control::AccessSubject>,
     id: CompileNeedId,
     relation: TableIdentity,
@@ -1510,6 +1559,7 @@ impl CatalogRelationFact {
             subject: need.subject.clone(),
             selection: None,
             quoted_metadata_binding: None,
+            origin: None,
             view_qualifications: None,
             policy_caller: None,
             view_owner: None,
@@ -1556,6 +1606,7 @@ impl CatalogRelationFact {
             subject: need.subject.clone(),
             selection: None,
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
+            origin: need.origin.clone(),
             view_qualifications: None,
             policy_caller: None,
             view_owner: None,
@@ -1594,6 +1645,7 @@ impl CatalogRelationFact {
             subject: need.subject.clone(),
             selection: need.selection.clone(),
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
+            origin: need.origin.clone(),
             view_qualifications: None,
             policy_caller: None,
             view_owner: None,
@@ -1730,6 +1782,7 @@ impl CatalogRelationFact {
             subject: need.subject.clone(),
             selection: need.selection.clone(),
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
+            origin: need.origin.clone(),
             view_qualifications: None,
             policy_caller: None,
             view_owner: None,
@@ -1771,6 +1824,7 @@ impl CatalogRelationFact {
             subject: need.subject.clone(),
             selection: need.selection.clone(),
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
+            origin: need.origin.clone(),
             view_qualifications: None,
             policy_caller: None,
             view_owner: None,
@@ -1810,6 +1864,7 @@ impl CatalogRelationFact {
             subject: need.subject.clone(),
             selection: need.selection.clone(),
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
+            origin: need.origin.clone(),
             view_qualifications: None,
             policy_caller: None,
             view_owner: None,
@@ -3756,15 +3811,21 @@ fn validate_fact_semantics(
                     expected_subject,
                     expects_policy,
                 ) = expected[&fact.id];
-                if expected_relation != &fact.relation {
+                // Compare the original SQL request here. The physical result is
+                // checked against its terminal identity by validate_resolved_target.
+                let (relation, target, shadow) = match fact.origin.as_deref() {
+                    Some(origin) => (&origin.relation, origin.target, origin.local_view_shadow),
+                    None => (&fact.relation, fact.target, fact.local_view_shadow),
+                };
+                if expected_relation != relation {
                     return Err(CompletionProtocolError::CatalogRelationMismatch {
                         id: fact.id,
                         expected: Box::new(expected_relation.clone()),
-                        actual: Box::new(fact.relation.clone()),
+                        actual: Box::new(relation.clone()),
                     });
                 }
-                if expected_target != fact.target
-                    || expected_shadow != fact.local_view_shadow
+                if expected_target != target
+                    || expected_shadow != shadow
                     || expected_definition != fact.definition_context
                     || expected_subject != &fact.subject
                     || expects_policy
