@@ -213,7 +213,7 @@ impl CheckedFixture {
 
     fn catalog(&self, slow: bool, s3_endpoint: &str) -> RoleCatalogFixture {
         if self.connector == "paimon" {
-            return super::paimon::dormant_paimon_catalog(
+            return super::paimon::static_paimon_catalog(
                 &self.catalog_name(slow),
                 &self.facts.warehouse_uri,
                 s3_endpoint,
@@ -1589,6 +1589,24 @@ fn run_queued_connector(
 #[cfg(test)]
 mod participant_tests {
     use super::*;
+
+    #[test]
+    fn planning_requires_the_same_paimon_oracle_and_snapshot(){
+        let facts:super::ConnectorFixture=serde_json::from_value(serde_json::json!({
+            "schema_version":1, "fixture_kind":"uea4a4-paimon-performance-v1",
+            "warehouse_uri":"s3://novarocks/fixtures/uea4a4/paimon/env/sample-0123456789ab",
+            "database":"fixture","table":"append_perf","credential_name":"test","credential_generation":"one",
+            "s3_endpoint":"http://localhost:9000","region":"any","snapshot_id":16,"schema_id":0,
+            "row_count":512,"data_file_count":16,"objects_sha256":"sample","artifacts":{}
+        })).unwrap();
+        let mut oracle=serde_json::json!({"append_perf":{"row_count":512,"snapshot_id":16,"schema_id":0,"data_file_count":16}});
+        super::check_control("paimon",&facts,&oracle).unwrap();
+        for field in ["row_count","snapshot_id","schema_id","data_file_count"]{
+            let saved=oracle["append_perf"][field].take();
+            assert!(super::check_control("paimon",&facts,&oracle).is_err());
+            oracle["append_perf"][field]=saved;
+        }
+    }
 
     #[test]
     fn participant_counts_are_required_even_while_another_is_busy() {
