@@ -66,7 +66,7 @@ def service_at(version, name, container):
     return fixture.ProtocolService(version, container, name, int(port))
 
 
-def start(folder, version, config):
+def start(folder, version, config, *, prepare_tables=True):
     folder.mkdir(mode=0o700)
     name = "nr-hms-" + uuid.uuid4().hex
     reference = image(version)
@@ -106,6 +106,8 @@ def start(folder, version, config):
         raise ValueError(f"Unexpected HMS distribution for {version}")
     fixture.publish(folder / "server.json", {"distribution": reported[0], "container": container,
                                               "image_id": image_id, "port": service.port})
+    if not prepare_tables:
+        return service
     data = folder / "input"
     fixture.prepare(data, service)
     return {"version": version, "image_id": image_id, "container": container,

@@ -32,3 +32,30 @@ row_count
 -- legacy
 rows_seen	non_null
 4	3
+
+-- query 6
+-- legacy
+id	c_decimal	c_binary_hex	c_date	c_timestamp
+1	12345678901234567890123456789.123456789	00FF10	2024-02-29	2024-02-29 12:34:56.123456
+2	NULL	NULL	NULL	NULL
+
+-- query 7
+-- legacy
+id	value
+1	orc
+
+-- query 8
+-- legacy
+id	value
+1	avro
+
+-- query 9
+-- legacy
+n	total	unique_ids
+65537	2147450879	65537
+
+-- query 10
+-- legacy
+id	t
+1	1969-12-31 23:59:59.999999
+2	NULL

@@ -64,6 +64,7 @@ mod mysql_metadata;
 mod mysql_reads;
 mod mysql_writes;
 mod native_stages;
+mod nearest_join;
 mod oauth;
 mod observation_records;
 mod ordered_memory;
@@ -161,6 +162,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<write_after_worker_exit::WriteAfterWorkerExit>::default());
     scenarios.extend(json_membership::scenarios());
     scenarios.push(Box::<correlated_membership::CorrelatedMembership>::default());
+    scenarios.push(Box::<nearest_join::NearestJoin>::default());
     scenarios.extend(query_concurrency::scenarios());
     scenarios.push(Box::<global_order::GlobalOrder>::default());
     scenarios.push(Box::<ordered_memory::OrderedMemory>::default());

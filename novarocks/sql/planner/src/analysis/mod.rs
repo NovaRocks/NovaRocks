@@ -376,6 +376,21 @@ pub(crate) struct JoinRelation {
     pub using: Vec<UsingColumn>,
     /// The query of a LATERAL right side, which may read columns of `left`.
     pub lateral: Option<Lateral>,
+    /// A directional match over the right input, consumed at relation planning.
+    pub nearest: Option<Box<NearestSpec>>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct NearestSpec {
+    /// Before the outer comparison's implicit coercions.
+    pub key: TypedExpr,
+    pub ascending: bool,
+    /// When present the top-level AND has WHERE on the left and MATCH on the right.
+    pub where_present: bool,
+    pub bindings: Lateral,
+    /// Only the outward-facing right input is renamed and null-extended.
+    pub alias: Option<String>,
+    pub output: Vec<AnalyzedOutputField>,
 }
 
 #[derive(Clone, Debug)]
@@ -868,6 +883,10 @@ pub(crate) enum SubqueryKind {
 #[derive(Clone, Debug)]
 pub(crate) struct SubqueryInfo {
     pub id: usize,
+    /// The subquery's own location, distinct from the enclosing predicate.
+    pub subquery_span: novarocks_sql_parser::Span,
+    /// Scope checks also see references inside unconsumed WITH definitions.
+    pub definition_reads: Vec<ColumnId>,
     pub subquery: AstBox<SqlQuery>,
     pub in_expr: Option<Box<SqlExpr>>,
     pub bound: Box<BoundSubquery>,

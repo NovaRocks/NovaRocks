@@ -1,0 +1,40 @@
+-- query 1
+-- legacy
+order_id
+3
+4
+
+-- query 2
+-- legacy
+order_id
+3
+4
+
+-- query 3
+-- legacy
+order_id	repeated
+1	1
+2	2
+
+-- query 4
+-- legacy
+order_id
+2
+3
+4
+
+-- query 5
+-- legacy
+n
+3
+
+-- query 6
+-- legacy
+order_id	width
+3	262144
+4	262144
+
+-- query 7
+-- legacy
+n
+0
