@@ -1839,6 +1839,7 @@ Paimon catalog admission and query behavior
 
 - `system-scenario:connector/iceberg-paimon-read` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-catalog-discovery` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-merge-filter-correctness` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-read-data` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-snapshot-and-schema` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/paimon.rs)
