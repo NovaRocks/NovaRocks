@@ -99,7 +99,6 @@ impl Recipe {
         let ids: BTreeSet<_> = self.schema.fields().iter().map(|f| f.id()).collect();
         if ids.len() != self.schema.fields().len()
             || self.projection.iter().any(|id| !ids.contains(id))
-            || self.projection.iter().collect::<BTreeSet<_>>().len() != self.projection.len()
         {
             return Err(invalid());
         }
@@ -209,6 +208,7 @@ impl PaimonReadView {
     }
     pub fn project(&self, columns: Vec<i32>) -> Result<Self, Error> {
         Self::encode(Recipe {
+            choices: crate::pushdown::Choices{narrow: !columns.is_empty(),..self.recipe.choices.clone()},
             projection: columns,
             ..self.recipe.as_ref().clone()
         })
@@ -234,8 +234,15 @@ impl PaimonReadView {
         Ok(table.copy_with_pinned_snapshot(r.snapshot.as_ref()))
     }
     pub(crate) fn builder<'a>(&self, table: &'a Table) -> Result<ReadBuilder<'a>, Error> {
-        // Keep every predicate input in the SDK batch. Only the page
-        // boundary selects output channels until projection is negotiated.
-        Ok(table.new_read_builder())
+        let mut builder=table.new_read_builder();
+        if self.recipe.choices.narrow && !self.projection().is_empty(){
+            let inputs=self.inputs()?;
+            let names:Vec<_>=inputs.iter().map(|k|k.name()).collect();
+            builder.with_projection(&names).map_err(sdk_error)?;
+        }
+        if let Some(filter)=self.recipe.choices.filter.clone() {
+            builder.with_filter(filter);
+        }
+        Ok(builder)
     }
 }

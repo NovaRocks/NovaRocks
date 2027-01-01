@@ -187,3 +187,15 @@ fn mismatched_field_id_fails_even_when_name_and_type_match() {
     .unwrap();
     assert!(check(&bad, &keys[..1]).is_err());
 }
+
+#[test]
+fn projected_columns_are_addressed_by_field_and_repeated_outputs_share_arrays(){
+    let (batch,keys)=data();
+    let resources=resources(&StopSource::new(),u64::MAX);
+    let projected=batch.project(&[1]).unwrap();
+    let output=vec![keys[1].clone(),keys[1].clone()];
+    let page=page(projected,&keys[1..],&output,&resources).unwrap();
+    assert_eq!(page.block(0).unwrap().data_type(),&DataType::Utf8View);
+    assert!(page.block(1).unwrap().is_null(1));
+    assert!(std::ptr::eq(page.block(0).unwrap().as_ref(),page.block(1).unwrap().as_ref()));
+}
