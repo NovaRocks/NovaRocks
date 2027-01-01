@@ -306,6 +306,27 @@ impl fmt::Debug for PropertyDeclaration {
     }
 }
 impl PropertyDeclaration {
+    /// Array of nonempty, case-insensitive schema names, as decoded by both
+    /// Hive and Iceberg partition filter policies.
+    pub fn catalog_schema_names(
+        name: &'static str,
+        names: &[String],
+        description: &'static str,
+    ) -> Result<Self, SessionPropertyError> {
+        let mut declaration = Self::catalog(
+            name,
+            SessionPropertyType::ArrayVarchar,
+            Some(SessionPropertyValue::ArrayVarchar(
+                names.iter().cloned().map(Some).collect(),
+            )),
+            description,
+            false,
+            |_| Ok(()),
+        )?;
+        declaration.decoder = PropertyDecoder::SchemaNames;
+        declaration.check_declaration()?;
+        Ok(declaration)
+    }
     pub fn catalog(
         name: impl Into<String>,
         value_type: SessionPropertyType,

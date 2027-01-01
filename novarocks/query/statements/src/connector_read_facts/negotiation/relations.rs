@@ -27,6 +27,7 @@ use novarocks_sql::compiler::{
 pub(super) type Relations = tokio::sync::Mutex<BTreeMap<CompileNeedId, Arc<Planned>>>;
 
 pub struct Planned {
+    pub(super) partition_selection: bool,
     binding: SqlTableBindingId,
     pin: ConnectorControlPlanningPin,
     session: ConnectorSession,
@@ -124,6 +125,7 @@ impl CoordinatorConnectorReadFacts {
             .get_column_bindings(&session, &opened.0)?;
         let assignments = assignments_for(read.columns(), &bindings, &opening.name)?;
         Ok(Planned {
+            partition_selection: read.partition_filter().is_some(),
             binding: read.binding(),
             pin: opening.planning_pin,
             session,
@@ -199,6 +201,7 @@ impl CoordinatorConnectorReadFacts {
             _ => result.estimate,
         };
         Ok(Some(Planned {
+            partition_selection: false,
             binding: first.binding,
             pin: first.pin.clone(),
             session: first.session.clone(),

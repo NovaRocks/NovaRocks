@@ -75,7 +75,7 @@ impl ConnectorReadError {
         use novarocks_sql::compiler::SqlCompileError;
         if let Self::Connector { error, .. } = &self
             && error.failure_fact().reason()
-                == novarocks_failure_types::connector_reason::ICEBERG_PARTITION_FILTER_REQUIRED
+                == novarocks_failure_types::connector_reason::PARTITION_FILTER_REQUIRED
         {
             return SqlCompileError::CompilationSource(
                 self.into_original_cause().expect("connector source"),

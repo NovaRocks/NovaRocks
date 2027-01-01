@@ -82,7 +82,10 @@
 | `fs.s3.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Enable the S3 filesystem |
 | `fs.tracking.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.delete-schema-locations-fallback` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `hive.domain-compaction-threshold` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Range count above which to simplify a column domain |
 | `hive.iceberg-catalog-name` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Catalog for Iceberg tables |
+| `hive.max-partitions-for-eager-load` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum partitions retained during planning |
+| `hive.max-partitions-per-scan` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum partitions loaded per scan |
 | `hive.metastore` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Only the Thrift metastore is supported |
 | `hive.metastore-cache-maximum-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.metastore-cache-ttl` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
@@ -121,7 +124,7 @@
 | `hive.metastore.glue.use-web-identity-token-credentials-provider` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Use a web identity token for Glue |
 | `hive.metastore.glue.write-statistics-threads` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.metastore.impersonation-enabled` | `catalog/*.properties` | coordinator, worker | mapped |  | novarocks-hive | Alias of hive.metastore.thrift.impersonation.enabled |
-| `hive.metastore.thrift.assume-canonical-partition-keys` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `hive.metastore.thrift.assume-canonical-partition-keys` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Assume canonical partition key spelling for metastore filtering |
 | `hive.metastore.thrift.batch-fetch.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.metastore.thrift.catalog-name` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Named HMS catalog |
 | `hive.metastore.thrift.catalog-name` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Named Hive Metastore catalog |
@@ -188,6 +191,8 @@
 | `hive.parquet.optimized-writer.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.parquet.writer.block-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.parquet.writer.page-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
+| `hive.query-partition-filter-required` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Require a partition column filter |
+| `hive.query-partition-filter-required-schemas` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Schemas requiring a partition filter when enabled |
 | `hive.security` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Hive catalog policy, allow-all, read-only, file or system |
 | `hive.target-max-file-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.timestamp-precision` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Timestamp precision for data columns |

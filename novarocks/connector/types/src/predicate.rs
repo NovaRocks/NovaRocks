@@ -952,6 +952,36 @@ impl<C: Ord + Clone + Debug> TupleDomain<C> {
     }
 }
 
+/// An optional, statement-local evaluator. Unknown results keep the candidate.
+/// Only planning can borrow this capability. Never retain it in the scan.
+pub type PartitionPredicate =
+    dyn Fn(&BTreeMap<String, Option<ConnectorValue>>) -> Result<bool, ConnectorError> + Send + Sync;
+
+#[derive(Clone)]
+pub struct PartitionFilter {
+    pub summary: TupleDomain<String>,
+    pub predicate: Option<Arc<PartitionPredicate>>,
+}
+
+impl Debug for PartitionFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PartitionFilter")
+            .field("has_predicate", &self.predicate.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for PartitionFilter {
+    fn eq(&self, other: &Self) -> bool {
+        self.summary == other.summary
+            && match (&self.predicate, &other.predicate) {
+                (None, None) => true,
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                _ => false,
+            }
+    }
+}
+
 /// A named function reference inside a [`ConnectorExpression`].
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ConnectorFunctionName(Arc<str>);

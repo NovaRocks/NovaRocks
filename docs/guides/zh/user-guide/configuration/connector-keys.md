@@ -1051,10 +1051,46 @@ FE 打开加密 PEM 私钥的口令。使用本机环境引用提供。
 
 <!-- doc:config catalog/*.properties -->
 
-目录权限默认 `allow-all`，也可选择 `read-only`。系统权限始终有效，两者都不开放 Hive 写能力。其他模式在安装时拒绝。
+目录权限默认 `allow-all`，也可选择 `read-only`、`system` 或 `file`。系统权限始终有效，当前只提供读取能力。各模式的检查见[访问控制](../security/access.md)。
 
 ### `hive.timestamp-precision`
 
 <!-- doc:config catalog/*.properties -->
 
 普通时间戳列的精度。默认 `MILLISECONDS`，还可选 `MICROSECONDS` 或 `NANOSECONDS`。分区时间戳固定使用毫秒。
+
+### `hive.query-partition-filter-required`
+
+<!-- doc:config catalog/*.properties -->
+
+默认为 `false`。设为 `true` 时，每次保留的分区表扫描都要有分区约束或引用至少一个分区列的过滤条件。未满足时返回 `QUERY_REJECTED`。例如自连接的两个别名分别检查，按日期过滤一侧不能代替对另一侧的检查。会话属性 `query_partition_filter_required` 可以覆盖此值。
+
+### `hive.query-partition-filter-required-schemas`
+
+<!-- doc:config catalog/*.properties -->
+
+用逗号分隔需要检查的 Schema，例如 `sales,events`。默认空名单表示全部 Schema。仅在启用强制过滤时生效。重定向到 Hive 时按目标目录和 Schema 检查。会话可用 `query_partition_filter_required_schemas` 覆盖名单。
+
+### `hive.metastore.thrift.assume-canonical-partition-keys`
+
+<!-- doc:config catalog/*.properties -->
+
+默认 `false`。HMS 中整数分区 `p=007` 和 `p=7` 都可满足条件 `p=7`。开启后，协调器可以直接向 HMS 请求 `7`，从而漏读 `007`。仅在已确认键值采用规范写法时开启。字符串键默认可以按原值过滤。
+
+### `hive.domain-compaction-threshold`
+
+<!-- doc:config catalog/*.properties -->
+
+单列保留的范围个数阈值，默认为 1000，最小为 1。超过时取覆盖原有范围的首尾边界。例如阈值为 1 时，`p IN (1,3)` 的候选范围包含 2。最终结果仍须满足原条件。
+
+### `hive.max-partitions-for-eager-load`
+
+<!-- doc:config catalog/*.properties -->
+
+规划期完整保留的匹配分区数上限，默认为 100000，最小为 1。超过时从头按简化后的域遍历候选，SQL 仍会排除多读的行。确定分区后才按原名加载详情，文件位置取自各自的分区。
+
+### `hive.max-partitions-per-scan`
+
+<!-- doc:config catalog/*.properties -->
+
+每次扫描可实际取出的分区详情数，默认为 1000000，最小为 1。超过上限返回 `HIVE_EXCEEDED_PARTITION_LIMIT`。假设有 1、2、3 三个分区，查询 `p IN (1,3)`，范围阈值为 1，扫描上限为 2。预加载上限为 2 时只读取 1 和 3。将预加载上限降到 1 后，扫描会依次取出 1、2、3，在第三个分区报错。

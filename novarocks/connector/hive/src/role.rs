@@ -66,6 +66,7 @@ impl ConnectorExecutionDistribution for Catalog {
 }
 
 pub(crate) struct Catalog {
+    pub(crate) partitions: crate::properties::PartitionSettings,
     pub(crate) iceberg_catalog: Option<String>,
     pub(crate) key: LocalConnectorBindingKey,
     pub(crate) runtime: ConnectorControlRuntimeId,
@@ -174,6 +175,7 @@ impl ConnectorCatalogControlFactory for Factory {
                 .cloned()
                 .ok_or_else(|| invalid_definition("Missing Hive catalog policy"))?;
             let catalog = Arc::new(Catalog {
+                partitions: config.partitions,
                 key: LocalConnectorBindingKey {
                     catalog_name: descriptor.catalog_name.clone(),
                     incarnation,
@@ -207,7 +209,11 @@ impl ConnectorCatalogControlFactory for Factory {
                 Some(ConnectorControlReadBinding::new(
                     adapter.clone(),
                     adapter.clone(),
-                    Some(Arc::new(Planning(adapter.clone(), listing))),
+                    Some(Arc::new(Planning(
+                        adapter.clone(),
+                        listing,
+                        catalog.clone(),
+                    ))),
                     Arc::new(Codec((*adapter).clone())),
                 ))
             } else {

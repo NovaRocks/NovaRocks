@@ -5,7 +5,7 @@
 use super::*;
 use novarocks_connector_types::{ConnectorValue as Value, Domain, TupleDomain};
 
-fn plan(ty: KeyType) -> Plan {
+pub(super) fn plan(ty: KeyType) -> Plan {
     Plan {
         schema: "sales".into(),
         table: "orders".into(),
@@ -17,14 +17,12 @@ fn plan(ty: KeyType) -> Plan {
         }],
     }
 }
-fn equals(v: Value) -> Constraint<Key> {
-    Constraint::of_summary(
-        TupleDomain::with_column_domains(BTreeMap::from([(
-            Key([7; 16], Some(0)),
-            Domain::single_value(v).unwrap(),
-        )]))
-        .unwrap(),
-    )
+fn equals(v: Value) -> TupleDomain<String> {
+    TupleDomain::with_column_domains(BTreeMap::from([(
+        "p".into(),
+        Domain::single_value(v).unwrap(),
+    )]))
+    .unwrap()
 }
 
 #[test]
@@ -32,13 +30,13 @@ fn name_pruning_preserves_equivalent_spellings_and_decodes_each_segment_once() {
     let numbers = plan(KeyType::Integer);
     let seven = equals(Value::Integer(7));
     for name in ["p=007", "p=7", "p=+7"] {
-        assert!(numbers.matches(name, [7; 16], &seven).unwrap());
+        assert!(numbers.matching(name, &seven).unwrap().is_some());
     }
     for name in ["p=8", "p=", "p=__HIVE_DEFAULT_PARTITION__"] {
-        assert!(!numbers.matches(name, [7; 16], &seven).unwrap());
+        assert!(!numbers.matching(name, &seven).unwrap().is_some());
     }
     for name in ["p=n", "p=7/q=7", "p", "p=2147483648"] {
-        assert!(numbers.matches(name, [7; 16], &seven).is_err());
+        assert!(numbers.matching(name, &seven).is_err());
     }
     let text = plan(KeyType::String);
     for (name, want) in [
@@ -47,8 +45,9 @@ fn name_pruning_preserves_equivalent_spellings_and_decodes_each_segment_once() {
         ("p=%", "%"),
     ] {
         assert!(
-            text.matches(name, [7; 16], &equals(Value::Varchar(want.into())))
+            text.matching(name, &equals(Value::Varchar(want.into())))
                 .unwrap()
+                .is_some()
         );
     }
 }

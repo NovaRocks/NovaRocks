@@ -169,7 +169,19 @@ impl Binding {
         let header = ConnectorTableMetadataHeader {
             identity: self.identity.clone(),
             planning_facts: ConnectorTablePlanningFacts::empty()
-                .with_row_count_column(self.row_count.clone()),
+                .with_row_count_column(self.row_count.clone())
+                .with_relation_pushdown(
+                    if self
+                        .original
+                        .partition_keys
+                        .as_ref()
+                        .is_some_and(|keys| !keys.is_empty())
+                    {
+                        novarocks_connector_types::RelationPushdown::PartitionSelection
+                    } else {
+                        novarocks_connector_types::RelationPushdown::Disabled
+                    },
+                ),
             definition_facts: ConnectorTableDefinitionFacts::empty(),
             version: None,
             statistics_data_version: None,

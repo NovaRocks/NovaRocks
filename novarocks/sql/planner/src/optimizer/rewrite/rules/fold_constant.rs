@@ -889,7 +889,7 @@ fn try_fold_node_current(
     Ok(folded)
 }
 
-fn evaluate_fold_input(
+pub(crate) fn evaluate_fold_input(
     arena: &ScalarArena,
     id: ScalarId,
     ctx: &RewriteContext<'_>,

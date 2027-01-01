@@ -90,6 +90,17 @@ pub struct ConnectorError {
 }
 
 impl ConnectorError {
+    pub fn hive_partition_limit(schema: &str, table: &str, limit: usize) -> Self {
+        let detail = format!(
+            "Query over table '{schema}.{table}' can potentially read more than {limit} partitions"
+        );
+        Self::from_domain(
+            ConnectorErrorKind::InvalidRequest,
+            novarocks_failure_types::connector_reason::HivePartitionLimit(detail),
+        )
+        .with_public_failure_detail()
+    }
+
     pub fn partition_filter_required(schema: &str, table: &str, columns: &[&str]) -> Self {
         let detail = format!(
             "Filter required for {schema}.{table} on at least one of the partition columns: {}",

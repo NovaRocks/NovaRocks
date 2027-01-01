@@ -377,6 +377,8 @@ impl ConnectorTableForeignKeyConstraint {
 pub enum RelationPushdown {
     #[default]
     Disabled,
+    /// Prepare physical partitions per scan without replacing SQL operators.
+    PartitionSelection,
     Unary,
     Eager,
     Automatic,

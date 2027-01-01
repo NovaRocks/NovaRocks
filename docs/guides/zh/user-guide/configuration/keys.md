@@ -17,7 +17,10 @@
 | [`fs.native-s3.enabled`](../storage/properties.md#fsnative-s3enabled) | coordinator, worker | mapped |
 | [`fs.s3.enabled`](../storage/properties.md#fss3enabled) | coordinator, worker | supported |
 | [`fs.s3.enabled`](../storage/properties.md#fss3enabled) | coordinator, worker | supported |
+| [`hive.domain-compaction-threshold`](connector-keys.md#hivedomain-compaction-threshold) | coordinator, worker | supported |
 | [`hive.iceberg-catalog-name`](connector-keys.md#hiveiceberg-catalog-name) | coordinator, worker | supported |
+| [`hive.max-partitions-for-eager-load`](connector-keys.md#hivemax-partitions-for-eager-load) | coordinator, worker | supported |
+| [`hive.max-partitions-per-scan`](connector-keys.md#hivemax-partitions-per-scan) | coordinator, worker | supported |
 | [`hive.metastore`](connector-keys.md#hivemetastore) | coordinator, worker | supported |
 | [`hive.metastore-timeout`](connector-keys.md#hivemetastore-timeout) | coordinator, worker | mapped |
 | [`hive.metastore.authentication.type`](connector-keys.md#hivemetastoreauthenticationtype) | coordinator, worker | supported |
@@ -38,6 +41,7 @@
 | [`hive.metastore.glue.sts.region`](connector-keys.md#hivemetastoregluestsregion) | coordinator | supported |
 | [`hive.metastore.glue.use-web-identity-token-credentials-provider`](connector-keys.md#hivemetastoreglueuse-web-identity-token-credentials-provider) | coordinator | supported |
 | [`hive.metastore.impersonation-enabled`](connector-keys.md#hivemetastoreimpersonation-enabled) | coordinator, worker | mapped |
+| [`hive.metastore.thrift.assume-canonical-partition-keys`](connector-keys.md#hivemetastorethriftassume-canonical-partition-keys) | coordinator, worker | supported |
 | [`hive.metastore.thrift.catalog-name`](connector-keys.md#hivemetastorethriftcatalog-name) | coordinator, worker | supported |
 | [`hive.metastore.thrift.catalog-name`](connector-keys.md#hivemetastorethriftcatalog-name) | coordinator | supported |
 | [`hive.metastore.thrift.client.backoff-scale-factor`](connector-keys.md#hivemetastorethriftclientbackoff-scale-factor) | coordinator, worker | supported |
@@ -67,6 +71,8 @@
 | [`hive.metastore.uri`](connector-keys.md#hivemetastoreuri) | coordinator | required |
 | [`hive.metastore.username`](connector-keys.md#hivemetastoreusername) | coordinator | supported |
 | [`hive.metastore.username`](connector-keys.md#hivemetastoreusername) | coordinator | supported |
+| [`hive.query-partition-filter-required`](connector-keys.md#hivequery-partition-filter-required) | coordinator, worker | supported |
+| [`hive.query-partition-filter-required-schemas`](connector-keys.md#hivequery-partition-filter-required-schemas) | coordinator, worker | supported |
 | [`hive.security`](connector-keys.md#hivesecurity) | coordinator, worker | supported |
 | [`hive.timestamp-precision`](connector-keys.md#hivetimestamp-precision) | coordinator, worker | supported |
 | [`iceberg.add-files-procedure.enabled`](connector-keys.md#icebergadd-files-procedureenabled) | coordinator | supported |

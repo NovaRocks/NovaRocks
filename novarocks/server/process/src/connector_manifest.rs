@@ -828,10 +828,16 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
         Vec<novarocks_query::sql::session::registry::PropertyDeclaration>,
         novarocks_query::sql::session::registry::SessionPropertyError,
     > {
+        use novarocks_connector_api::connector::ConnectorSessionDefaultValue::{
+            Boolean, SchemaNames,
+        };
         use novarocks_connector_api::connector::{
             ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
         };
-        use novarocks_hive::properties::{PRECISION, SESSION_PRECISION, precision};
+        use novarocks_hive::properties::{
+            FILTER_SCHEMAS, PRECISION, REQUIRE_FILTER, SESSION_FILTER_SCHEMAS, SESSION_PRECISION,
+            SESSION_REQUIRE_FILTER, precision,
+        };
         use novarocks_query::sql::session::registry::{
             PropertyDeclaration, SessionPropertyDefaultSource as Source, SessionPropertyError,
             SessionPropertyType as T, SessionPropertyValue as V,
@@ -841,7 +847,17 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
                 detail: "Missing Hive timestamp precision",
             });
         };
+        let (Some(Public(Boolean(required))), Some(Public(SchemaNames(schemas)))) = (
+            defaults.get(SESSION_REQUIRE_FILTER),
+            defaults.get(SESSION_FILTER_SCHEMAS),
+        ) else {
+            return Err(SessionPropertyError::InvalidDeclaration {
+                detail: "Missing Hive partition settings",
+            });
+        };
         Ok(vec![
+            PropertyDeclaration::catalog(SESSION_REQUIRE_FILTER, T::Boolean, Some(V::Boolean(*required)), "Require filter on partition column", false, |_| Ok(()))?.with_default_source(Source::Deployment(REQUIRE_FILTER)),
+            PropertyDeclaration::catalog_schema_names(SESSION_FILTER_SCHEMAS, schemas, "List of schemas for which filter on partition column is enforced.")?.with_default_source(Source::Deployment(FILTER_SCHEMAS)),
             redirect_property(defaults, novarocks_hive::properties::SESSION_ICEBERG_CATALOG,
                 novarocks_hive::properties::ICEBERG_CATALOG,
                 "Catalog to redirect to when an Iceberg table is referenced")?,

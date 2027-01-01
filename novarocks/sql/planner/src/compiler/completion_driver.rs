@@ -1060,16 +1060,15 @@ fn optimize_to_physical(
         control,
     )
     .with_statement_services(control);
-    if settings.connector_pushdown_enabled()
-        && root_distribution.is_none()
-        && relations::capable(&optimizer_expr)
-    {
+    let allow_relations = settings.connector_pushdown_enabled() && root_distribution.is_none();
+    if relations::capable(&optimizer_expr, allow_relations) {
         let rewritten = crate::optimizer::rewrite_for_relations(
             optimizer_expr,
             scalar_arena,
             &statistics.snapshot,
             factory,
             candidates,
+            root_distribution,
             environment,
         )?;
         common.functions = function_catalog;
@@ -1082,6 +1081,7 @@ fn optimize_to_physical(
             decimal_overflow_policy,
             next_need_ordinal,
             rewritten,
+            allow_relations,
             control,
         );
     }
@@ -1384,7 +1384,7 @@ fn collect_connector_needs_with_next(
                         .map(|(index, _)| index as u32)
                         .collect();
                 }
-                need.selected_relation = source.selected_relation;
+                need.selected_relation = source.selected_relation.or(source.partition_selection);
                 need.remote_operations = source.remote_operations.clone();
                 need.estimate_origin = if let Some(derived) = &source.derived_estimate {
                     derived.origin

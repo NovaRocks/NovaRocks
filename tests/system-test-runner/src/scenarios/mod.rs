@@ -39,6 +39,7 @@ mod hive_iceberg_fixture;
 mod hive_iceberg_hms_cutover;
 mod hive_parquet_scan;
 mod hive_partition_access;
+mod hive_partition_requests;
 mod hive_read_authorization;
 mod hive_redirection;
 mod hive_scan_fixture;
@@ -206,6 +207,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<hive_read_authorization::Authorization>::default());
     scenarios.push(Box::<hive_parquet_scan::HiveParquetScan>::default());
     scenarios.push(Box::<hive_partition_access::HivePartitionAccess>::default());
+    scenarios.push(Box::<hive_partition_requests::HivePartitionRequests>::default());
     scenarios.push(Box::new(hive_storage_roles::HiveStorageRoles));
     scenarios.push(Box::<aws_storage::AwsStorageIdentity>::default());
     scenarios.push(Box::<glue_native_lifecycle::GlueNativeLifecycle>::default());

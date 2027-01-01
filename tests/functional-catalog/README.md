@@ -242,6 +242,7 @@ Connector metadata planning, admission, and scan preparation
 
 **System secondary**
 
+- `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
 - `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
 
 ### `catalog.publication`
@@ -1670,6 +1671,7 @@ Object-store access and object read, write, and delete behavior
 
 - `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
+- `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
 - `system-scenario:connector/iceberg-file-generation` · [definition](../system-test-runner/src/scenarios/iceberg_file_generation.rs)
 - `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
@@ -1793,6 +1795,7 @@ Predicate derivation, movement, and pushdown in optimized plans
 
 **SQL primary**
 
+- `sql-case:hive/hive_partition_constraints`
 - `sql-case:optimizer/derive_join_not_null_anti`
 - `sql-case:optimizer/derive_join_not_null_disabled`
 - `sql-case:optimizer/derive_join_not_null_inner`
@@ -1807,6 +1810,10 @@ Predicate derivation, movement, and pushdown in optimized plans
 - `sql-case:optimizer/residual_outer_join_guard`
 - `sql-case:optimizer/residual_range_envelope_inner`
 - `sql-case:optimizer/residual_semi_anti_guard`
+
+**System primary**
+
+- `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
 
 ### `optimizer.subquery`
 
@@ -2063,6 +2070,7 @@ Query result layout, delivery, replay, and retention
 **System secondary**
 
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
+- `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
 

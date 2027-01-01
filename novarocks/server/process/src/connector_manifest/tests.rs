@@ -220,17 +220,42 @@ fn sealed_fe_catalog_registry_keeps_connector_properties_separate() {
     .unwrap();
     let reference = &hive_inventory["sessions"]["timestamp_precision"];
     for (catalog, default) in [("warehouse", "MILLISECONDS"), ("precise", "NANOSECONDS")] {
-        use novarocks_connector_api::connector::{
-            ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
-        };
+        let config = novarocks_hive::properties::Config::parse(
+            &std::collections::BTreeMap::from([
+                (
+                    "hive.metastore.uri".into(),
+                    "thrift://localhost:9083".into(),
+                ),
+                ("hive.timestamp-precision".into(), default.into()),
+            ]),
+            true,
+        )
+        .unwrap();
         let hive = registry
             .bind_catalog_with_defaults(
                 catalog,
                 identity(catalog, "hive"),
-                &std::collections::BTreeMap::from([("timestamp_precision", Public(Enum(default)))]),
+                &config.session_defaults(),
             )
             .unwrap();
-        assert_eq!(hive.declarations().count(), 2);
+        assert_eq!(hive.declarations().count(), 4);
+        let schemas = "query_partition_filter_required_schemas";
+        for name in ["query_partition_filter_required", schemas] {
+            let declaration = hive.lookup(name).unwrap();
+            let reference = &hive_inventory["sessions"][name];
+            assert_eq!(reference["hidden"], declaration.hidden());
+            assert_eq!(reference["description"], declaration.description());
+            assert_eq!(reference["sql_type"], declaration.value_type().sql_name());
+        }
+        assert_eq!(
+            hive.prepare_header(catalog, schemas, r#"["Sales","SALES"]"#)
+                .unwrap()
+                .value(),
+            &SessionPropertyValue::ArrayVarchar(vec![Some("sales".into())])
+        );
+        for invalid in ["[null]", r#"[""]"#] {
+            assert!(hive.prepare_header(catalog, schemas, invalid).is_err());
+        }
         let redirect = hive.lookup("iceberg_catalog_name").unwrap();
         assert!(redirect.hidden());
         assert_eq!(

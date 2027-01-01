@@ -110,6 +110,9 @@ impl Fixture {
         ))
     }
     pub(super) fn put_amounts(&self, path: &str, amounts: &[i64]) -> Result<()> {
+        self.put_amounts_in("current", path, amounts)
+    }
+    pub(super) fn put_amounts_in(&self, bucket: &str, path: &str, amounts: &[i64]) -> Result<()> {
         use arrow_array::{ArrayRef, Int64Array, RecordBatch};
         use novarocks_cluster_harness::loopback_s3::LoopbackS3Object;
         use parquet::arrow::ArrowWriter;
@@ -121,7 +124,7 @@ impl Fixture {
         let mut w = ArrowWriter::try_new(Vec::new(), rows.schema(), None)?;
         w.write(&rows)?;
         self.storage.replace_object_for_test(LoopbackS3Object {
-            bucket: "current".into(),
+            bucket: bucket.into(),
             key: path.into(),
             bytes: w.into_inner()?,
         })
@@ -292,6 +295,23 @@ pub(super) fn table(cols: &[(&str, &str)], keys: &[(&str, &str)], managed: bool)
         tag: "table".into(),
         request: call,
         answer,
+    }
+}
+
+pub(super) fn filtered_names(keys: &[&str], names: &[&str]) -> Reply {
+    let method = "get_partition_names_ps";
+    Reply {
+        user: "warehouse_reader",
+        tag: format!("parts {keys:?}"),
+        request: [
+            header(method, 1, 2),
+            field(1, "@east#sales"),
+            field(2, "items"),
+            strings(3, keys),
+            vec![6, 0, 4, 255, 255, 0],
+        ]
+        .concat(),
+        answer: [header(method, 2, 2), strings(0, names), vec![0]].concat(),
     }
 }
 

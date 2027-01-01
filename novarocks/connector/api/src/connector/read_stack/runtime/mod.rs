@@ -545,6 +545,7 @@ pub struct ConnectorReadRelationPreparationRequest {
     kind: ConnectorReadRelationPreparationKind,
     purpose: ConnectorReadRelationPurpose,
     filter_offer: bool,
+    partition_filter: Option<novarocks_connector_types::PartitionFilter>,
     original_table: Option<ConnectorReadOriginalTableObservation>,
 }
 impl ConnectorReadRelationPreparationRequest {
@@ -554,6 +555,7 @@ impl ConnectorReadRelationPreparationRequest {
             kind,
             purpose: ConnectorReadRelationPurpose::FullObservation,
             filter_offer: false,
+            partition_filter: None,
             original_table: None,
         }
     }
@@ -563,6 +565,16 @@ impl ConnectorReadRelationPreparationRequest {
     }
     pub const fn purpose(&self) -> ConnectorReadRelationPurpose {
         self.purpose
+    }
+    pub fn with_partition_filter(
+        mut self,
+        filter: Option<novarocks_connector_types::PartitionFilter>,
+    ) -> Self {
+        self.partition_filter = filter;
+        self
+    }
+    pub fn partition_filter(&self) -> Option<&novarocks_connector_types::PartitionFilter> {
+        self.partition_filter.as_ref()
     }
     pub const fn with_filter_offer(mut self, filter_offer: bool) -> Self {
         self.filter_offer = filter_offer;

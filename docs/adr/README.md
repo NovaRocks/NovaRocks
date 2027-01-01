@@ -412,6 +412,7 @@ code-anchors:
 - [ADR-0485](ADR-0485-assign-hive-parquet-row-groups-before-projection.md) — Hive 如何按原始文件划分读取范围，在投影前确定行组归属并保留实际行数（active）
 - [ADR-0486](ADR-0486-load-hive-partitions-by-original-name.md) — Hive 如何区分原始分区名、候选常量、行值与实际文件位置（active）
 - [ADR-0488](ADR-0488-resolve-table-redirection-before-interpreting-metadata-names.md) — 如何按最终目录解释后缀和版本，并保留 SQL 来源与实际目标的身份（active）
+- [ADR-0490](ADR-0490-select-hive-partitions-for-each-logical-scan.md) — Hive 在逻辑改写后按扫描选分区，按实际取出的详情执行限额（active）
 - [ADR-0489](ADR-0489-authorize-hive-columns-at-the-resolved-table.md) — Hive 如何区分来源表名、目标列和元数据关系的列权限（active）
 - [ADR-0482](ADR-0482-separate-hive-metastore-connection-failover-from-read-retries.md) — HMS 首轮怎样按实际地址准入、校验身份和换址，方法重试何时结束（active）
 - [ADR-0481](ADR-0481-bind-read-only-hive-metastore-calls-to-the-selected-catalog.md) — 共享 HMS 读取怎样传递目录、初始化身份并区分对象缺失与服务失败（active）

@@ -158,12 +158,11 @@ fn files(
     listing: Arc<Listing>,
     request: ConnectorRequestContext,
     table: Table,
-    filter: Constraint<Key>,
     stop: FileCancellation,
 ) -> BoxStream<'static, Result<File, Error>> {
     Box::pin(async_stream::try_stream! {
         let mut partitions = table.partitions.as_ref()
-            .map(|p| p.load(&listing, &request, &stop, &table, &filter));
+            .map(|p| p.load(&listing, &request, &stop, &table));
         loop {
             stop.check()?;
             let selected = if let Some(parts) = &mut partitions {
@@ -199,7 +198,7 @@ impl TypedConnectorSplitManager for Runtime {
         table: &'a Table,
         _: &'a [Assignment<Key>],
         _: &'a BTreeSet<Key>,
-        filter: &'a Constraint<Key>,
+        _: &'a Constraint<Key>,
     ) -> BoxFuture<'a, Result<Box<dyn TypedConnectorSplitSource<Self>>, Error>> {
         Box::pin(async move {
             if table.blocked {
@@ -217,7 +216,6 @@ impl TypedConnectorSplitManager for Runtime {
                     listing.clone(),
                     request.clone(),
                     table.clone(),
-                    filter.clone(),
                     stop.clone(),
                 )),
                 file: None,

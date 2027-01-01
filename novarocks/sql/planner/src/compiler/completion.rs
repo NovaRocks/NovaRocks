@@ -868,6 +868,7 @@ pub struct ConnectorReadNeed {
     pub(super) remote_operations: Vec<&'static str>,
     pub(super) estimate_origin: novarocks_connector_types::relation::EstimateOrigin,
     pub(super) selected_relation: Option<CompileNeedId>,
+    pub(super) partition_filter: Option<novarocks_connector_types::PartitionFilter>,
     allow_dynamic_filters: bool,
     pub(super) constraint_columns: Box<[u32]>,
     id: CompileNeedId,
@@ -933,12 +934,16 @@ impl ConnectorReadNeed {
             remote_operations: Vec::new(),
             estimate_origin: Default::default(),
             selected_relation: None,
+            partition_filter: None,
             allow_dynamic_filters: true,
             constraint_columns: Box::default(),
             split_samples: Box::default(),
         })
     }
 
+    pub fn partition_filter(&self) -> Option<&novarocks_connector_types::PartitionFilter> {
+        self.partition_filter.as_ref()
+    }
     pub fn selected_relation(&self) -> Option<CompileNeedId> {
         self.selected_relation
     }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Freeze the original Hive observation once. The engine retains filters and policy
-//! expressions. Only their input columns cross this connector boundary.
+//! Freeze the original observation and keep partition selection on the coordinator.
 pub(crate) mod codec;
 pub(crate) mod pages;
 mod partition;
@@ -79,7 +78,7 @@ pub(crate) struct Table {
     // Planning observations stay on the coordinator. Workers receive only
     // the selected location and the values of their own requested keys.
     #[serde(skip)]
-    partitions: Option<Arc<partition::Plan>>,
+    partitions: Option<Arc<partition::Prepared>>,
     #[serde(skip)]
     blocked: bool,
     columns: Vec<FieldRead>,
@@ -164,7 +163,12 @@ fn data_columns(sd: &Storage) -> Result<Vec<FieldRead>, Error> {
 }
 
 impl Table {
-    fn prepare(source: &Binding) -> Result<Self, Error> {
+    async fn prepare(
+        source: &Binding,
+        catalog: &Catalog,
+        request: Option<&ConnectorRequestContext>,
+        filter: Option<&novarocks_connector_types::PartitionFilter>,
+    ) -> Result<Self, Error> {
         let original = &source.original;
         let sd = original
             .storage
@@ -178,7 +182,15 @@ impl Table {
         } else {
             let plan = partition::Plan::bind(original, &columns, keys)?;
             columns.extend_from_slice(&plan.keys);
-            (None, Some(Arc::new(plan)))
+            let selection = plan
+                .prepare(
+                    &catalog.client,
+                    request.ok_or_else(invalid)?,
+                    catalog.partitions,
+                    filter.ok_or_else(invalid)?,
+                )
+                .await?;
+            (None, Some(Arc::new(selection)))
         };
         Ok(Table {
             id: uuid::Uuid::now_v7().into_bytes(),
@@ -362,7 +374,10 @@ impl TypedConnectorReadMetadata for Runtime {
             {
                 return Err(invalid());
             }
-            Ok(Some(Table::prepare(source)?))
+            Ok(Some(
+                Table::prepare(source, catalog, self.request.as_ref(), r.partition_filter())
+                    .await?,
+            ))
         })
     }
     fn create_prepared_relation(
@@ -387,6 +402,12 @@ impl TypedConnectorReadMetadata for Runtime {
         _: &ConnectorPinnedFileSet,
     ) -> Result<Option<Table>, Error> {
         Err(unsupported())
+    }
+    fn validate_partition_filter(&self, table: &Table, columns: &[&Key]) -> Result<(), Error> {
+        if let Some(prepared) = &table.partitions {
+            prepared.validate(table.id, columns)?;
+        }
+        Ok(())
     }
     fn get_column_bindings(
         &self,
@@ -429,9 +450,21 @@ impl TypedConnectorReadMetadata for Runtime {
     fn apply_filter(
         &self,
         _: &ConnectorSession,
-        _: &Table,
-        _: &Constraint<Key>,
+        table: &Table,
+        filter: &Constraint<Key>,
     ) -> TypedConnectorReadFilterResult<Table, Key> {
+        if filter.expression().is_constant_true()
+            && table
+                .partitions
+                .as_ref()
+                .is_some_and(|p| p.enforced(table.id, filter))
+        {
+            return Ok(Some(TypedConnectorReadFilterApplication::new(
+                table.clone(),
+                Constraint::of_summary(novarocks_connector_types::TupleDomain::all()),
+                None,
+            )));
+        }
         Ok(None)
     }
     fn apply_limit(
@@ -477,6 +510,7 @@ pub(crate) struct Listing {
 pub(crate) struct Planning(
     pub(crate) Arc<ReadRuntimeAdapter<Runtime>>,
     pub(crate) Arc<Listing>,
+    pub(crate) Arc<Catalog>,
 );
 impl ConnectorReadAttemptAccessSealer for Planning {
     fn seal(
@@ -509,23 +543,34 @@ impl ConnectorReadAttemptAccessReacquirer for Planning {
 impl ConnectorReadRequestControlFactory for Planning {
     fn for_planning(
         &self,
-        _: &ConnectorPlanningContext,
+        context: &ConnectorPlanningContext,
     ) -> Result<ConnectorReadRequestControl, Error> {
+        let planning = Arc::new(ReadRuntimeAdapter::new(Arc::new(Runtime {
+            binding: self.0.binding().clone(),
+            catalog: Some(self.2.clone()),
+            listing: None,
+            request: Some(context.request().clone()),
+        })));
         Ok(
             ConnectorReadRequestControl::connector_reacquire_attempt_access(
-                self.0.clone(),
-                self.0.clone(),
+                planning.clone(),
+                planning,
                 Arc::new(self.clone()),
             ),
         )
     }
-    // Preparing the read references only the original local metadata. An attempt
-    // acquires its own request context before listing any files.
+    // Candidate names use planning admission. Details and files are opened
+    // separately by the attempt, with its own operation control.
     fn visit_planning_dependencies(
         &self,
         visit: &mut dyn FnMut(&novarocks_resource_api::SharedDependency) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        visit(&novarocks_resource_api::SharedDependency::LocalHost)
+        for endpoint in self.2.client.origins() {
+            visit(&novarocks_resource_api::SharedDependency::Thrift(
+                endpoint.clone(),
+            ))?;
+        }
+        Ok(())
     }
     fn planning_io_geometry(&self) -> Result<ConnectorMetadataMaintenanceIoGeometry, Error> {
         read_io_geometry()

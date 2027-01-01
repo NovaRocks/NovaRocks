@@ -1239,6 +1239,7 @@ pub async fn prepare_observation(
         }
     };
     let mut request = Request::new(opening.table.clone(), kind)
+        .with_partition_filter(need.partition_filter().cloned())
         .with_filter_offer(!need.predicates().is_empty())
         .with_purpose(opening.purpose);
     if let Some(original) = &opening.original_table {
@@ -1483,7 +1484,7 @@ fn finish_prepared_read_borrowed(
     rejected_access: Option<&mut Option<FrozenReadAccess<FrozenConnectorReadAccess>>>,
 ) -> Result<ConnectorReadFact, ConnectorReadError> {
     let selected = match prepared.observation.as_ref() {
-        Some(ReadObservation::Selected(r)) => Some(r.clone()),
+        Some(ReadObservation::Selected(r)) if !r.partition_selection => Some(r.clone()),
         _ => None,
     };
     let opened = open_prepared(prepared, session)?;

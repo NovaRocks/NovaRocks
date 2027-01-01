@@ -385,6 +385,7 @@ pub(crate) fn rewrite_for_relations(
     stats: &QueryStatsSnapshot,
     factory: ColumnRefFactory,
     candidates: Vec<cascades_rules::mv_rewrite::MvRewriteCandidate>,
+    distribution: Option<DistributionSpec>,
     environment: OptimizerEnvironment<'_>,
 ) -> Result<Rewritten, SqlCompileError> {
     let mut work = CompileCheckpoints::try_new(environment.control, CompilePhase::Validate)?;
@@ -400,8 +401,17 @@ pub(crate) fn rewrite_for_relations(
                 arena,
                 OptimizerStatsInput::from_query_stats(stats),
                 factory,
-                candidates,
-                PhysicalPropertySet::gather(),
+                if distribution.is_some() {
+                    Vec::new()
+                } else {
+                    candidates
+                },
+                distribution.map_or_else(PhysicalPropertySet::gather, |distribution| {
+                    PhysicalPropertySet {
+                        distribution,
+                        ordering: OrderingSpec::Any,
+                    }
+                }),
                 env,
                 deadline,
                 step,
