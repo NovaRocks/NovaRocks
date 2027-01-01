@@ -130,6 +130,14 @@ impl CTERegistry {
         Ok(id)
     }
 
+    /// Reads in the original WITH definitions, including those whose result
+    /// is never consumed. They affect scope checks, not execution demand.
+    pub fn new_definition_reads(&self, parent: &Self) -> impl Iterator<Item = ColumnId> + '_ {
+        self.correlated[parent.correlated.len()..]
+            .iter()
+            .flat_map(|definition| definition.reads.iter().copied())
+    }
+
     /// Record a reference to `id`. `visible` tells whether the referencing
     /// query can read one outer column. Returns whether the definition can be
     /// planned at this reference.

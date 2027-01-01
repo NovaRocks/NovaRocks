@@ -314,6 +314,15 @@ pub enum ConnectorTableResolution {
     HistoricalSnapshot(i64),
 }
 
+/// An evaluated selector on an already authorized table. Textual names
+/// never fall back to decimal snapshot numbers.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum ConnectorHistorySelector {
+    SnapshotId(i64),
+    TimestampMillis(i64),
+    NamedReference(String),
+}
+
 #[derive(Clone)]
 pub struct ConnectorNamespaceRequest {
     pub namespace: ConnectorNamespaceIdentity,
@@ -822,6 +831,27 @@ pub trait ConnectorMetadata: Send + Sync {
             "Statement input is not available to this reader",
         )
         .into())
+    }
+
+    /// A native selector is resolved before SQL binds the historical columns.
+    /// Other connectors keep the existing observed reference metadata path.
+    fn supports_native_history(&self) -> bool {
+        false
+    }
+
+    fn prepare_observed_history<'a>(
+        &'a self,
+        _original: &'a ConnectorTableMetadata,
+        _selector: ConnectorHistorySelector,
+        _context: ConnectorRequestContext,
+    ) -> futures::future::BoxFuture<'a, Result<(i64, ConnectorTablePreparation), ConnectorError>>
+    {
+        Box::pin(async {
+            Err(ConnectorError::new(
+                super::ConnectorErrorKind::Unsupported,
+                "connector cannot select a historical table observation",
+            ))
+        })
     }
 
     /// Supplement the held metadata revision under the original request.

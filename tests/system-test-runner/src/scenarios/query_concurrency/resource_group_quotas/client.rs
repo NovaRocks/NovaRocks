@@ -168,7 +168,7 @@ pub(super) fn exercise(
     context: &mut ScenarioContext,
     actor: &TrinoClient,
     quota: Quota,
-    populated: &BTreeMap<String, u64>,
+    populated: &BTreeSet<String>,
     [first, second]: [SelectedStatement; 2],
 ) -> Result<()> {
     let actor = actor.with_session(&[("x-trino-source", quota.source())]);
@@ -232,7 +232,7 @@ pub(super) fn exercise(
                     bytes
                         .cached_by_worker
                         .keys()
-                        .all(|worker| populated.contains_key(worker)),
+                        .all(|worker| populated.contains(worker)),
                     "holder used data on a process without a control read: {bytes:?}"
                 );
                 measured = Some(bytes);

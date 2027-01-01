@@ -175,6 +175,16 @@ impl LogicalRewriteRule for RankingWindowPredicatePushdownRule {
             return Ok(RewriteResult::Changed(expr));
         }
 
+        // A partition prefix alone does not order the rows of a window.
+        if !ctx.session_settings().top_n_ranking_enabled()
+            && group
+                .window_exprs
+                .iter()
+                .any(|call| !call.order_by.is_empty())
+        {
+            return Ok(RewriteResult::Unchanged);
+        }
+
         // Only a blocking, exact ranking operation can discard rows for
         // ordered rankings. A stronger ordinary ordering would split peers.
         let Some(OptExpr {

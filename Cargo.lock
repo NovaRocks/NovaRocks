@@ -5453,6 +5453,7 @@ dependencies = [
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-fs",
+ "novarocks-hive-metastore",
  "novarocks-resource-api",
  "novarocks-scalar-types",
  "opendal",

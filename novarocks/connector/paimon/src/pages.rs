@@ -19,16 +19,20 @@
 //! new arrays and keep the reservations alive past the end of the stream.
 use crate::{
     domain::PaimonColumn as Key, read_layout::COUNT, recipe::invalid,
-    resources::PaimonExecutionResources as Resources, schema::PaimonDataType as Type,
+    resources::PaimonExecutionResources as Resources,
 };
 use arrow::{
-    array::{Array, ArrayRef, Int32Array, StringArray, StringViewArray},
-    datatypes::DataType,
+    array::{
+        Array, ArrayRef, BinaryArray, BinaryViewArray, Int32Array, StringArray, StringViewArray,
+    },
     record_batch::RecordBatch,
 };
 use novarocks_connector_api::connector::read_stack::{PageOutputCustody, SourcePage};
 use novarocks_connector_types::ConnectorError as Error;
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 pub(crate) mod stream;
 #[cfg(test)]
@@ -47,13 +51,11 @@ fn check(batch: &RecordBatch, columns: &[Key]) -> Result<(), Error> {
     {
         if field.name() != c.name()
             || (!c.nullable() && a.null_count() != 0)
-            || !matches!(
-                (c.data_type(), a.data_type()),
-                (Type::Int32, DataType::Int32)
-                    | (Type::Int64, DataType::Int64)
-                    | (Type::Date32, DataType::Date32)
-                    | (Type::Utf8, DataType::Utf8 | DataType::Utf8View)
-            )
+            || !c.data_type().accepts(a.data_type())
+            || field
+                .metadata()
+                .get("PARQUET:field_id")
+                .is_some_and(|id| id.parse::<i32>() != Ok(c.field_id()))
         {
             return Err(invalid());
         }
@@ -88,15 +90,26 @@ fn page(
     let mut fresh = None;
     let mut exact = 0u64;
     let mut channels = Vec::<ArrayRef>::with_capacity(keys.len());
+    // Definition ordinals remain stable across projected SDK batches.
+    let positions: HashMap<_, _> = columns
+        .iter()
+        .enumerate()
+        .map(|(position, key)| (key.field_id(), position))
+        .collect();
+    let mut emitted = HashMap::<i32, usize>::new();
     for key in keys {
         resources.checkpoint()?;
         let array: ArrayRef = if key.name() == COUNT {
             grow(resources, &mut fresh, (rows as u64).saturating_mul(4))?;
             Arc::new(Int32Array::from_iter_values(std::iter::repeat_n(1, rows)))
         } else {
-            let index = key.output_ordinal() as usize;
+            let index = *positions.get(&key.field_id()).ok_or_else(invalid)?;
             if columns.get(index) != Some(key) {
                 return Err(invalid());
+            }
+            if let Some(prior) = emitted.insert(key.field_id(), channels.len()) {
+                channels.push(channels[prior].clone());
+                continue;
             }
             let a = batch.column(index);
             if let Some(strings) = a.as_any().downcast_ref::<StringArray>() {
@@ -105,6 +118,12 @@ fn page(
                     .saturating_add(strings.value_data().len() as u64);
                 grow(resources, &mut fresh, estimate)?;
                 Arc::new(strings.iter().collect::<StringViewArray>())
+            } else if let Some(binary) = a.as_any().downcast_ref::<BinaryArray>() {
+                let estimate = (rows as u64)
+                    .saturating_mul(17)
+                    .saturating_add(binary.value_data().len() as u64);
+                grow(resources, &mut fresh, estimate)?;
+                Arc::new(binary.iter().collect::<BinaryViewArray>())
             } else {
                 let data = a.to_data();
                 for buffer in data

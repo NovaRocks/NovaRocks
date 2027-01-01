@@ -159,6 +159,42 @@ ORDER BY x;
 
 结果为 (1,2) 和 (2,NULL)。候选中的两个 1 只决定一次命中，未命中时左行仍保留。如果把 ON 改成 `x+y IN (VALUES 2)`，单个成员判断需要两侧输入，返回 `NOT_SUPPORTED`。JSON 成员判断仍限于支持的投影和过滤位置。
 
+### 用 NEAREST 查成交时的最新报价
+
+每笔成交要找同一只股票在成交时或之前的最后一条行情。把股票代码条件写在 `WHERE`，时间方向写在 `MATCH`。
+
+```sql
+WITH trades(trade_time, symbol) AS (
+    VALUES (TIME '10:03:00', 'A'), (TIME '10:07:00', 'A')
+), quotes(quote_time, symbol, price) AS (
+    VALUES (TIME '10:00:00', 'A', 100), (TIME '10:05:00', 'A', 105),
+           (TIME '10:10:00', 'A', 110)
+)
+SELECT t.trade_time, q.price
+FROM trades t
+LEFT JOIN NEAREST (
+    FROM quotes q
+    WHERE q.symbol = t.symbol
+    MATCH q.quote_time <= t.trade_time
+) ON TRUE
+ORDER BY t.trade_time;
+```
+
+10:03 只能选 10:00 的 100。10:07 有两条符合条件的报价，选 10:05 的 105。即使两笔成交的每一列都相同，也各自取一行。把时间条件反写为 `t.trade_time >= q.quote_time`，结果相同。
+
+| 条件 | 选择 | 成交恰好在 10:05 时的价格 |
+|---|---|---|
+| `q.quote_time < t.trade_time` | 严格早于成交的最后一条 | 100 |
+| `q.quote_time <= t.trade_time` | 不晚于成交的最后一条 | 105 |
+| `q.quote_time > t.trade_time` | 严格晚于成交的第一条 | 110 |
+| `q.quote_time >= t.trade_time` | 不早于成交的第一条 | 105 |
+
+`WHERE` 可以省略。`MATCH` 只能有一个方向比较，恰好一侧要读候选列，且这侧不能同时读成交列。另一侧可以是成交列或固定时间。先按比较所需的公共类型判断是否符合条件，再按候选表达式自身的类型排序。时间相同时只选其中一条完整记录，不保证选哪一条。需要按报价来源打破并列时，可以在比较两侧用可排序的 `ROW` 值指定第二个比较字段。
+
+`LEFT JOIN NEAREST (...) ON TRUE` 保留没有匹配的成交，右列为 NULL。条件为 FALSE 或 NULL 都不算命中。即使右列补空，排序表达式仍可能执行并报错。`JOIN` 和 `INNER JOIN` 同样写 `ON TRUE`，但没有匹配就不返回该成交。`CROSS JOIN` 和逗号连接省略 ON，也只保留命中。不能单独把 NEAREST 用作 FROM 的第一项，也不支持 NATURAL、USING、RIGHT 或 FULL。
+
+内部 `FROM quotes q` 独立解析，只有 WHERE 和 MATCH 可以读取成交。查找名称时先看候选列，再看成交列。外部默认可用 `q.price`。若写成 `) AS best(ts, sym, px) ON TRUE`，外部改用 `best.px`。内部仍用 `q.price`。子查询的适用范围见[迁移说明](../migration/queries.md#from关联和列展开)。
+
 ### LATERAL 子查询
 
 `LATERAL (子查询)` 能读取 FROM 中排在它前面的关系，每个左行各得到自己的一组右行。

@@ -164,7 +164,7 @@ def hms_command(service):
 
 
 @functools.cache
-def client_jar(service):
+def client_jar(service, source=None):
     # Compile against the exact service distribution. Hive 3 does not accept
     # the engine parameter on column statistics requests.
     versions = json.loads((HERE.parents[3] / "docker/fixture-inputs/versions.json").read_text())
@@ -190,7 +190,7 @@ jar cf admin.jar Catalogs.class Statistics.class && cat admin.jar
 """
     sources = io.BytesIO()
     with tarfile.open(fileobj=sources, mode="w") as archive:
-        archive.add(HERE / "Catalogs.java", arcname="Catalogs.java")
+        archive.add(source or HERE / "Catalogs.java", arcname="Catalogs.java")
         archive.add(HERE / ("v" + version.split(".")[0]) / "Statistics.java", arcname="Statistics.java")
     with tempfile.TemporaryFile() as bundle:
         subprocess.run([*hms_command(service), "bash", "-c", collect, "collect", version],
