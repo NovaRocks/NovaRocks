@@ -315,6 +315,7 @@ code-anchors:
 - [ADR-0302](ADR-0302-declare-oss-protocol-and-sign-actual-requests.md) — 对象服务协议如何按角色冻结，以及原生 OSS 如何复用逐请求授权（active，部分替代 ADR-0201）
 - [ADR-0301](ADR-0301-iceberg-managed-files-own-exclusive-object-keys.md) — 受管文件如何独占物理键并在上传退出后凭 ETag 与摘要恢复归属（active，部分替代 ADR-0228）
 - [ADR-0453](ADR-0453-install-aws-storage-identities-per-role.md) — FE 和 BE 如何独立选择并续期 S3 文件访问身份（active，补充 ADR-0292、ADR-0302）
+- [ADR-0483](ADR-0483-bind-role-storage-to-exact-object-keys.md) — 目录如何隔离存储身份，列举和范围读取如何保留原始对象键（active）
 - [ADR-0292](ADR-0292-install-catalogs-and-credentials-per-native-role.md) — 每个角色如何配置 REST credential 接收端、scope 与本地续期（active，部分替代 ADR-0125/0151/0175/0201）
 - [ADR-0298](ADR-0298-iceberg-scans-prune-manifests-from-pinned-summaries.md) — Iceberg 普通扫描如何按固定快照的历史分区摘要跳过数据来源，保留完整删除观察和自然末批覆盖事实（active，逐份读取与记账的次序由 [ADR-0400](ADR-0400-read-iceberg-manifests-in-parallel-per-catalog-generation.md) 部分替代，打开时读完由 [ADR-0406](ADR-0406-discover-iceberg-files-while-splits-are-consumed.md) 部分替代）
 - [ADR-0278](ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md) — 按可见元组维护非聚合 MV，冻结精确源窗口并核验实际撤回（active，第 6 条的同句重算由 ADR-0329 替代，跨语句重放等由 ADR-0333 替代）
@@ -404,6 +405,8 @@ code-anchors:
 - [ADR-0463](ADR-0463-bind-iceberg-rest-authorization-to-each-reader.md) — Iceberg REST 如何对原语句的同一输入分别授权并保留创建结果（active）
 - [ADR-0471](ADR-0471-bind-iceberg-storage-credentials-to-the-table-access.md) — 同一前缀下不同表和读者如何独立取得与续期文件凭据（active，部分替代 ADR-0145、0151、0292）
 - [ADR-0176](ADR-0176-iceberg-rest-request-vocabulary-and-supported-server-floor.md) — Iceberg REST 请求词汇为何归连接器、`add-schema` 为何不带 `last-column-id`（支持下限为 Iceberg Java 1.9 语义），view 替换为何总是新增带操作身份的版本并以 `-1` 选择、语义校验为何在派发之前（active；部分替代 ADR-0174 的 core U2/P8/View API 保留项与 ADR-0175 的 core REST 补丁妥协）
+- [ADR-0482](ADR-0482-separate-hive-metastore-connection-failover-from-read-retries.md) — HMS 首轮怎样按实际地址准入、校验身份和换址，方法重试何时结束（active）
+- [ADR-0481](ADR-0481-bind-read-only-hive-metastore-calls-to-the-selected-catalog.md) — 共享 HMS 读取怎样传递目录、初始化身份并区分对象缺失与服务失败（active）
 - [ADR-0169](ADR-0169-read-only-hms-and-single-writer-admission.md) — catalog owner 为何在零副作用点统一准入、HMS 永久只读，并保留 publication 分离（active；作业来源、按 catalog 分离完成与 job 取消条款由 ADR-0232 部分替代；Hadoop 单写者条款由 ADR-0303 退役）
 - ADR-0140 — Provider 契约与测试机制的隔离原则（active，StateStore 专属 API 与 testkit 由 ADR-0343 退役，守卫由 ADR-0190 部分替代）
 - [ADR-0158](ADR-0158-bounded-parquet-range-preparation.md) — Parquet 扫描为何由共享 Range 服务派发，并由单一 B/N 后继窗口维持顺序与责任（active；其「同步 reader 占用扫描线程」的妥协已由 ADR-0159 兑现，ADR-0450 调整预取归属和解码并发，保留共享 Range 服务及推测预算）

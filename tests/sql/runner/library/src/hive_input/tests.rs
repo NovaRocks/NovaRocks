@@ -83,7 +83,7 @@ fn each_catalog_uses_its_own_hms_name_and_only_references_credentials() {
         let named = contents
             .lines()
             .find_map(|line| line.strip_prefix("hive.metastore.thrift.catalog-name="));
-        let expected = format!("nrh_{}", input.run_id);
+        let expected = format!("nrh_{}", input.receipt.run_id);
         assert_eq!(named, (alias == "hive_named").then_some(expected.as_str()));
     }
 }

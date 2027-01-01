@@ -30,7 +30,7 @@ use novarocks_connector_types::{
 };
 use novarocks_fs::FsScheme;
 
-use super::{DeploymentS3Material, IcebergReadBinding, IcebergStorageAccess, file_error, invalid};
+use super::{IcebergReadBinding, IcebergStorageAccess, S3Material, file_error, invalid};
 
 pub(crate) struct AccessGroups {
     pub(crate) groups: Vec<Vec<String>>,
@@ -133,18 +133,19 @@ impl IcebergReadBinding {
                         IcebergStorageAccess::StaticObjectStore { .. }
                         | IcebergStorageAccess::DeploymentObjectStore {
                             material:
-                                DeploymentS3Material::Static(_)
-                                | DeploymentS3Material::Aws(_)
-                                | DeploymentS3Material::Anonymous,
+                                S3Material::Static(_) | S3Material::Aws(_) | S3Material::Anonymous,
                             ..
                         },
                     ) => Credential::Catalog,
                     Some(IcebergStorageAccess::DeploymentObjectStore {
-                        material: DeploymentS3Material::Ecs(definition),
+                        material: S3Material::Ecs(definition),
                         ..
-                    }) => {
-                        Credential::Ecs(definition.scope_for_locations(single).map_err(file_error)?)
-                    }
+                    }) => Credential::Ecs(
+                        definition
+                            .config()
+                            .scope_for_locations(single)
+                            .map_err(file_error)?,
+                    ),
                     Some(IcebergStorageAccess::NodeLocalObjectStore {
                         credential_reference,
                         ..

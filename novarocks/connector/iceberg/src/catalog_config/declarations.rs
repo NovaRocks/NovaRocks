@@ -319,7 +319,7 @@ pub fn access_control<'a>(
     }
 }
 
-pub(super) const S3_AUTH_TYPES: &[&str] = &["DEFAULT", "IAM_ROLE", "WEB_IDENTITY", "ANONYMOUS"];
+use novarocks_storage_deployment::S3_AUTH_TYPES;
 const REST_SECURITY_VALUES: &[&str] = &["NONE", "OAUTH2", "SIGV4"];
 pub const REST_SIGNING_NAME: &str = "iceberg.rest-catalog.signing-name";
 pub const REST_MAX_RETRIES: &str = "iceberg.rest-catalog.max-retries";

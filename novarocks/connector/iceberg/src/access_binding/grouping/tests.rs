@@ -33,7 +33,7 @@ use super::super::tests::{
     MULTI_VENDED_LOCATIONS, SelectionDifference, TwoLocationVendedResolver, vending_binding,
 };
 use crate::catalog::object_deletion::{DELETE_BATCH_SIZE, delete_batch_size};
-use crate::catalog_config::{IcebergEcsStorageScopes, prepare_s3_deployment};
+use crate::catalog_config::{EcsStorageScopes, prepare_s3_deployment};
 use crate::fs_io::resolve_request_access_for_locations;
 
 fn request() -> ConnectorRequestContext {
@@ -152,7 +152,7 @@ fn same_bucket_vended_selections_must_agree_on_the_complete_group() {
 #[test]
 fn ecs_sibling_scopes_resolve_independently_and_uncovered_paths_fail_alone() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let scopes = IcebergEcsStorageScopes {
+    let scopes = EcsStorageScopes {
         metadata: AliyunEcsStorageScope::try_new(&[
             "s3://bucket/a/".into(),
             "s3://bucket/b/".into(),

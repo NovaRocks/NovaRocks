@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use novarocks_fs::AliyunEcsStorageScope;
-use novarocks_iceberg::catalog_config::IcebergEcsStorageScopes;
+use novarocks_storage_deployment::EcsStorageScopes;
 
 use super::references::{ReferenceShape, References};
 
@@ -33,7 +33,7 @@ pub fn prepare_iceberg_ecs_scopes(
     extension: &Path,
     metadata_path: &str,
     data_path: &str,
-) -> Result<IcebergEcsStorageScopes> {
+) -> Result<EcsStorageScopes> {
     let metadata = locate_scope(extension, ICEBERG_METADATA_SCOPE_FILE, metadata_path)?;
     let data = if metadata_path == data_path {
         metadata.clone()
@@ -46,7 +46,7 @@ pub fn prepare_iceberg_ecs_scopes(
     } else {
         read_scope(extension, ICEBERG_DATA_SCOPE_FILE, &data)?
     };
-    Ok(IcebergEcsStorageScopes {
+    Ok(EcsStorageScopes {
         metadata: metadata_scope,
         data: data_scope,
     })

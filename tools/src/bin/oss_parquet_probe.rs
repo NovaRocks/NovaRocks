@@ -28,7 +28,7 @@ use novarocks_fs::{
     ObjectStoreAccessContext, ObjectStoreEndpointConfig, ObjectStoreProviderPool,
     ObjectStoreProviderPoolOptions,
 };
-use novarocks_iceberg::catalog_config::IcebergS3DeploymentAuthority;
+use novarocks_iceberg::catalog_config::S3DeploymentAuthority;
 use novarocks_server_process::{
     deployment_config::{PreparedCatalogDeployment, PreparedRoleCatalog},
     launch::{ResolvedServerLaunch, parse_launch_args, resolve_server_launch},
@@ -189,7 +189,7 @@ async fn main() -> Result<()> {
         .storage
         .as_ref()
         .context("catalog has no deployed S3 filesystem")?;
-    let IcebergS3DeploymentAuthority::Static(material) = storage.authority() else {
+    let S3DeploymentAuthority::Static(material) = storage.authority() else {
         anyhow::bail!("catalog has no deployed static S3 credential");
     };
     let endpoint = storage
@@ -210,7 +210,7 @@ async fn main() -> Result<()> {
             io_timeout_ms: None,
         },
         catalog.handle.clone(),
-        material.clone(),
+        novarocks_fs::StaticObjectStoreIdentity::new(material.clone()),
         &pool,
     );
     let access = fs_access_tooling::resolve_tool_location(
