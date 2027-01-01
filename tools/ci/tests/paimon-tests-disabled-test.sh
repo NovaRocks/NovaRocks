@@ -29,18 +29,22 @@ cat >"$test_root/sql-runner" <<'RUNNER'
 printf '%s\n' filter optimizer
 RUNNER
 chmod +x "$test_root/sql-runner"
-if ci_discover_sql_suites "$REPO_ROOT" default | grep -Fx paimon; then
-  echo "disabled Paimon suite must not join default CI" >&2
+if ci_discover_sql_suites "$REPO_ROOT" default | grep -Ex 'paimon(_extended)?'; then
+  echo "explicit Paimon suites must not join default CI" >&2
   exit 1
 fi
 
-code=0
 (
   parse_args --suite paimon
   validate_explicit_suites_early
+)
+code=0
+(
+  parse_args --suite paimon_extended
+  validate_explicit_suites_early
 ) >"$test_root/selection.log" 2>&1 || code=$?
 test "$code" -eq 2
-grep -F 'SQL suite paimon is disabled' "$test_root/selection.log" >/dev/null
+grep -F 'SQL suite paimon_extended is disabled' "$test_root/selection.log" >/dev/null
 
 # A successful Iceberg preparation must not invoke the retained Paimon writer.
 (
@@ -74,7 +78,7 @@ grep -F 'SQL suite paimon is disabled' "$test_root/selection.log" >/dev/null
   test "$CI_TRINO_PORT" = 1
 ) >"$test_root/runtime.log" 2>&1
 test ! -e "$test_root/paimon-called"
-grep -F 'PAIMON_TESTS=DISABLED' "$test_root/runtime/env.log" >/dev/null
+grep -F 'PAIMON_TESTS=EXPLICIT_ONLY' "$test_root/runtime/env.log" >/dev/null
 grep -F 'NOVA_ENV_TRINO_PORT=1' "$test_root/runtime/env.log" >/dev/null
 
 # Summary reports the actual client endpoint used by SQL, rather than MySQL.

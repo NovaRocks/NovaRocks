@@ -47,6 +47,8 @@ pub(crate) fn hms_fixture_uri(config: &RunnerConfig) -> Result<String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub enum CatalogPurpose {
+    #[serde(rename = "paimon")]
+    Paimon,
     #[serde(rename = "ice_rest")]
     Rest,
     #[serde(rename = "ice_rest_mv")]
@@ -100,6 +102,7 @@ impl CatalogPurpose {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::Paimon => "paimon",
             Self::Rest => "ice_rest",
             Self::RestMv => "ice_rest_mv",
             Self::RestStock => "ice_rest_stock",
@@ -163,6 +166,7 @@ pub(crate) struct CatalogInputs<'a> {
     pub endpoints: Option<&'a FixtureEndpoints>,
     pub mysql: Option<&'a crate::mysql::Catalogs<'a>>,
     pub hive: Option<&'a crate::hive_input::PreparedInput>,
+    pub paimon: Option<&'a Publication>,
 }
 impl FixtureCatalogs {
     pub fn prepare(
@@ -177,6 +181,7 @@ impl FixtureCatalogs {
             endpoints,
             mysql,
             hive,
+            paimon,
         } = inputs;
         let field = |key: &str| {
             config
@@ -187,7 +192,7 @@ impl FixtureCatalogs {
         };
         let access = purposes
             .iter()
-            .any(|purpose| !purpose.is_mysql())
+            .any(|purpose| !purpose.is_mysql() && *purpose != CatalogPurpose::Paimon)
             .then(|| {
                 endpoints
                     .context("missing REST fixture")?
@@ -198,6 +203,16 @@ impl FixtureCatalogs {
         let mut bindings = serde_json::Map::new();
         for purpose in &purposes {
             let (kind, warehouse, origin) = match purpose {
+                CatalogPurpose::Paimon => {
+                    let fixture = paimon.context("missing Paimon publication")?;
+                    entries.push(fixture.entry());
+                    facts.bind_preconfigured(purpose.name(), Catalog::Other)?;
+                    bindings.insert(
+                        purpose.name().into(),
+                        serde_json::json!({"kind":"paimon","manifest_sha256":fixture.digest}),
+                    );
+                    continue;
+                }
                 CatalogPurpose::MySql
                 | CatalogPurpose::MySqlRo
                 | CatalogPurpose::MySqlZero
@@ -329,7 +344,8 @@ impl FixtureCatalogs {
             );
         }
         let mut names = purposes
-            .into_iter()
+            .iter()
+            .copied()
             .map(CatalogPurpose::name)
             .collect::<Vec<_>>();
         if let Some(input) = hive {
@@ -367,6 +383,13 @@ impl FixtureCatalogs {
         if let Some(input) = hive {
             environment.fe.extend(input.target.clone());
             environment.be.extend(input.target.clone());
+        }
+        if purposes.contains(&CatalogPurpose::Paimon) {
+            let publication = paimon.context("missing Paimon publication")?;
+            for child in [&mut environment.fe, &mut environment.be] {
+                child.insert("PAIMON_ACCESS".into(), publication.access.clone());
+                child.insert("PAIMON_SECRET".into(), publication.secret.clone());
+            }
         }
         Ok(Self {
             _source_dir: source_dir,
@@ -821,3 +844,102 @@ mod external_binding_tests {
 
 #[cfg(test)]
 mod tests;
+
+// Keep credentials out of evidence and bind the exact verified publication
+// once. Each role resolves only the environment of its launched child.
+pub(crate) struct Publication {
+    pub(crate) digest: String,
+    warehouse: String,
+    endpoint: String,
+    region: String,
+    access: String,
+    secret: String,
+}
+
+impl Publication {
+    pub(crate) fn load(root: &Path) -> Result<Self> {
+        use crate::config::env_optional;
+        let path = PathBuf::from(
+            env_optional("NOVAROCKS_PAIMON_FIXTURE_MANIFEST").context("missing Paimon manifest")?,
+        );
+        ensure!(
+            path.file_name().and_then(|n| n.to_str()) == Some("manifest.json"),
+            "expected Paimon manifest.json"
+        );
+        let dir = path
+            .parent()
+            .context("missing Paimon publication directory")?;
+        let raw = std::fs::read(&path)?;
+        let digest = crate::results_record::digest(&raw);
+        let ok = std::process::Command::new("python3")
+            .arg("-B")
+            .arg(root.join("docker/paimon-read/fixture.py"))
+            .arg("verify")
+            .arg("--output-dir")
+            .arg(dir)
+            .output()?
+            .status
+            .success();
+        ensure!(
+            ok && std::fs::read_to_string(dir.join("READY"))?.trim() == format!("sha256:{digest}"),
+            "invalid or changed Paimon publication"
+        );
+        let v: serde_json::Value = serde_json::from_slice(&raw)?;
+        let catalog = &v["catalog"];
+        ensure!(
+            v["fixture_kind"] == "novarocks-paimon-read-v1"
+                && v["publication_version"] == 2
+                && v["last_stage"] == "schema"
+                && v["secret_scan"] == "passed"
+                && catalog["type"] == "filesystem",
+            "expected Paimon v2 schema publication"
+        );
+        let roles = &catalog["credential_bindings"];
+        let fe = &roles["object_store_metadata"];
+        let be = &roles["object_store_data"];
+        ensure!(
+            fe["consumer_role"] == "frontend"
+                && be["consumer_role"] == "backend"
+                && ["name", "generation"]
+                    .iter()
+                    .all(|&k| fe[k].as_str().is_some_and(|v| !v.is_empty()) && fe[k] == be[k]),
+            "invalid Paimon role binding"
+        );
+        let endpoint = env_optional("AWS_S3_ENDPOINT").context("missing Paimon S3 endpoint")?;
+        ensure!(
+            catalog["endpoint"] == endpoint,
+            "Paimon endpoint differs from selected storage"
+        );
+        Ok(Self {
+            digest,
+            warehouse: v["warehouse_uri"]
+                .as_str()
+                .context("missing warehouse")?
+                .into(),
+            endpoint,
+            region: catalog["region"].as_str().context("missing region")?.into(),
+            access: env_optional("AWS_S3_ACCESS_KEY_ID").context("missing Paimon access key")?,
+            secret: env_optional("AWS_S3_SECRET_ACCESS_KEY")
+                .context("missing Paimon secret key")?,
+        })
+    }
+
+    fn entry(&self) -> RoleCatalogFixture {
+        RoleCatalogFixture {
+            name: "paimon".into(),
+            properties: BTreeMap::from([
+                ("connector.name".into(), "paimon".into()),
+                ("paimon.catalog.type".into(), "filesystem".into()),
+                ("warehouse".into(), self.warehouse.clone()),
+                ("fs.s3.enabled".into(), "true".into()),
+                ("s3.endpoint".into(), self.endpoint.clone()),
+                ("s3.region".into(), self.region.clone()),
+                ("s3.path-style-access".into(), "true".into()),
+                ("s3.aws-access-key".into(), "${ENV:PAIMON_ACCESS}".into()),
+                ("s3.aws-secret-key".into(), "${ENV:PAIMON_SECRET}".into()),
+            ]),
+            extension: None,
+            trino_compatible: false,
+        }
+    }
+}

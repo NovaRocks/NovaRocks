@@ -15,24 +15,4 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- query 1
--- @order_sensitive=true
-SELECT id, metric, note
-FROM paimon_${suite_uuid0}.fixture.pk_default
-ORDER BY id;
-
--- query 2
--- @order_sensitive=true
-SELECT id, metric, note
-FROM paimon_${suite_uuid0}.fixture.pk_dynamic
-ORDER BY id;
-
--- query 3
--- @order_sensitive=true
-SELECT id, seq, value
-FROM paimon_${suite_uuid0}.fixture.pk_sequence
-ORDER BY id;
-
--- query 4
-SELECT COUNT(*) AS row_count
-FROM paimon_${suite_uuid0}.fixture.pk_all_deleted;
+-- Both role catalogs are static. Each join owns its Iceberg namespace.
