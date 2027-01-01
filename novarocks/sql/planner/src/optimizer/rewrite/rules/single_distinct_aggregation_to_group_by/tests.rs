@@ -23,10 +23,13 @@ use std::rc::Rc;
 use arrow::datatypes::{DataType, Field};
 use novarocks_catalog_types::schema::ColumnDef;
 
+mod inputs;
+
 use super::*;
 use crate::catalog::{PlannerTableProvider, ResolvedAnalyzerTable};
 use crate::compiler::SqlFunctionCatalog;
 use crate::optimizer::rewrite::registry::query_rewrite_pipeline;
+use crate::optimizer::scalar::ScalarNode;
 use crate::optimizer::test_optimizer_control;
 use crate::planner::table::{SqlScanKind, TableDef};
 

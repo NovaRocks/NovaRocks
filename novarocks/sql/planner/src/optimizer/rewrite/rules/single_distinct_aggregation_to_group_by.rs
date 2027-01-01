@@ -17,24 +17,21 @@
 
 //! Eliminate a shared DISTINCT input after pruning unused aggregate calls.
 
-use std::collections::{HashMap, HashSet};
-
 use crate::binding::AggregateArgumentSource;
 use crate::compiler::SqlCompileError;
-use crate::optimizer::logical_props::make_column_ref_expr;
-use crate::optimizer::operator::{AggStage, AggregateOutputLayout, LogicalAggregateOp, Operator};
+use crate::optimizer::operator::{AggStage, LogicalAggregateOp, Operator};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::pattern::{OpKind, Pattern};
 use crate::optimizer::rewrite::context::RewriteContext;
 use crate::optimizer::rewrite::phase::RewritePhase;
 use crate::optimizer::rewrite::result::RewriteResult;
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
-use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
+use crate::optimizer::scalar::ScalarArena;
 
 use super::predicate_pushdown::push_to_aggregate::aggregate_child_is_repeat;
-use super::utils::opt_output_columns;
 
 mod binding;
+mod inputs;
 #[cfg(test)]
 mod tests;
 
@@ -99,69 +96,13 @@ impl LogicalRewriteRule for SingleDistinctAggregationToGroupBy {
         let scalars = ctx.scalar_arena();
         let mut arena = scalars.borrow_mut();
         let [child] = expr.children.try_into().expect("aggregate has one input");
-        let columns = |values: &[ScalarId]| {
-            values
-                .iter()
-                .map(|&id| match arena.node(id) {
-                    ScalarNode::ColumnRef(column) => Some(*column),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()
-        };
-        let Some(groups) = columns(&upper.group_by) else {
+        let Some(inputs) = inputs::Inputs::bind(&upper, &arena) else {
             return Ok(RewriteResult::Unchanged);
         };
-        let Some(args) = upper
-            .aggregates
-            .iter()
-            .map(|call| columns(call.source.arguments()))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(RewriteResult::Unchanged);
-        };
-        let as_set = |values: &Vec<_>| values.iter().copied().collect::<HashSet<_>>();
-        let shared = as_set(&args[0]);
-        if args.iter().skip(1).any(|values| as_set(values) != shared) {
-            return Ok(RewriteResult::Unchanged);
-        }
-
-        let available = opt_output_columns(&child, &arena)
-            .map_err(SqlCompileError::Compilation)?
-            .into_iter()
-            .map(|column| (column.column_id, column))
-            .collect::<HashMap<_, _>>();
-        let mut keys = Vec::new();
-        let mut refs = HashMap::new();
-        let mut lower_groups = Vec::new();
-        for id in groups.iter().chain(&args[0]) {
-            if refs.contains_key(id) {
-                continue;
-            }
-            let column = available.get(id).ok_or_else(|| {
-                SqlCompileError::Compilation(format!(
-                    "DISTINCT grouping input column {id} is missing"
-                ))
-            })?;
-            let reference = make_column_ref_expr(&mut arena, column, &ctx.control_view())?;
-            keys.push(column.clone());
-            refs.insert(*id, reference);
-            lower_groups.push(reference);
-        }
-
-        upper.group_by = groups.iter().map(|id| refs[id]).collect();
-        for (call, values) in upper.aggregates.iter_mut().zip(args) {
-            let arguments = values.iter().map(|id| refs[id]).collect();
-            *call = binding::ordinary_call(call, arguments, &arena, ctx)?;
-        }
-        let lower = LogicalAggregateOp::single(
-            lower_groups,
-            Vec::new(),
-            AggregateOutputLayout::new(keys.clone(), Vec::new()),
-            keys,
-        );
+        let lower = inputs.project(child, &mut upper, &mut arena, ctx)?;
         Ok(RewriteResult::Changed(OptExpr {
             op: Operator::LogicalAggregate(upper),
-            children: vec![OptExpr::new(Operator::LogicalAggregate(lower), vec![child])],
+            children: vec![lower],
             required_output_columns: expr.required_output_columns,
         }))
     }
