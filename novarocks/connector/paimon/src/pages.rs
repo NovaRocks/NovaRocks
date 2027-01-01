@@ -19,11 +19,10 @@
 //! new arrays and keep the reservations alive past the end of the stream.
 use crate::{
     domain::PaimonColumn as Key, read_layout::COUNT, recipe::invalid,
-    resources::PaimonExecutionResources as Resources, schema::PaimonDataType as Type,
+    resources::PaimonExecutionResources as Resources,
 };
 use arrow::{
-    array::{Array, ArrayRef, Int32Array, StringArray, StringViewArray},
-    datatypes::DataType,
+    array::{Array, ArrayRef, BinaryArray, BinaryViewArray, Int32Array, StringArray, StringViewArray},
     record_batch::RecordBatch,
 };
 use novarocks_connector_api::connector::read_stack::{PageOutputCustody, SourcePage};
@@ -47,13 +46,8 @@ fn check(batch: &RecordBatch, columns: &[Key]) -> Result<(), Error> {
     {
         if field.name() != c.name()
             || (!c.nullable() && a.null_count() != 0)
-            || !matches!(
-                (c.data_type(), a.data_type()),
-                (Type::Int32, DataType::Int32)
-                    | (Type::Int64, DataType::Int64)
-                    | (Type::Date32, DataType::Date32)
-                    | (Type::Utf8, DataType::Utf8 | DataType::Utf8View)
-            )
+            || !c.data_type().accepts(a.data_type())
+            || field.metadata().get("PARQUET:field_id").is_some_and(|id| id.parse::<i32>()!=Ok(c.field_id()))
         {
             return Err(invalid());
         }
@@ -105,6 +99,11 @@ fn page(
                     .saturating_add(strings.value_data().len() as u64);
                 grow(resources, &mut fresh, estimate)?;
                 Arc::new(strings.iter().collect::<StringViewArray>())
+            } else if let Some(binary)=a.as_any().downcast_ref::<BinaryArray>(){
+                let estimate = (rows as u64).saturating_mul(17)
+                    .saturating_add(binary.value_data().len() as u64);
+                grow(resources,&mut fresh,estimate)?;
+                Arc::new(binary.iter().collect::<BinaryViewArray>())
             } else {
                 let data = a.to_data();
                 for buffer in data
