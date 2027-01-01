@@ -83,6 +83,8 @@
 | `fs.tracking.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.delete-schema-locations-fallback` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.domain-compaction-threshold` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Range count above which to simplify a column domain |
+| `hive.dynamic-filtering-probe-blocking-timeout` | `catalog/*.properties` | coordinator, worker | mapped |  | novarocks-hive | Alias of hive.dynamic-filtering.wait-timeout |
+| `hive.dynamic-filtering.wait-timeout` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Duration to wait for completion of dynamic filters during split generation |
 | `hive.file-status-cache-expire-time` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Lifetime of complete shared directory listings |
 | `hive.file-status-cache-size` | `catalog/*.properties` | coordinator, worker | mapped |  | novarocks-hive | Alias of hive.file-status-cache.max-retained-size in kilobytes |
 | `hive.file-status-cache-tables` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Tables whose directory listings are shared by this catalog |

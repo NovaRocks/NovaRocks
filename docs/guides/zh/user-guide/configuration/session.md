@@ -135,6 +135,7 @@
 
 | 属性 | 类型 | 支持情况 | 公开基准值 | 来源 | 说明 |
 |---|---|---|---|---|---|
+| [`dynamic_filtering_wait_timeout`](session-usage.md#dynamic_filtering_wait_timeout) | varchar | 生效 | `0.00m` | 部署 `hive.dynamic-filtering.wait-timeout` | Duration to wait for completion of dynamic filters during split generation |
 | [`ignore_absent_partitions`](session-usage.md#ignore_absent_partitions) | boolean | 生效 | `false` | 部署 `hive.ignore-absent-partitions` | Ignore partitions when the file system location does not exist rather than failing the query. |
 | [`minimum_assigned_split_weight`](session-usage.md#minimum_assigned_split_weight) | double | 生效 | `0.05` | 部署 `hive.minimum-assigned-split-weight` | Minimum assigned split weight when size based split weighting is enabled |
 | [`parquet_use_column_names`](session-usage.md#parquet_use_column_names) | boolean | 生效 | `true` | 部署 `hive.parquet.use-column-names` | Parquet: Access Parquet columns using names from the file |

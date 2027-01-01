@@ -507,9 +507,12 @@ SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
 
 ### `dynamic_filtering_wait_timeout`
 
-<!-- doc:session Iceberg -->
+<!-- doc:session Iceberg | Hive -->
 
-`varchar`，内容是带单位的时长。公开基准为 `1.00s`，来源为部署 [`iceberg.dynamic-filtering.wait-timeout`](connector-keys.md#icebergdynamic-filteringwait-timeout)。决定本目录的扫描在分派首批数据前最多等动态过滤多久。
+`varchar`，填带单位的非负时长。控制本目录的扫描在分派首批数据前最多等多久。重置后沿用目录配置。
+
+- Iceberg 的默认值来自 [`iceberg.dynamic-filtering.wait-timeout`](connector-keys.md#icebergdynamic-filteringwait-timeout)，未配置时为 `1.00s`。
+- Hive 的默认值来自 [`hive.dynamic-filtering.wait-timeout`](connector-keys.md#hivedynamic-filteringwait-timeout)，未配置时为 `0.00m`。默认立即枚举，文件开读前仍会检查新到的条件。
 
 构建侧完成得稍晚、而过滤能跳过大量文件时，可以调大。查询很短、等待占了大部分耗时时，设为 `0s`。实际等了多久看 [EXPLAIN ANALYZE](../sql-statements/explain-analyze.md#扫描等了什么) 的 `dynamicFilters`。
 

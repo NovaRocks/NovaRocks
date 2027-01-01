@@ -1239,6 +1239,20 @@ FE 打开加密 PEM 私钥的口令。使用本机环境引用提供。
 
 同一 Hive 目录实例的所有扫描共享的异步装载并发上限，默认 1000，最小为 1。请求分区详情和推进文件列举都占用名额。等待名额的扫描可取消。调高该值不会创建等量的常驻线程。
 
+### `hive.dynamic-filtering.wait-timeout`
+
+<!-- doc:config catalog/*.properties -->
+
+协调器在首批 Split 生成前等候动态过滤的最长时间。默认 `0m`，立即开始。填带单位的非负时长，例如 `250ms`。只调整当前会话时，设置目录的 [`dynamic_filtering_wait_timeout`](session-usage.md#dynamic_filtering_wait_timeout)。
+
+如果 Join 的构建侧只命中少数分区，在这段时间内收到过滤条件可以减少分区详情请求和目录列举。超过等待时间后扫描继续。Worker 打开文件前仍可跳过不匹配的分区，已经取回的分区仍计入扫描上限。
+
+### `hive.dynamic-filtering-probe-blocking-timeout`
+
+<!-- doc:config catalog/*.properties -->
+
+[`hive.dynamic-filtering.wait-timeout`](#hivedynamic-filteringwait-timeout) 的别名。两者控制同一次等待，配置其中一个即可。
+
 ### `hive.max-outstanding-splits`
 
 <!-- doc:config catalog/*.properties -->

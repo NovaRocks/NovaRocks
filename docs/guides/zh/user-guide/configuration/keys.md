@@ -18,6 +18,8 @@
 | [`fs.s3.enabled`](../storage/properties.md#fss3enabled) | coordinator, worker | supported |
 | [`fs.s3.enabled`](../storage/properties.md#fss3enabled) | coordinator, worker | supported |
 | [`hive.domain-compaction-threshold`](connector-keys.md#hivedomain-compaction-threshold) | coordinator, worker | supported |
+| [`hive.dynamic-filtering-probe-blocking-timeout`](connector-keys.md#hivedynamic-filtering-probe-blocking-timeout) | coordinator, worker | mapped |
+| [`hive.dynamic-filtering.wait-timeout`](connector-keys.md#hivedynamic-filteringwait-timeout) | coordinator, worker | supported |
 | [`hive.file-status-cache-expire-time`](connector-keys.md#hivefile-status-cache-expire-time) | coordinator, worker | supported |
 | [`hive.file-status-cache-size`](connector-keys.md#hivefile-status-cache-size) | coordinator, worker | mapped |
 | [`hive.file-status-cache-tables`](connector-keys.md#hivefile-status-cache-tables) | coordinator, worker | supported |
