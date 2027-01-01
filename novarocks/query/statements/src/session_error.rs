@@ -478,11 +478,6 @@ impl QueryServiceError {
             CompileControlError::ResourceExhausted => "pure compilation work budget was exhausted",
             CompileControlError::Source(source) => {
                 crate::execution_error::scan_admission_detail(source)
-                    .or_else(|| {
-                        source
-                            .downcast_ref::<novarocks_connector_types::ConnectorError>()?
-                            .public_failure_detail()
-                    })
                     .unwrap_or("pure compilation failed in its source domain")
             }
         };

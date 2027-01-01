@@ -58,13 +58,18 @@ pub fn scan_admission_detail(source: &novarocks_failure_types::SharedFailureCaus
     source
         .downcast_ref::<InvalidColumnProperty>()
         .map(|failure| failure.0.as_str())
+        .or_else(|| {
+            source
+                .downcast_ref::<novarocks_connector_types::ConnectorError>()?
+                .public_failure_detail()
+        })
 }
 
 /// The connector explicitly approved its bounded diagnostic for protocol use.
 pub fn has_explicit_connector_detail(error: &crate::session_error::QueryServiceError) -> bool {
     use novarocks_connector_api::connector::ConnectorMutationFailure;
     use novarocks_connector_types::ConnectorError;
-    let Some(cause) = error.failure_cause() else {
+    let Some(cause) = selected_cause(error) else {
         return false;
     };
     cause
@@ -112,23 +117,31 @@ pub fn prefixed_connector_failure_detail(
 pub fn optimizer_timeout_message(
     error: &crate::session_error::QueryServiceError,
 ) -> Option<String> {
-    use novarocks_scalar_types::CompileControlError;
-
     let selected = error.execution_failure()?.fact();
     if selected.reason() != novarocks_failure_types::sql_reason::OPTIMIZER_TIMEOUT {
         return None;
     }
+    let cause = selected_cause(error)?;
+    std::error::Error::source(&cause).map(ToString::to_string)
+}
+
+/// Compilation keeps its original source in the compile control sidecar.
+fn selected_cause(
+    error: &crate::session_error::QueryServiceError,
+) -> Option<novarocks_failure_types::SharedFailureCause> {
+    use novarocks_scalar_types::CompileControlError;
+
+    let selected = error.execution_failure()?.fact();
     let compiler = match error.compile_control_error() {
         Some(CompileControlError::Source(cause)) => Some(cause),
         _ => None,
     };
-    let cause = error
+    error
         .failure_cause()
         .cloned()
         .into_iter()
         .chain(compiler)
-        .find(|cause| cause.failure_fact() == selected)?;
-    std::error::Error::source(&cause).map(ToString::to_string)
+        .find(|cause| cause.failure_fact() == selected)
 }
 
 /// Project the publication verdict from the original terminal for a specific

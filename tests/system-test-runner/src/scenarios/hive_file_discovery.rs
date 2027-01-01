@@ -270,7 +270,7 @@ impl Scenario for HiveFileDiscovery {
                 log.iter()
                     .any(|r| r.status == 404 && r.path.ends_with("/f"))
             );
-            put("warehouse", "_data/f", b"broken")?;
+            put("warehouse", "_data/f", b"not a Parquet file")?;
             let (log, _) = run(warm, linked(), None)?;
             ensure!(
                 log.iter()
