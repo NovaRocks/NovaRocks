@@ -1,0 +1,87 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Project only after decoding. Charge shared SDK storage separately from
+//! new arrays and keep the reservations alive past the end of the stream.
+use crate::{domain::PaimonColumn as Key,read_layout::COUNT,recipe::invalid,resources::PaimonExecutionResources as Resources,schema::PaimonDataType as Type};
+use arrow::{array::{Array,ArrayRef,Int32Array,StringArray,StringViewArray},datatypes::DataType,record_batch::RecordBatch};
+use novarocks_connector_api::connector::read_stack::{PageOutputCustody,SourcePage};
+use novarocks_connector_types::ConnectorError as Error;
+use std::{collections::HashSet,sync::Arc};
+
+pub(crate) mod stream;
+
+fn check(batch:&RecordBatch,columns:&[Key])->Result<(),Error>{
+    if batch.num_columns()!=columns.len(){return Err(invalid())}
+    for ((field,a),c) in batch.schema().fields().iter().zip(batch.columns()).zip(columns){
+        if field.name()!=c.name() || (!c.nullable()&&a.null_count()!=0)
+            || !matches!((c.data_type(),a.data_type()),
+            (Type::Int32,DataType::Int32)|(Type::Int64,DataType::Int64)|(Type::Date32,DataType::Date32)|
+            (Type::Utf8,DataType::Utf8|DataType::Utf8View))
+        {return Err(invalid())}
+    }
+    Ok(())
+}
+
+fn page(batch:RecordBatch,columns:&[Key],keys:&[Key],resources:&Resources)->Result<SourcePage,Error>{
+    check(&batch,columns)?;
+    let rows=batch.num_rows();
+    let mut custody=PageOutputCustody::default();
+    let mut source=0u64;
+    let mut allocations=HashSet::new();
+    let mut fresh=resources.reserve_output(0)?;
+    let mut exact=0u64;
+    let mut channels=Vec::<ArrayRef>::with_capacity(keys.len());
+    for key in keys{
+        resources.checkpoint()?;
+        let array:ArrayRef=if key.name()==COUNT{
+            fresh.try_grow((rows as u64).saturating_mul(4))?;
+            Arc::new(Int32Array::from_iter_values(std::iter::repeat_n(1,rows)))
+        }else{
+            let index=key.output_ordinal() as usize;
+            if columns.get(index)!=Some(key){return Err(invalid())}
+            let a=batch.column(index);
+            if let Some(strings)=a.as_any().downcast_ref::<StringArray>(){
+                let estimate=(rows as u64).saturating_mul(17).saturating_add(strings.value_data().len() as u64);
+                fresh.try_grow(estimate)?;
+                Arc::new(strings.iter().collect::<StringViewArray>())
+            }else{
+                let data=a.to_data();
+                for buffer in data.buffers().iter().chain(data.nulls().map(|v|v.buffer())){
+                    if allocations.insert(buffer.data_ptr()){
+                        source=source.saturating_add(buffer.capacity().max(buffer.ptr_offset().saturating_add(buffer.len())) as u64);
+                    }
+                }
+                channels.push(a.clone());
+                continue
+            }
+        };
+        exact=exact.saturating_add(array.get_array_memory_size() as u64);
+        fresh.try_grow(exact.saturating_sub(fresh.bytes()))?;
+        channels.push(array);
+    }
+    if source>0{
+        let hold=resources.transfer_output(resources.reserve_output(source)?,source)?;
+        custody.source_holds.push(hold.into_shared_source());
+    }
+    if exact>0{
+        custody.new_output=Some(resources.transfer_output(fresh,exact)?);
+    }
+    resources.checkpoint()?;
+    SourcePage::try_new_with_custody(rows,channels,custody)
+}
+
