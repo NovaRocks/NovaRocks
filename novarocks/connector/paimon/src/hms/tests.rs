@@ -73,9 +73,12 @@ fn both_class_names_and_concrete_authorized_roots_are_required() {
         assert!(location(&table(bad), &root).is_err());
     }
     let mut bad = t.clone();
-    bad.required_read_capabilities=Some(vec!["extra".into()]);
-    assert_eq!(location(&bad,&root).unwrap_err().kind(),Kind::PermissionDenied);
-    let mut bad=t.clone();
+    bad.required_read_capabilities = Some(vec!["extra".into()]);
+    assert_eq!(
+        location(&bad, &root).unwrap_err().kind(),
+        Kind::PermissionDenied
+    );
+    let mut bad = t.clone();
     bad.table_type = Some("VIRTUAL_VIEW".into());
     assert!(location(&bad, &root).is_err());
     let mut bad = t.clone();

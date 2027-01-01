@@ -108,8 +108,16 @@ pub(crate) fn authorized(root: &Warehouse, path: &str) -> Result<()> {
 pub(super) fn location(table: &Table, root: &Warehouse) -> Result<String> {
     // HIVE-01 carries service capability restrictions without interpreting
     // them. Never bypass one by reading the registered object directly.
-    if table.access_type.is_some() || table.required_read_capabilities.as_ref().is_some_and(|v|!v.is_empty()){
-        return Err(Error::new(Kind::PermissionDenied,"Paimon cannot satisfy additional HMS access restrictions"));
+    if table.access_type.is_some()
+        || table
+            .required_read_capabilities
+            .as_ref()
+            .is_some_and(|v| !v.is_empty())
+    {
+        return Err(Error::new(
+            Kind::PermissionDenied,
+            "Paimon cannot satisfy additional HMS access restrictions",
+        ));
     }
     let sd = table.storage.as_ref().ok_or_else(unsupported)?;
     if !matches!(

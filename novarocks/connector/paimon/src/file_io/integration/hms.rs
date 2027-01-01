@@ -97,7 +97,7 @@ async fn registered_root_is_frozen_and_reauthorized_before_loading_storage() {
                 page_size: ConnectorListingPageSize::DEFAULT,
             })
         };
-        assert_eq!(list().await.unwrap().as_slice(),std::slice::from_ref(&id));
+        assert_eq!(list().await.unwrap().as_slice(), std::slice::from_ref(&id));
         service.mode.store(4, Ordering::SeqCst);
         assert!(list().await.is_err());
         service.mode.store(0, Ordering::SeqCst);
