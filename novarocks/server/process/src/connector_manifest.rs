@@ -618,7 +618,7 @@ fn build_paimon_control_factory(
                 deployment.install(handle, input.filesystem, None)?;
             }
             PaimonControlRoleBindingFactory::with_static_catalogs(catalogs)
-        },
+        }
         None => PaimonControlRoleBindingFactory::default(),
     };
     Ok(Arc::new(factory))
@@ -633,7 +633,7 @@ fn build_paimon_execution_factory(
                 deployment.install(handle, input.filesystem, Some(scan_io.range_service()))?;
             }
             PaimonExecutionRoleBindingFactory::with_static_catalogs(catalogs)
-        },
+        }
         None => PaimonExecutionRoleBindingFactory::default(),
     };
     Ok(Arc::new(factory))

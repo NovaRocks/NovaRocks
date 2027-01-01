@@ -18,26 +18,32 @@
 //! The SDK receives a request-scoped provider, never the bucket-wide operator.
 mod service;
 
-use std::sync::Arc;
+use crate::access::Installation;
 use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_fs::{FileCancellation, FileError, FileErrorKind, FileRangeBinding, FileResult};
 use opendal::{OperationContext, Operator};
 use paimon::io::{FileIO, FileIOBuilder, FileIOProvider};
-use crate::access::Installation;
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub(crate) struct Warehouse(String);
 
 fn denied() -> FileError {
-    FileError::new(FileErrorKind::Permission, "outside the authorized Paimon warehouse or ambiguous object name")
+    FileError::new(
+        FileErrorKind::Permission,
+        "outside the authorized Paimon warehouse or ambiguous object name",
+    )
 }
 
 // Compare literal object keys. In particular, %2F does not delimit a component.
 fn check_key(key: &str) -> FileResult<()> {
     let body = key.strip_suffix('/').unwrap_or(key);
-    if key.trim() != key || key.contains(['?', '#', '\\']) || key.chars().any(char::is_control)
-        || body.split('/').any(|part| matches!(part, "" | "." | "..")) {
+    if key.trim() != key
+        || key.contains(['?', '#', '\\'])
+        || key.chars().any(char::is_control)
+        || body.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
         return Err(denied());
     }
     Ok(())
@@ -48,7 +54,10 @@ impl Warehouse {
         let rest = uri.strip_prefix("s3://").ok_or_else(denied)?;
         check_key(rest)?;
         let bucket = rest.split('/').next().ok_or_else(denied)?;
-        if !bucket.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.')) {
+        if !bucket
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+        {
             return Err(denied());
         }
         Ok(Self(uri.trim_end_matches('/').to_owned()))
@@ -75,11 +84,28 @@ pub struct ManagedIo {
 }
 
 impl ManagedIo {
-    pub(crate) fn new(installation: Arc<Installation>, request: ConnectorRequestContext, ranges: Option<FileRangeBinding>, stop: FileCancellation) -> Result<Self, ConnectorError> {
+    pub(crate) fn new(
+        installation: Arc<Installation>,
+        request: ConnectorRequestContext,
+        ranges: Option<FileRangeBinding>,
+        stop: FileCancellation,
+    ) -> Result<Self, ConnectorError> {
         stop.check()?;
-        let provider = Provider(Arc::new(Session { installation, request, ranges, stop: stop.clone() }));
-        let io = FileIOBuilder::new("s3").with_provider(Arc::new(provider)).build()
-            .map_err(|_| ConnectorError::new(ConnectorErrorKind::InvalidRequest, "invalid managed Paimon FileIO configuration"))?;
+        let provider = Provider(Arc::new(Session {
+            installation,
+            request,
+            ranges,
+            stop: stop.clone(),
+        }));
+        let io = FileIOBuilder::new("s3")
+            .with_provider(Arc::new(provider))
+            .build()
+            .map_err(|_| {
+                ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    "invalid managed Paimon FileIO configuration",
+                )
+            })?;
         Ok(Self { io, stop })
     }
 
@@ -92,7 +118,11 @@ impl ManagedIo {
     }
 
     /// Return a bounded input through the same SDK path used by table readers.
-    pub async fn read_range(&self, path: &str, range: std::ops::Range<u64>) -> Result<bytes::Bytes, ConnectorError> {
+    pub async fn read_range(
+        &self,
+        path: &str,
+        range: std::ops::Range<u64>,
+    ) -> Result<bytes::Bytes, ConnectorError> {
         use paimon::io::FileRead;
         let input = self.sdk().new_input(path).map_err(sdk_error)?;
         let reader = input.reader().await.map_err(sdk_error)?;
@@ -111,7 +141,10 @@ pub(crate) fn sdk_error(error: paimon::Error) -> ConnectorError {
         }
         cause = detail.source();
     }
-    ConnectorError::new(ConnectorErrorKind::Unavailable, "Paimon storage operation failed")
+    ConnectorError::new(
+        ConnectorErrorKind::Unavailable,
+        "Paimon storage operation failed",
+    )
 }
 
 struct Session {
@@ -134,13 +167,26 @@ impl FileIOProvider for Provider {
     async fn create(&self, path: &str) -> paimon::Result<(Operator, String)> {
         let session = &self.0;
         session.stop.check().map_err(service::error)?;
-        let relative = session.installation.warehouse().relative(path).map_err(service::error)?;
+        let relative = session
+            .installation
+            .warehouse()
+            .relative(path)
+            .map_err(service::error)?;
         let service = service::ReadOnly::new(session.clone());
-        Ok((Operator::from_parts(OperationContext::default(), Arc::new(service)), relative.to_owned()))
+        Ok((
+            Operator::from_parts(OperationContext::default(), Arc::new(service)),
+            relative.to_owned(),
+        ))
     }
 
-    async fn write_atomic_if_not_exists(&self, _: &str, _: bytes::Bytes) -> paimon::Result<Option<bool>> {
-        Err(paimon::Error::Unsupported { message: "read-only Paimon warehouse".into() })
+    async fn write_atomic_if_not_exists(
+        &self,
+        _: &str,
+        _: bytes::Bytes,
+    ) -> paimon::Result<Option<bool>> {
+        Err(paimon::Error::Unsupported {
+            message: "read-only Paimon warehouse".into(),
+        })
     }
 }
 
@@ -152,12 +198,29 @@ mod tests {
     fn only_literal_warehouse_descendants_are_addressable() {
         let warehouse = Warehouse::parse("s3://lake/prod/").unwrap();
         assert_eq!(warehouse.relative("s3://lake/prod").unwrap(), "");
-        assert_eq!(warehouse.relative("s3://lake/prod/a%2Fb/").unwrap(), "a%2Fb/");
-        for path in ["s3://lake/prod_backup/a", "s3://lake/prod/../a", "s3://lake/prod/./a",
-            "s3://other/prod/a", "s3a://lake/prod/a", "file:///tmp/a", "s3://lake/prod/a//b",
-            "s3://lake/prod/a ", "s3://lake/prod/ a", "s3://lake/prod/a?x", "s3://lake/prod/a#x",
-            "s3://lake/prod//", "s3://lake/prod/a\\b"] {
+        assert_eq!(
+            warehouse.relative("s3://lake/prod/a%2Fb/").unwrap(),
+            "a%2Fb/"
+        );
+        for path in [
+            "s3://lake/prod_backup/a",
+            "s3://lake/prod/../a",
+            "s3://lake/prod/./a",
+            "s3://other/prod/a",
+            "s3a://lake/prod/a",
+            "file:///tmp/a",
+            "s3://lake/prod/a//b",
+            "s3://lake/prod/a ",
+            "s3://lake/prod/ a",
+            "s3://lake/prod/a?x",
+            "s3://lake/prod/a#x",
+            "s3://lake/prod//",
+            "s3://lake/prod/a\\b",
+        ] {
             assert!(warehouse.relative(path).is_err(), "{path}");
         }
     }
 }
+
+#[cfg(test)]
+mod integration;

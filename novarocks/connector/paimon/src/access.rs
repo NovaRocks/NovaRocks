@@ -16,13 +16,19 @@
 // under the License.
 
 //! Role-local S3 installation. Only the public catalog handle crosses the wire.
-use std::sync::Arc;
-use novarocks_connector_api::connector::ConnectorRequestContext;
-use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind, StorageAccessDomainId};
-use novarocks_fs::{FileCancellation, FileError, FileRangeBinding, FileRangeService, FileResult, FsAccessHandle, FsAccessResources, ObjectStoreAccessContext, ObjectStoreEndpointConfig, ObjectStoreProtocol, ObjectStoreSecretMaterial, SecretValue, file_system_cache::disk::DiskScope};
-use sha2::{Digest, Sha256};
-use crate::file_io::Warehouse;
 pub use crate::file_io::ManagedIo;
+use crate::file_io::Warehouse;
+use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_types::{
+    CatalogHandle, ConnectorError, ConnectorErrorKind, StorageAccessDomainId,
+};
+use novarocks_fs::{
+    FileCancellation, FileError, FileRangeBinding, FileRangeService, FileResult, FsAccessHandle,
+    FsAccessResources, ObjectStoreAccessContext, ObjectStoreEndpointConfig, ObjectStoreProtocol,
+    ObjectStoreSecretMaterial, SecretValue, file_system_cache::disk::DiskScope,
+};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 /// An exact warehouse and its role-local static signing credentials.
 pub struct Storage {
@@ -33,9 +39,19 @@ pub struct Storage {
 }
 
 impl Storage {
-    pub fn new(warehouse: &str, endpoint: &str, region: &str, path_style: bool, key: SecretValue, secret: SecretValue, cache: bool) -> FileResult<Self> {
+    pub fn new(
+        warehouse: &str,
+        endpoint: &str,
+        region: &str,
+        path_style: bool,
+        key: SecretValue,
+        secret: SecretValue,
+        cache: bool,
+    ) -> FileResult<Self> {
         if region.trim().is_empty() || key.is_empty() || secret.is_empty() {
-            return Err(FileError::invalid("missing Paimon S3 region or local credentials"));
+            return Err(FileError::invalid(
+                "missing Paimon S3 region or local credentials",
+            ));
         }
         Ok(Self {
             warehouse: Warehouse::parse(warehouse)?,
@@ -44,11 +60,16 @@ impl Storage {
                 protocol: ObjectStoreProtocol::S3,
                 enable_path_style_access: Some(path_style),
                 region: Some(region.to_owned()),
-                retry_max_times: None, retry_min_delay_ms: None, retry_max_delay_ms: None,
-                timeout_ms: None, io_timeout_ms: None,
+                retry_max_times: None,
+                retry_min_delay_ms: None,
+                retry_max_delay_ms: None,
+                timeout_ms: None,
+                io_timeout_ms: None,
             },
             secrets: ObjectStoreSecretMaterial {
-                access_key_id: key, access_key_secret: secret, session_token: None,
+                access_key_id: key,
+                access_key_secret: secret,
+                session_token: None,
             },
             cache,
         })
@@ -73,9 +94,17 @@ pub struct Installation {
 }
 
 impl Installation {
-    pub(crate) fn new(handle: &CatalogHandle, storage: Arc<Storage>, resources: FsAccessResources, ranges: Option<Arc<FileRangeService>>) -> Result<Self, ConnectorError> {
+    pub(crate) fn new(
+        handle: &CatalogHandle,
+        storage: Arc<Storage>,
+        resources: FsAccessResources,
+        ranges: Option<Arc<FileRangeService>>,
+    ) -> Result<Self, ConnectorError> {
         if storage.cache && resources.disk_store().is_none() {
-            return Err(ConnectorError::new(ConnectorErrorKind::InvalidRequest, "Paimon disk cache requires an alluxio manager"));
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "Paimon disk cache requires an alluxio manager",
+            ));
         }
         let mut hash = Sha256::new();
         hash.update(b"novarocks.paimon.s3.v1");
@@ -83,9 +112,12 @@ impl Installation {
         hash.update(handle.version().as_bytes());
         hash.update([u8::from(ranges.is_some())]);
         Ok(Self {
-            handle: handle.clone(), domain: StorageAccessDomainId::from_bytes(hash.finalize().into()),
+            handle: handle.clone(),
+            domain: StorageAccessDomainId::from_bytes(hash.finalize().into()),
             disk: storage.cache.then(|| DiskScope::installed(handle)),
-            storage, resources, ranges,
+            storage,
+            resources,
+            ranges,
         })
     }
 
@@ -93,36 +125,56 @@ impl Installation {
         &self.storage.warehouse
     }
 
-    pub(crate) async fn resolve(&self, location: &str, request: &ConnectorRequestContext, stop: &FileCancellation) -> FileResult<FsAccessHandle> {
+    pub(crate) async fn resolve(
+        &self,
+        location: &str,
+        request: &ConnectorRequestContext,
+        stop: &FileCancellation,
+    ) -> FileResult<FsAccessHandle> {
         self.warehouse().relative(location)?;
         stop.check()?;
         let credentials = ObjectStoreAccessContext::for_deployment_static(
-            self.storage.endpoint.clone(), self.handle.clone(), self.storage.secrets.clone(),
+            self.storage.endpoint.clone(),
+            self.handle.clone(),
+            self.storage.secrets.clone(),
             self.resources.object_store_provider_pool(),
         );
         if self.disk.is_some() {
             credentials.authorize_cache(Some(request), stop).await?;
         }
         let resolver = self.resources.access_resolver();
-        let access = resolver.resolve_locations_async(self.domain, [location], Some(credentials), stop).await?
+        let access = resolver
+            .resolve_locations_async(self.domain, [location], Some(credentials), stop)
+            .await?
             .with_request_context(request.clone());
         stop.check()?;
-        Ok(if let (Some(scope), Some(store)) = (&self.disk, self.resources.disk_store()) {
-            access.with_authorized_pages(store.bind(scope.clone(), None))
-        } else {
-            access
-        })
+        Ok(
+            if let (Some(scope), Some(store)) = (&self.disk, self.resources.disk_store()) {
+                access.with_authorized_pages(store.bind(scope.clone(), None))
+            } else {
+                access
+            },
+        )
     }
 
     pub fn range_service(&self) -> Option<&Arc<FileRangeService>> {
         self.ranges.as_ref()
     }
 
-    pub fn open(self: &Arc<Self>, request: ConnectorRequestContext, ranges: Option<FileRangeBinding>) -> Result<ManagedIo, ConnectorError> {
+    pub fn open(
+        self: &Arc<Self>,
+        request: ConnectorRequestContext,
+        ranges: Option<FileRangeBinding>,
+    ) -> Result<ManagedIo, ConnectorError> {
         match (&self.ranges, &ranges) {
             (None, None) => {}
             (Some(service), Some(binding)) if Arc::ptr_eq(service, binding.service()) => {}
-            _ => return Err(ConnectorError::new(ConnectorErrorKind::PermissionDenied, "Paimon I/O requires the installed role's scan service")),
+            _ => {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::PermissionDenied,
+                    "Paimon I/O requires the installed role's scan service",
+                ));
+            }
         }
         let stop = FileCancellation::from_connector_request(&request);
         ManagedIo::new(self.clone(), request, ranges, stop)

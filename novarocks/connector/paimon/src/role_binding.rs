@@ -67,13 +67,48 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: CONNECTOR_NAME,
     owner: COMPONENT,
     properties: &[
-        storage_property("fs.s3.enabled", "Enable role-local S3 reads", false, ValueSyntax::Boolean),
-        storage_property("s3.endpoint", "Object store endpoint", false, ValueSyntax::NonEmptyText),
-        storage_property("s3.region", "S3 signing region", false, ValueSyntax::NonEmptyText),
-        storage_property("s3.path-style-access", "Use path-style addressing", false, ValueSyntax::Boolean),
-        storage_property("s3.aws-access-key", "Local S3 key", true, ValueSyntax::NonEmptyText),
-        storage_property("s3.aws-secret-key", "Local S3 secret", true, ValueSyntax::NonEmptyText),
-        storage_property("fs.cache.enabled", "Use the installed alluxio page store", false, ValueSyntax::Boolean),
+        storage_property(
+            "fs.s3.enabled",
+            "Enable role-local S3 reads",
+            false,
+            ValueSyntax::Boolean,
+        ),
+        storage_property(
+            "s3.endpoint",
+            "Object store endpoint",
+            false,
+            ValueSyntax::NonEmptyText,
+        ),
+        storage_property(
+            "s3.region",
+            "S3 signing region",
+            false,
+            ValueSyntax::NonEmptyText,
+        ),
+        storage_property(
+            "s3.path-style-access",
+            "Use path-style addressing",
+            false,
+            ValueSyntax::Boolean,
+        ),
+        storage_property(
+            "s3.aws-access-key",
+            "Local S3 key",
+            true,
+            ValueSyntax::NonEmptyText,
+        ),
+        storage_property(
+            "s3.aws-secret-key",
+            "Local S3 secret",
+            true,
+            ValueSyntax::NonEmptyText,
+        ),
+        storage_property(
+            "fs.cache.enabled",
+            "Use the installed alluxio page store",
+            false,
+            ValueSyntax::Boolean,
+        ),
         CatalogPropertyDeclaration {
             key: PAIMON_CATALOG_TYPE_KEY,
             catalog_kinds: &[PAIMON_FILESYSTEM_BINDING],
@@ -434,10 +469,14 @@ impl PausedPaimonDeployment {
         filesystem: &novarocks_fs::FsAccessResources,
         ranges: Option<Arc<novarocks_fs::FileRangeService>>,
     ) -> Result<(), ConnectorError> {
-        self.installed = self.storage.as_ref().map(|config| {
-            crate::access::Installation::new(handle, config.clone(), filesystem.clone(), ranges)
-                .map(Arc::new)
-        }).transpose()?;
+        self.installed = self
+            .storage
+            .as_ref()
+            .map(|config| {
+                crate::access::Installation::new(handle, config.clone(), filesystem.clone(), ranges)
+                    .map(Arc::new)
+            })
+            .transpose()?;
         Ok(())
     }
 

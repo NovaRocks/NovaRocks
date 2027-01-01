@@ -18,15 +18,19 @@
 //! Only normalized operations inside the approved warehouse reach the host FS.
 use std::sync::Arc;
 
+use super::{Session, check_key, denied};
 use futures::StreamExt;
-use novarocks_fs::{BoundFile, FileError, FileErrorKind, FileIdentity, FsListStream, FileReadRange, FileReference};
+use novarocks_fs::{
+    BoundFile, FileError, FileErrorKind, FileIdentity, FileReadRange, FileReference, FsListStream,
+};
 use opendal::raw::{
     OpCopy, OpCreateDir, OpList, OpPresign, OpRead, OpRename, OpStat, OpWrite, RpCreateDir,
     RpPresign, RpRead, RpRename, RpStat, Service, ServiceInfo, oio,
 };
-use opendal::{Buffer, BytesRange, Capability, Error, ErrorKind, MetadataBuilder, OperationContext, Result};
+use opendal::{
+    Buffer, BytesRange, Capability, Error, ErrorKind, MetadataBuilder, OperationContext, Result,
+};
 use tokio::sync::{Mutex, OnceCell};
-use super::{Session, check_key, denied};
 
 pub(super) fn error(source: FileError) -> Error {
     let kind = match source.kind() {
@@ -85,8 +89,12 @@ impl Service for ReadOnly {
 
     fn capability(&self) -> Capability {
         Capability {
-            read: true, read_with_suffix: true, stat: true, list: true,
-            list_with_recursive: true, ..Default::default()
+            read: true,
+            read_with_suffix: true,
+            stat: true,
+            list: true,
+            list_with_recursive: true,
+            ..Default::default()
         }
     }
 
@@ -94,17 +102,25 @@ impl Service for ReadOnly {
         if path.ends_with('/') || path.is_empty() {
             let mut list = self.list(ctx, path, OpList::default())?;
             if oio::List::next(&mut list).await?.is_none() {
-                return Err(Error::new(ErrorKind::NotFound, "Paimon directory is empty or missing"));
+                return Err(Error::new(
+                    ErrorKind::NotFound,
+                    "Paimon directory is empty or missing",
+                ));
             }
             return Ok(RpStat::new(MetadataBuilder::dir().build()));
         }
         let file = self.0.bind(&self.location(path)?).await.map_err(error)?;
-        Ok(RpStat::new(MetadataBuilder::file(file.identity().file_size()).build()))
+        Ok(RpStat::new(
+            MetadataBuilder::file(file.identity().file_size()).build(),
+        ))
     }
 
     fn read(&self, _: &OperationContext, path: &str, _: OpRead) -> Result<Self::Reader> {
         if path.is_empty() || path.ends_with('/') {
-            return Err(Error::new(ErrorKind::IsADirectory, "a data object is required"));
+            return Err(Error::new(
+                ErrorKind::IsADirectory,
+                "a data object is required",
+            ));
         }
         Ok(oio::StreamReader::new(Reader {
             session: self.0.clone(),
@@ -119,11 +135,19 @@ impl Service for ReadOnly {
             prefix.push('/');
         }
         Ok(Listing {
-            session: self.0.clone(), prefix, recursive: args.recursive(), entries: Mutex::new(None),
+            session: self.0.clone(),
+            prefix,
+            recursive: args.recursive(),
+            entries: Mutex::new(None),
         })
     }
 
-    async fn create_dir(&self, _: &OperationContext, _: &str, _: OpCreateDir) -> Result<RpCreateDir> {
+    async fn create_dir(
+        &self,
+        _: &OperationContext,
+        _: &str,
+        _: OpCreateDir,
+    ) -> Result<RpCreateDir> {
         Err(unsupported())
     }
     fn write(&self, _: &OperationContext, _: &str, _: OpWrite) -> Result<()> {
@@ -135,7 +159,13 @@ impl Service for ReadOnly {
     fn copy(&self, _: &OperationContext, _: &str, _: &str, _: OpCopy) -> Result<()> {
         Err(unsupported())
     }
-    async fn rename(&self, _: &OperationContext, _: &str, _: &str, _: OpRename) -> Result<RpRename> {
+    async fn rename(
+        &self,
+        _: &OperationContext,
+        _: &str,
+        _: &str,
+        _: OpRename,
+    ) -> Result<RpRename> {
         Err(unsupported())
     }
     async fn presign(&self, _: &OperationContext, _: &str, _: OpPresign) -> Result<RpPresign> {
@@ -145,11 +175,20 @@ impl Service for ReadOnly {
 
 impl Session {
     async fn bind(&self, location: &str) -> novarocks_fs::FileResult<BoundFile> {
-        let access = self.installation.resolve(location, &self.request, &self.stop).await?;
+        let access = self
+            .installation
+            .resolve(location, &self.request, &self.stop)
+            .await?;
         let unknown = access.bind_location(location, FileIdentity::new(location, 0, None))?;
         let size = match &self.ranges {
             None => unknown.stat(&self.stop).await?,
-            Some(binding) => binding.stat_wait(unknown, self.stop.clone()).await?.size_ready().await?,
+            Some(binding) => {
+                binding
+                    .stat_wait(unknown, self.stop.clone())
+                    .await?
+                    .size_ready()
+                    .await?
+            }
         };
         self.stop.check()?;
         let file = access.bind_location(location, FileIdentity::new(location, size, None))?;
@@ -157,7 +196,9 @@ impl Session {
         let pinned = match &self.ranges {
             None => file.pin_reference(reference, &self.stop).await?,
             Some(binding) => {
-                let identity = binding.pin_reference(file, reference, self.stop.clone()).await?;
+                let identity = binding
+                    .pin_reference(file, reference, self.stop.clone())
+                    .await?;
                 access.bind_location(location, identity)?
             }
         };
@@ -175,12 +216,25 @@ pub(super) struct Reader {
 impl oio::StreamRead for Reader {
     async fn open(&self, range: BytesRange) -> Result<(RpRead, Box<dyn oio::ReadStreamDyn>)> {
         self.session.stop.check().map_err(error)?;
-        let file = self.file.get_or_try_init(|| self.session.bind(&self.location)).await.map_err(error)?;
+        let file = self
+            .file
+            .get_or_try_init(|| self.session.bind(&self.location))
+            .await
+            .map_err(error)?;
         let size = file.identity().file_size();
-        let total = usize::try_from(size).map_err(|_| Error::new(ErrorKind::RangeNotSatisfied, "unsupported file length"))?;
+        let total = usize::try_from(size)
+            .map_err(|_| Error::new(ErrorKind::RangeNotSatisfied, "unsupported file length"))?;
         let range = range.to_content_range(total)?;
-        let body = Body { session: self.session.clone(), file: file.clone(), offset: range.start as u64, end: range.end as u64 };
-        Ok((RpRead::new(MetadataBuilder::file(size).build()), Box::new(body)))
+        let body = Body {
+            session: self.session.clone(),
+            file: file.clone(),
+            offset: range.start as u64,
+            end: range.end as u64,
+        };
+        Ok((
+            RpRead::new(MetadataBuilder::file(size).build()),
+            Box::new(body),
+        ))
     }
 }
 
@@ -203,13 +257,19 @@ impl oio::ReadStream for Body {
         let range = FileReadRange::bounded(self.offset, length).map_err(error)?;
         let bytes = match &self.session.ranges {
             Some(binding) => {
-                let mut read = binding.start_wait(self.file.clone(), range, stop.clone()).await.map_err(error)?;
+                let mut read = binding
+                    .start_wait(self.file.clone(), range, stop.clone())
+                    .await
+                    .map_err(error)?;
                 read.result_ready().await.map_err(error)?
             }
             None => self.file.read(range, stop).await.map_err(error)?,
         };
         if bytes.len() as u64 != length {
-            return Err(error(FileError::new(FileErrorKind::Corrupt, "short Paimon object read")));
+            return Err(error(FileError::new(
+                FileErrorKind::Corrupt,
+                "short Paimon object read",
+            )));
         }
         self.offset += length;
         Ok(Buffer::from(bytes))
@@ -230,7 +290,11 @@ impl oio::List for Listing {
         session.stop.check().map_err(error)?;
         let entries = self.entries.get_mut();
         if entries.is_none() {
-            let access = session.installation.resolve(&self.prefix, &session.request, &session.stop).await.map_err(error)?;
+            let access = session
+                .installation
+                .resolve(&self.prefix, &session.request, &session.stop)
+                .await
+                .map_err(error)?;
             *entries = Some(tokio::select! {
                 failure = session.stop.ended() => return Err(error(failure)),
                 result = access.list_location(&self.prefix, self.recursive, &session.stop) => result.map_err(error)?,
@@ -251,8 +315,17 @@ impl oio::List for Listing {
             if uri == self.prefix {
                 continue;
             }
-            let relative = session.installation.warehouse().relative(&uri).map_err(error)?;
-            let meta = if dir { MetadataBuilder::dir() } else { MetadataBuilder::file(len) }.build();
+            let relative = session
+                .installation
+                .warehouse()
+                .relative(&uri)
+                .map_err(error)?;
+            let meta = if dir {
+                MetadataBuilder::dir()
+            } else {
+                MetadataBuilder::file(len)
+            }
+            .build();
             return Ok(Some(oio::Entry::new(relative, meta)));
         }
     }

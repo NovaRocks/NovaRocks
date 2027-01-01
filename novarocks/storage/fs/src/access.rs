@@ -1377,7 +1377,10 @@ impl Debug for FileGeneration {
 impl FileGeneration {
     #[cfg(test)]
     pub(crate) fn for_test_condition(reference: FileReference) -> Self {
-        Self { reference, condition: Some(ReadCondition::ETag("version".into())) }
+        Self {
+            reference,
+            condition: Some(ReadCondition::ETag("version".into())),
+        }
     }
 
     pub(crate) fn update_digest(&self, hash: &mut sha2::Sha256) {

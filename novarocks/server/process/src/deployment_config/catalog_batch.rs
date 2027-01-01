@@ -671,13 +671,24 @@ fn freeze_paimon(
         values.get("warehouse").map(String::as_str),
     )?;
     if !projection_only(&values) {
-        for key in ["fs.s3.enabled", "s3.endpoint", "s3.region", "s3.aws-access-key", "s3.aws-secret-key"] {
+        for key in [
+            "fs.s3.enabled",
+            "s3.endpoint",
+            "s3.region",
+            "s3.aws-access-key",
+            "s3.aws-secret-key",
+        ] {
             if !values.contains_key(key) {
                 bail!("Missing Paimon property {key}");
             }
         }
         for key in ["fs.s3.enabled", "fs.cache.enabled", "s3.path-style-access"] {
-            if let Some(text) = values.get(key) && matches!(References::scan(text).shape(), super::references::ReferenceShape::Literal) {
+            if let Some(text) = values.get(key)
+                && matches!(
+                    References::scan(text).shape(),
+                    super::references::ReferenceShape::Literal
+                )
+            {
                 paimon_flag(&values, key)?;
             }
         }
@@ -686,9 +697,14 @@ fn freeze_paimon(
 }
 
 fn projection_only(values: &BTreeMap<String, String>) -> bool {
-    values.len() == 2 && values.get("warehouse").is_some_and(|value| {
-        value.starts_with("file:") || matches!(References::scan(value).shape(), super::references::ReferenceShape::Whole)
-    })
+    values.len() == 2
+        && values.get("warehouse").is_some_and(|value| {
+            value.starts_with("file:")
+                || matches!(
+                    References::scan(value).shape(),
+                    super::references::ReferenceShape::Whole
+                )
+        })
 }
 
 fn is_paimon_secret(key: &str) -> bool {
@@ -704,8 +720,11 @@ fn paimon_flag(values: &BTreeMap<String, String>, key: &str) -> Result<bool> {
 }
 
 fn prepare_paimon(
-    name: CatalogName, mut values: BTreeMap<String, String>, has_disk: bool,
-    namespaces: &EnvNamespaces, lookup: &mut impl FnMut(&str) -> Option<OsString>,
+    name: CatalogName,
+    mut values: BTreeMap<String, String>,
+    has_disk: bool,
+    namespaces: &EnvNamespaces,
+    lookup: &mut impl FnMut(&str) -> Option<OsString>,
 ) -> Result<PreparedRoleCatalog> {
     let mut configuration = prepare_paused_paimon_deployment(
         values.get("paimon.catalog.type").map(String::as_str),
@@ -719,8 +738,10 @@ fn prepare_paimon(
     } else {
         for (key, value) in &mut values {
             if !is_paimon_secret(key) {
-                *value = References::scan(value).resolve(namespaces, lookup)
-                    .map_err(|_| anyhow!("Cannot resolve Paimon property {key}"))?.into_owned();
+                *value = References::scan(value)
+                    .resolve(namespaces, lookup)
+                    .map_err(|_| anyhow!("Cannot resolve Paimon property {key}"))?
+                    .into_owned();
             }
         }
         paimon_flag(&values, "fs.s3.enabled")?;
@@ -730,14 +751,21 @@ fn prepare_paimon(
             bail!("Paimon fs.cache.enabled requires an alluxio manager");
         }
         let mut secret = |key: &str| -> Result<novarocks_fs::SecretValue> {
-            let text = References::scan(&values[key]).resolve(namespaces, lookup)
+            let text = References::scan(&values[key])
+                .resolve(namespaces, lookup)
                 .map_err(|_| anyhow!("Cannot resolve Paimon property {key}"))?;
             Ok(novarocks_fs::SecretValue::new(text.into_owned()))
         };
         let storage = novarocks_paimon::access::Storage::new(
-            &values["warehouse"], &values["s3.endpoint"], &values["s3.region"], path_style,
-            secret("s3.aws-access-key")?, secret("s3.aws-secret-key")?, cache,
-        ).map_err(|_| anyhow!("Invalid Paimon S3 warehouse, endpoint, region or credential pair"))?;
+            &values["warehouse"],
+            &values["s3.endpoint"],
+            &values["s3.region"],
+            path_style,
+            secret("s3.aws-access-key")?,
+            secret("s3.aws-secret-key")?,
+            cache,
+        )
+        .map_err(|_| anyhow!("Invalid Paimon S3 warehouse, endpoint, region or credential pair"))?;
         fact.text("s3");
         fact.text(storage.warehouse());
         fact.text(storage.endpoint());
@@ -746,8 +774,14 @@ fn prepare_paimon(
         fact.u32(u32::from(cache));
         configuration = configuration.with_storage(storage);
     }
-    let handle = CatalogHandle::new(name, CatalogVersion::from_bytes(Sha256::digest(fact.finish()).into()));
-    Ok(PreparedRoleCatalog::PausedPaimon { handle, configuration })
+    let handle = CatalogHandle::new(
+        name,
+        CatalogVersion::from_bytes(Sha256::digest(fact.finish()).into()),
+    );
+    Ok(PreparedRoleCatalog::PausedPaimon {
+        handle,
+        configuration,
+    })
 }
 
 #[cfg(test)]

@@ -53,12 +53,18 @@ impl MemoryPool for Pool {
         })?;
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(reservation) = held.as_mut() {
-            reservation.bytes().checked_add(bytes).ok_or_else(|| paimon::Error::ResourceExhausted {
-                message: "reader reservation overflow".into(),
+            reservation.bytes().checked_add(bytes).ok_or_else(|| {
+                paimon::Error::ResourceExhausted {
+                    message: "reader reservation overflow".into(),
+                }
             })?;
             reservation.try_grow(bytes).map_err(rejected)?;
         } else {
-            *held = Some(self.resources.reserve_reader_state(bytes).map_err(rejected)?);
+            *held = Some(
+                self.resources
+                    .reserve_reader_state(bytes)
+                    .map_err(rejected)?,
+            );
         }
         Ok(())
     }
@@ -67,7 +73,8 @@ impl MemoryPool for Pool {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(reservation) = held.as_mut()
             && let Ok(bytes) = u64::try_from(bytes)
-            && let Some(remaining) = reservation.bytes().checked_sub(bytes) {
+            && let Some(remaining) = reservation.bytes().checked_sub(bytes)
+        {
             if remaining == 0 {
                 *held = None;
             } else {
@@ -83,10 +90,18 @@ pub struct ReaderBudget(ResourceContext);
 impl ReaderBudget {
     pub(super) fn new(resources: PaimonExecutionResources) -> Result<Self, ConnectorError> {
         ResourceContext::builder()
-            .memory_pool(Arc::new(Pool { resources, held: Mutex::new(None) }))
+            .memory_pool(Arc::new(Pool {
+                resources,
+                held: Mutex::new(None),
+            }))
             .build()
             .map(Self)
-            .map_err(|_| ConnectorError::new(ConnectorErrorKind::InvalidRequest, "invalid Paimon reader budget"))
+            .map_err(|_| {
+                ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    "invalid Paimon reader budget",
+                )
+            })
     }
 
     pub fn held_bytes(&self) -> usize {
@@ -106,16 +121,23 @@ mod tests {
         ConnectorResourceClass, ConnectorResourceLedger,
     };
     use novarocks_resource_api::stop::StopSource;
-    use std::time::{Instant, Duration};
+    use std::time::{Duration, Instant};
 
     struct Ledger;
     struct Reservation(u64);
 
     impl ConnectorReservationBackend for Reservation {
-        fn bytes(&self) -> u64 { self.0 }
+        fn bytes(&self) -> u64 {
+            self.0
+        }
         fn try_grow(&mut self, bytes: u64) -> Result<(), ConnectorError> {
-            self.0 = self.0.checked_add(bytes).filter(|total| *total <= 10)
-                .ok_or_else(|| ConnectorError::new(ConnectorErrorKind::ResourceExhausted, "budget"))?;
+            self.0 = self
+                .0
+                .checked_add(bytes)
+                .filter(|total| *total <= 10)
+                .ok_or_else(|| {
+                    ConnectorError::new(ConnectorErrorKind::ResourceExhausted, "budget")
+                })?;
             Ok(())
         }
         fn shrink_to(&mut self, bytes: u64) -> Result<(), ConnectorError> {
@@ -128,7 +150,11 @@ mod tests {
         fn checkpoint(&self) -> Result<ConnectorResourceCheckpoint, ConnectorError> {
             Ok(ConnectorResourceCheckpoint::new(1))
         }
-        fn try_reserve(&self, class: ConnectorResourceClass, bytes: u64) -> Result<Box<dyn ConnectorReservationBackend>, ConnectorError> {
+        fn try_reserve(
+            &self,
+            class: ConnectorResourceClass,
+            bytes: u64,
+        ) -> Result<Box<dyn ConnectorReservationBackend>, ConnectorError> {
             assert_eq!(class, ConnectorResourceClass::ReaderState);
             let mut hold = Reservation(0);
             hold.try_grow(bytes)?;
@@ -140,7 +166,10 @@ mod tests {
     fn admission_is_atomic_and_release_can_follow_cancellation() {
         let stop = StopSource::new();
         let resources = PaimonExecutionResources::new(
-            crate::resources::PaimonRequestControl::new(stop.view(), Instant::now() + Duration::from_secs(10)),
+            crate::resources::PaimonRequestControl::new(
+                stop.view(),
+                Instant::now() + Duration::from_secs(10),
+            ),
             ConnectorExecutionResources::from_admitted_ledger(Arc::new(Ledger)),
         );
         let budget = resources.reader_budget().unwrap();
@@ -153,7 +182,7 @@ mod tests {
         b.try_grow(4).unwrap();
         assert_eq!(budget.held_bytes(), 10);
         stop.request_stop();
-        std::thread::spawn(move || drop(b)).join().unwrap();
+        std::thread::scope(|scope| scope.spawn(move || drop(b)).join().unwrap());
         assert!(a.try_grow(1).is_err());
         assert_eq!(budget.held_bytes(), 6);
         drop(a);
