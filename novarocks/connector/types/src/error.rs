@@ -110,6 +110,14 @@ impl ConnectorError {
         .with_public_failure_detail()
     }
 
+    pub fn hive_split_buffering_limit(bytes: u64, limit: u64) -> Self {
+        Self::from_domain(
+            ConnectorErrorKind::InvalidRequest,
+            novarocks_failure_types::connector_reason::HiveSplitBufferingLimit { bytes, limit },
+        )
+        .with_public_failure_detail()
+    }
+
     pub fn hive_partition_dropped() -> Self {
         Self::from_domain(
             ConnectorErrorKind::NotFound,

@@ -23,6 +23,8 @@ fn length(remaining: u64) -> u64 {
     }
 }
 mod listing;
+mod queue;
+use queue::Queue;
 mod symlink;
 use crate::properties::SESSION_IGNORE_ABSENT;
 use listing::{prefix, visible};
@@ -81,7 +83,7 @@ struct Source {
     runtime: tokio::runtime::Handle,
     id: Id,
     files: Option<BoxStream<'static, Result<File, Error>>>,
-    file: Option<File>,
+    queue: Queue,
     stop: FileCancellation,
     failure: Option<Error>,
     waiting: Option<Waker>,
@@ -90,7 +92,7 @@ impl Source {
     fn stop(&mut self) {
         self.stop.cancel();
         self.files = None;
-        self.file = None;
+        self.queue.clear();
         if let Some(waker) = self.waiting.take() {
             waker.wake();
         }
@@ -106,19 +108,11 @@ impl Source {
         if max == 0 {
             return Poll::Ready(Err(invalid()));
         }
-        let mut splits = Vec::new();
-        while splits.len() < max {
+        while self.queue.has_space() {
             let Some(stream) = self.files.as_mut() else {
                 break;
             };
             self.stop.check()?;
-            if let Some(file) = self.file.as_mut() {
-                splits.push(file.take(self.id));
-                if file.start == file.size {
-                    self.file = None;
-                }
-                continue;
-            }
             // The split scheduler polls on a connector thread. Object listing
             // needs the owning FE reactor for both HTTP and request deadlines.
             let next = {
@@ -126,13 +120,17 @@ impl Source {
                 stream.as_mut().poll_next(cx)
             };
             match next {
-                Poll::Ready(Some(result)) => self.file = Some(result?),
+                Poll::Ready(Some(result)) => self.queue.push(result?)?,
                 Poll::Ready(None) => self.files = None,
-                Poll::Pending if splits.is_empty() => return Poll::Pending,
+                Poll::Pending if self.queue.len() == 0 => return Poll::Pending,
                 Poll::Pending => break,
             }
         }
-        Poll::Ready(Ok(ConnectorSplitBatch::new(splits, self.files.is_none())))
+        let splits = self.queue.borrow(max.min(self.queue.len()), |file| {
+            self.stop.check()?;
+            Ok(Some(file.take(self.id)))
+        })?;
+        Poll::Ready(Ok(ConnectorSplitBatch::new(splits, self.is_finished())))
     }
 }
 impl TypedConnectorSplitSource<Runtime> for Source {
@@ -181,8 +179,11 @@ impl TypedConnectorSplitSource<Runtime> for Source {
         }
         result
     }
+    fn profile_snapshot(&self) -> SplitSourceProfile {
+        self.queue.profile
+    }
     fn is_finished(&self) -> bool {
-        self.files.is_none() && self.failure.is_none()
+        self.files.is_none() && self.queue.len() == 0 && self.failure.is_none()
     }
     fn close(&mut self) -> Result<(), Error> {
         self.stop();
@@ -323,7 +324,7 @@ impl TypedConnectorSplitManager for Runtime {
                     stop.clone(),
                     filter,
                 )),
-                file: None,
+                queue: Queue::new(listing.loaders.outstanding, listing.loaders.buffer_bytes),
                 stop,
                 failure: None,
                 waiting: None,

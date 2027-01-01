@@ -220,6 +220,7 @@ enum Code {
     MergeTargetRowMultipleMatches,
     IcebergInvalidMetadata,
     IcebergTooManyOpenPartitions,
+    HiveExceededSplitBufferingLimit,
     HiveExceededPartitionLimit,
     HivePartitionDroppedDuringQuery,
     IcebergFilesystemError,
@@ -371,6 +372,11 @@ impl Code {
             HivePartitionDroppedDuringQuery => {
                 (0x0100_001f, "HIVE_PARTITION_DROPPED_DURING_QUERY", EXTERNAL)
             }
+            HiveExceededSplitBufferingLimit => (
+                0x0100_0026,
+                "HIVE_EXCEEDED_SPLIT_BUFFERING_LIMIT",
+                "USER_ERROR",
+            ),
             HiveExceededPartitionLimit => {
                 (0x0100_001d, "HIVE_EXCEEDED_PARTITION_LIMIT", "USER_ERROR")
             }
@@ -938,6 +944,7 @@ fn service_error(
         if matches!(
             code,
             Code::IcebergTooManyOpenPartitions
+                | Code::HiveExceededSplitBufferingLimit
                 | Code::HiveExceededPartitionLimit
                 | Code::TableAlreadyExists
                 | Code::NoNodesAvailable
@@ -1095,7 +1102,8 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
         || code.uses_iceberg_maintenance_detail()
         || matches!(
             code,
-            Code::HiveExceededPartitionLimit
+            Code::HiveExceededSplitBufferingLimit
+                | Code::HiveExceededPartitionLimit
                 | Code::TableAlreadyExists
                 | Code::NoNodesAvailable
                 | Code::CatalogNotAvailable
@@ -1165,9 +1173,13 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
         && matches!(input.site(), ExecutionFailureSite::Coordinator)
     {
         use novarocks_execution_types::failure::connector_reason::{
-            HIVE_EXCEEDED_PARTITION_LIMIT, HIVE_PARTITION_DROPPED_DURING_QUERY,
+            HIVE_EXCEEDED_PARTITION_LIMIT, HIVE_EXCEEDED_SPLIT_BUFFERING_LIMIT,
+            HIVE_PARTITION_DROPPED_DURING_QUERY,
         };
         match (input.fact().reason(), input.fact().class()) {
+            (HIVE_EXCEEDED_SPLIT_BUFFERING_LIMIT, FailureClass::Data) => {
+                return Code::HiveExceededSplitBufferingLimit;
+            }
             (HIVE_EXCEEDED_PARTITION_LIMIT, FailureClass::Data) => {
                 return Code::HiveExceededPartitionLimit;
             }

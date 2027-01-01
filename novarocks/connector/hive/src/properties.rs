@@ -48,6 +48,8 @@ const GLACIER_ALIAS: &str = "hive.s3.storage-class-filter";
 const PROJECTION: &str = "hive.partition-projection-enabled";
 const MIN_BATCH: &str = "hive.metastore.partition-batch-size.min";
 const MAX_BATCH: &str = "hive.metastore.partition-batch-size.max";
+const OUTSTANDING: &str = "hive.max-outstanding-splits";
+const BUFFER: &str = "hive.max-outstanding-splits-size";
 const LOADERS: &str = "hive.split-loader-concurrency";
 const ITERATORS: &str = "hive.max-split-iterator-threads";
 const SCAN: &str = "hive.max-partitions-per-scan";
@@ -114,6 +116,18 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
             Trino("100"),
             false,
             "Upper bound for subsequent partition batch sizes",
+        ),
+        property(
+            OUTSTANDING,
+            Trino("3000"),
+            false,
+            "Number of queued Hive split descriptors per scan",
+        ),
+        property(
+            BUFFER,
+            Trino("256MB"),
+            false,
+            "Maximum retained size of queued Hive split descriptors per scan",
         ),
         property(
             LOADERS,
@@ -438,6 +452,8 @@ pub(crate) struct FileSettings {
 
 #[derive(Clone, Copy)]
 pub(crate) struct LoaderSettings {
+    pub(crate) outstanding: usize,
+    pub(crate) buffer_bytes: u64,
     pub(crate) first_batch: usize,
     pub(crate) max_batch: usize,
     pub(crate) concurrency: usize,
@@ -549,6 +565,13 @@ impl Config {
         };
         Ok(Self {
             loaders: LoaderSettings {
+                outstanding: positive(OUTSTANDING, "3000")?,
+                buffer_bytes: novarocks_config_value::parse_data_size(
+                    get(BUFFER).unwrap_or("256MB"),
+                )
+                .ok()
+                .filter(|n| *n >= 1024 * 1024)
+                .ok_or_else(|| anyhow::anyhow!("{BUFFER} requires at least 1MB"))?,
                 first_batch: positive(MIN_BATCH, "10")?,
                 max_batch: positive(MAX_BATCH, "100")?,
                 concurrency: positive(LOADERS, "64")?,

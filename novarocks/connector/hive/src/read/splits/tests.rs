@@ -59,7 +59,7 @@ fn listing_uses_the_coordinator_reactor_on_a_plain_connector_thread() {
         runtime: handle,
         id: [0; 16],
         files: Some(Box::pin(files)),
-        file: None,
+        queue: Queue::new(3, 1024 * 1024),
         stop: FileCancellation::new(),
         failure: None,
         waiting: None,
@@ -99,7 +99,7 @@ fn source(files: BoxStream<'static, Result<File, Error>>) -> Source {
         runtime: tokio::runtime::Handle::current(),
         id: [0; 16],
         files: Some(files),
-        file: None,
+        queue: Queue::new(3, 1024 * 1024),
         stop: FileCancellation::new(),
         failure: None,
         waiting: None,
@@ -195,4 +195,61 @@ async fn a_pending_tail_allows_delivery_and_its_failure_is_retained_until_close(
     }
     source.close().unwrap();
     assert!(source.is_finished());
+}
+
+#[test]
+fn metadata_limit_counts_exactly_one_charge_until_the_last_range_or_discard() {
+    let mut long = single("long");
+    long.size = 150 * 1024 * 1024;
+    let short = single("bb");
+    let limit = long.retained_bytes() + short.retained_bytes();
+    let mut queue = Queue::new(3, limit);
+    queue.push(long).unwrap();
+    queue.push(short).unwrap();
+    let take = |file: &mut File| Ok(Some(file.take([0; 16])));
+    let first = queue.borrow(1, take).unwrap();
+    assert_eq!(first[0].length, 75 * 1024 * 1024);
+    let discarded = queue.borrow(1, |_| Ok(None)).unwrap();
+    assert!(discarded.is_empty());
+    let error = queue.push(single("bbb")).unwrap_err();
+    assert!(error.message().contains(&(limit + 1).to_string()));
+    queue.push(single("bb")).unwrap();
+    let last = queue.borrow(2, take).unwrap();
+    assert_eq!(
+        (last[0].start, last[0].length),
+        (75 * 1024 * 1024, 75 * 1024 * 1024)
+    );
+    queue.push(single("long")).unwrap();
+    queue.push(single("bb")).unwrap();
+    assert_eq!(queue.profile.files_pruned, 1);
+    assert_eq!(queue.profile.files_expanded, 2);
+    assert_eq!(queue.profile.splits_emitted, 3);
+}
+
+#[tokio::test]
+async fn count_limit_resumes_the_producer_only_after_finishing_a_file() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let pulled = Arc::new(AtomicUsize::new(0));
+    let calls = pulled.clone();
+    let mut long = single("long");
+    long.size = 150 * 1024 * 1024;
+    let mut source = source(Box::pin(
+        futures::stream::iter([Ok(long), Ok(single("short"))]).inspect(move |_| {
+            calls.fetch_add(1, Ordering::Relaxed);
+        }),
+    ));
+    source.queue = Queue::new(1, 1024 * 1024);
+    for (path, count) in [("long", 1), ("long", 1), ("short", 2)] {
+        let batch = futures::future::poll_fn(|cx| source.poll(cx, 10))
+            .await
+            .unwrap();
+        assert_eq!(batch.splits().len(), 1);
+        assert_eq!(batch.splits()[0].path, path);
+        assert_eq!(pulled.load(Ordering::Relaxed), count);
+        assert!(!source.is_finished());
+    }
+    let end = futures::future::poll_fn(|cx| source.poll(cx, 10))
+        .await
+        .unwrap();
+    assert!(end.no_more_splits() && end.is_empty());
 }
