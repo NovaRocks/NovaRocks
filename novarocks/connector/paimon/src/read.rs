@@ -243,13 +243,19 @@ impl TypedConnectorReadMetadata for Runtime {
         }
         t.schema(creation)
     }
-    fn apply_filter(
-        &self,
-        _: &ConnectorSession,
-        _: &Table,
-        _: &Constraint<Key>,
-    ) -> TypedConnectorReadFilterResult<Table, Key> {
-        Ok(None)
+    fn apply_relation(&self,_:&ConnectorSession,
+        inputs:&[novarocks_connector_types::relation::RelationInput<'_,Table,Key>],
+        proposal:&novarocks_connector_types::relation::RelationProposal)->RelationApplication<Table,Key>{
+        crate::pushdown::relation(inputs,proposal)
+    }
+    fn apply_filter(&self,_:&ConnectorSession,t:&Table,c:&Constraint<Key>)->TypedConnectorReadFilterResult<Table,Key>{
+        crate::pushdown::filter(t,c,|predicate|{
+            // Construct the builder from the already pinned definition. No catalog I/O.
+            let install=self.install()?;
+            let io=install.open(self.request.clone().ok_or_else(invalid)?,None)?;
+            let table=t.table(install,&io)?;
+            Ok(table.new_read_builder().is_exact_filter_pushdown(predicate))
+        })
     }
     fn apply_limit(
         &self,
@@ -303,13 +309,14 @@ impl TypedConnectorSplitManager for Runtime {
         _: &'a ConnectorSession,
         t: &'a Table,
         _: &'a [Assignment<Key>],
-        _: &'a BTreeSet<Key>,
-        _: &'a Constraint<Key>,
+        targets: &'a BTreeSet<Key>,
+        offered: &'a Constraint<Key>,
     ) -> BoxFuture<'a, Result<Box<dyn TypedConnectorSplitSource<Self>>, Error>> {
         Box::pin(async move {
             let request = self.request.clone().ok_or_else(invalid)?;
             let source =
-                crate::split_source::Source::open(self.install()?.clone(), t.clone(), request)?;
+                crate::split_source::Source::with_hints(self.install()?.clone(), t.clone(), request,
+                crate::pushdown::PlanningHints::new(t,targets,crate::pushdown::unrestricted(offered))?)?;
             Ok(Box::new(source) as Box<dyn TypedConnectorSplitSource<Self>>)
         })
     }

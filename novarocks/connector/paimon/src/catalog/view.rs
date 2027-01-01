@@ -96,6 +96,8 @@ pub(crate) fn check_schema(schema: &TableSchema) -> Result<()> {
                 | "changelog-producer"
                 | "partition.default-name"
                 | "target-file-size"
+                | "source.split.target-size"
+                | "source.split.open-file-cost"
                 | "compaction.min.file-num"
                 | "snapshot.num-retained.min"
                 | "snapshot.num-retained.max"

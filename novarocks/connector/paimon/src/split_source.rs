@@ -22,12 +22,13 @@ use crate::{
     domain::{PaimonColumn, PaimonReadView, PaimonSplit},
     file_io::sdk_error,
     recipe::invalid,
+    pushdown::PlanningHints,
 };
 use futures::future::{BoxFuture, poll_fn};
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorRequestContext,
     read_stack::{
-        ConnectorSplit, ConnectorSplitBatch, DynamicFilterSnapshot, SplitSourceProfile,
+        ConnectorSplit, ConnectorSplitBatch, DynamicFilterSnapshot, DynamicFilterTargets, SplitSourceProfile,
         adapter::{TypedConnectorReadRuntime, TypedConnectorSplitSource},
     },
 };
@@ -40,7 +41,10 @@ use std::{
 type Batch = ConnectorSplitBatch<PaimonSplit>;
 type Planning = BoxFuture<'static, Result<paimon::Plan, Error>>;
 
+type Snapshot=DynamicFilterSnapshot<PaimonColumn>;
+type Start=Box<dyn FnOnce(&Snapshot)->Planning+Send>;
 enum State {
+    Initial(Start),
     Pending(Planning),
     Ready(std::vec::IntoIter<PaimonSplit>),
     Finished,
@@ -49,6 +53,7 @@ enum State {
 
 pub struct Source {
     state: State,
+    targets:DynamicFilterTargets<PaimonColumn>,
     control: ConnectorRequestContext,
     id: [u8; 32],
     snapshot: Option<i64>,
@@ -64,6 +69,10 @@ impl Source {
         view: PaimonReadView,
         control: ConnectorRequestContext,
     ) -> Result<Self, Error> {
+        let hints=PlanningHints::new(&view,&Default::default(),true)?;
+        Self::with_hints(install,view,control,hints)
+    }
+    pub(crate) fn with_hints(install:Arc<Installation>,view:PaimonReadView,control:ConnectorRequestContext,hints:PlanningHints)->Result<Self,Error>{
         control.original_operation_control().check_active()?;
         if !view.recipe.matches(install.handle()) || control.access_identity().is_none() {
             return Err(Error::new(
@@ -75,28 +84,39 @@ impl Source {
         let id = view.id;
         let snapshot = view.snapshot_id();
         let request = control.clone();
-        let plan = Box::pin(async move {
+        let targets=DynamicFilterTargets{columns:hints.partitions.clone(),wait:std::time::Duration::ZERO};
+        let start:Start=Box::new(move |snapshot|{
+            let selected=hints.select(&view,snapshot);
+            Box::pin(async move {
+            let (filter,limit)=selected?;
             let io = install.open(request, None)?;
             let table = view.table(&install, &io)?;
-            let builder = view.builder(&table)?;
+            let mut builder = view.projected_builder(&table)?;
+            crate::pushdown::configure(&mut builder,filter,limit);
             let scan = builder.new_scan();
             let plan = scan.plan().await.map_err(sdk_error)?;
             for unit in plan.splits() {
                 crate::read_layout::admit_split(unit)?;
             }
             Ok(plan)
+            })
         });
-        Ok(Self::new(control, id, snapshot, plan))
+        Ok(Self::init(control,id,snapshot,State::Initial(start),targets))
     }
 
+    #[cfg(test)]
     fn new(
         control: ConnectorRequestContext,
         id: [u8; 32],
         snapshot: Option<i64>,
         plan: Planning,
     ) -> Self {
+        Self::init(control,id,snapshot,State::Pending(plan),DynamicFilterTargets::none())
+    }
+
+    fn init(control:ConnectorRequestContext,id:[u8;32],snapshot:Option<i64>,state:State,targets:DynamicFilterTargets<PaimonColumn>)->Self{
         Self {
-            state: State::Pending(plan),
+            state,targets,
             control,
             id,
             snapshot,
@@ -135,6 +155,11 @@ impl Source {
     pub fn peak_split_bytes(&self) -> u64 {
         self.peak
     }
+    #[cfg(feature="testkit")]
+    pub fn scan_work(&self)->Option<(usize,usize,bool)>{
+        self.stats.as_ref().map(|s|(s.final_files,s.final_splits,s.limit_early_stopped))
+    }
+
     pub fn sdk_manifest_count(&self) -> Option<usize> {
         self.stats
             .as_ref()
@@ -154,14 +179,17 @@ impl Source {
     }
 
     fn poll(&mut self, cx: &mut Context<'_>, max: usize) -> Poll<Result<Batch, Error>> {
-        let result = self.poll_inner(cx, max);
+        self.poll_feedback(cx,max,&Snapshot::all_complete())
+    }
+    fn poll_feedback(&mut self,cx:&mut Context<'_>,max:usize,feedback:&Snapshot)->Poll<Result<Batch,Error>>{
+        let result = self.poll_inner(cx, max,feedback);
         if let Poll::Ready(Err(_)) = &result {
             self.stop();
         }
         result
     }
 
-    fn poll_inner(&mut self, cx: &mut Context<'_>, max: usize) -> Poll<Result<Batch, Error>> {
+    fn poll_inner(&mut self, cx: &mut Context<'_>, max: usize,feedback:&Snapshot) -> Poll<Result<Batch, Error>> {
         if self.finished() {
             return Poll::Ready(Ok(Batch::finished()));
         }
@@ -174,6 +202,10 @@ impl Source {
         self.control.original_operation_control().check_active()?;
         if max == 0 {
             return Poll::Ready(Ok(Batch::empty()));
+        }
+        if matches!(self.state,State::Initial(_)){
+            let State::Initial(start)=std::mem::replace(&mut self.state,State::Closed) else { return Poll::Ready(Err(invalid())); };
+            self.state=State::Pending(start(feedback));
         }
         if let State::Pending(plan) = &mut self.state {
             let plan = std::task::ready!(plan.as_mut().poll(cx))?;
@@ -202,15 +234,16 @@ impl Source {
 impl<P: TypedConnectorReadRuntime<Split = PaimonSplit, Column = PaimonColumn>>
     TypedConnectorSplitSource<P> for Source
 {
+    fn dynamic_filter_targets(&self)->DynamicFilterTargets<PaimonColumn>{self.targets.clone()}
     fn profile_snapshot(&self) -> SplitSourceProfile {
         self.profile
     }
     fn next_batch(
         &mut self,
         max: usize,
-        _: &DynamicFilterSnapshot<PaimonColumn>,
+        feedback: &DynamicFilterSnapshot<PaimonColumn>,
     ) -> Result<Batch, Error> {
-        match self.poll(&mut Context::from_waker(std::task::Waker::noop()), max) {
+        match self.poll_feedback(&mut Context::from_waker(std::task::Waker::noop()), max,feedback) {
             Poll::Ready(batch) => batch,
             Poll::Pending => Ok(Batch::empty()),
         }
@@ -219,9 +252,9 @@ impl<P: TypedConnectorReadRuntime<Split = PaimonSplit, Column = PaimonColumn>>
         &mut self,
         cx: &mut Context<'_>,
         max: usize,
-        _: &DynamicFilterSnapshot<PaimonColumn>,
+        feedback: &DynamicFilterSnapshot<PaimonColumn>,
     ) -> Poll<Result<Batch, Error>> {
-        self.poll(cx, max)
+        self.poll_feedback(cx,max,feedback)
     }
     fn is_finished(&self) -> bool {
         self.finished()

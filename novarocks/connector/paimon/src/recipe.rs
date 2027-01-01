@@ -234,14 +234,16 @@ impl PaimonReadView {
         Ok(table.copy_with_pinned_snapshot(r.snapshot.as_ref()))
     }
     pub(crate) fn builder<'a>(&self, table: &'a Table) -> Result<ReadBuilder<'a>, Error> {
+        let mut builder=self.projected_builder(table)?;
+        crate::pushdown::configure(&mut builder,self.recipe.choices.filter.clone(),None);
+        Ok(builder)
+    }
+    pub(crate) fn projected_builder<'a>(&self,table:&'a Table)->Result<ReadBuilder<'a>,Error>{
         let mut builder=table.new_read_builder();
         if self.recipe.choices.narrow && !self.projection().is_empty(){
             let inputs=self.inputs()?;
             let names:Vec<_>=inputs.iter().map(|k|k.name()).collect();
             builder.with_projection(&names).map_err(sdk_error)?;
-        }
-        if let Some(filter)=self.recipe.choices.filter.clone() {
-            builder.with_filter(filter);
         }
         Ok(builder)
     }
