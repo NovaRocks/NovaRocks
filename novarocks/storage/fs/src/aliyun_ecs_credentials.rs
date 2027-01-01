@@ -182,6 +182,9 @@ impl EcsMaterialSource {
         request: Option<ConnectorRequestContext>,
     ) -> Result<AuthorityMaterial, AcquisitionFailure> {
         let client = reqwest::Client::builder()
+            .use_rustls_tls()
+            .no_gzip()
+            .no_deflate()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()
