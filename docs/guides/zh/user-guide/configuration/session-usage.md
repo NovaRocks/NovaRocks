@@ -116,6 +116,28 @@ RESET SESSION hide_inaccessible_columns;
 
 `SET SESSION skip_redundant_sort = false` · `RESET SESSION skip_redundant_sort`
 
+### `optimize_metadata_queries`
+
+<!-- doc:session 系统 -->
+
+`boolean`，默认 `false`。打开后，如果查询只依赖分区键并且能取得全部匹配分区的键值，Hive 可以直接用分区值计算 `min`、`max`、`approx_distinct` 和去重聚合等结果。**空分区也会贡献键值。** 例如 1 月 1 日有两行，1 月 2 日的分区已经登记但没有文件。下面的查询在默认设置下得到 1 日，开启优化并命中后得到 2 日。
+
+```sql
+SELECT max(ds) FROM hive.sales.daily;
+WITH SESSION optimize_metadata_queries = true
+SELECT max(ds) FROM hive.sales.daily;
+```
+
+同时查询 `count(*)`、使用采样或按普通数据列过滤时，仍需要读文件。只获得候选分区名时也会继续扫描。可用 `EXPLAIN (TYPE DISTRIBUTED)` 检查对应的 `SCAN` 是否改为 `VALUES`。需要依据真实行判断最新日期时，请保持关闭。
+
+`SET SESSION optimize_metadata_queries = true` 修改当前会话。`RESET SESSION optimize_metadata_queries` 恢复部署默认值。
+
+### `optimizer.optimize-metadata-queries`
+
+<!-- doc:config config.properties -->
+
+在 FE 的 `config.properties` 中设置 [`optimize_metadata_queries`](#optimize_metadata_queries) 的默认值，默认 `false`，修改后重启 FE。Worker 校验该项，规划由 FE 完成。
+
 ### `optimize_top_n_ranking`
 
 <!-- doc:session 系统 -->
