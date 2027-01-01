@@ -21,6 +21,7 @@ use futures::Stream;
 use futures::future::BoxFuture;
 
 use crate::exec::chunk::Chunk;
+pub use crate::exec::operators::runtime_filter::ScanRuntimeFilters;
 use crate::runtime::profile::RuntimeProfile;
 use novarocks_connector_api::connector::read_stack::ConnectorTurn;
 
@@ -77,6 +78,7 @@ pub trait ScanStreamSource: Send + Sync {
     fn claim_for_driver(
         &self,
         slot: usize,
+        _filters: Option<ScanRuntimeFilters>,
         turn: ConnectorTurn,
         profile: Option<RuntimeProfile>,
         construction: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,

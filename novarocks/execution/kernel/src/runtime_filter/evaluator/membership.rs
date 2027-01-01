@@ -29,6 +29,7 @@ use crate::runtime::task::ExecutionResult;
 use arrow::array::{Array, ArrayData, ArrayRef, BooleanArray};
 use arrow::datatypes::DataType;
 use arrow_buffer::{BooleanBuffer, Buffer};
+use novarocks_connector_types::ConnectorValue;
 use novarocks_functions::{
     AggregateStateAllocator, KernelEvaluationControl, KernelFailure, MAX_UNOBSERVED_KERNEL_WORK,
 };
@@ -81,6 +82,14 @@ impl MembershipValuesRef<'_> {
 
 // Design: ADR-0443 (docs/adr/ADR-0443-probe-runtime-filter-membership-in-batches.md)
 pub trait MembershipBatchQuery: RuntimeFilterArtifactQuery {
+    /// Inclusive endpoints in the original comparison order, if available.
+    /// A connector can use these to prune without copying the membership set.
+    fn enclosing_values(
+        &self,
+    ) -> Result<(ConnectorValue, ConnectorValue), RuntimeFilterArtifactQueryError> {
+        Err(RuntimeFilterArtifactQueryError::Unsupported)
+    }
+
     /// Write native words in logical row order, least significant bit first.
     /// The caller provides ceil(len / 64) zeroed words. Fixed-width physical
     /// values may be arbitrary in null slots. Only non-null hits are consumed.

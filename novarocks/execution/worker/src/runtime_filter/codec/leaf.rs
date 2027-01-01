@@ -835,7 +835,10 @@ fn read_indexed_utf8_bytes(encoded: &[u8], offset: usize) -> Result<&[u8], Artif
     reader.take(len)
 }
 
-fn read_indexed_utf8(encoded: &[u8], offset: usize) -> Result<&str, ArtifactCodecError> {
+pub(in crate::runtime_filter) fn read_indexed_utf8(
+    encoded: &[u8],
+    offset: usize,
+) -> Result<&str, ArtifactCodecError> {
     std::str::from_utf8(read_indexed_utf8_bytes(encoded, offset)?)
         .map_err(|_| ArtifactCodecError::NonCanonicalPayload)
 }
@@ -910,7 +913,11 @@ fn compare_fixed(
     })
 }
 
-fn fixed_value_at(bytes: &[u8], index: usize, width: usize) -> Result<&[u8], ArtifactCodecError> {
+pub(in crate::runtime_filter) fn fixed_value_at(
+    bytes: &[u8],
+    index: usize,
+    width: usize,
+) -> Result<&[u8], ArtifactCodecError> {
     let start = index
         .checked_mul(width)
         .ok_or(ArtifactCodecError::LengthOverflow)?;

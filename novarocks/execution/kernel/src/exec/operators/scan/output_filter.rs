@@ -100,6 +100,13 @@ impl ScanOutputFilter {
 }
 
 impl ScanDriverFilter {
+    pub(super) fn scan_filters(&self) -> Option<crate::exec::node::scan::ScanRuntimeFilters> {
+        self.filter
+            .membership
+            .as_ref()
+            .map(|consumers| consumers.scan_filters())
+    }
+
     pub(super) fn bind_runtime_state(
         &mut self,
         state: &crate::runtime::runtime_state::RuntimeState,
