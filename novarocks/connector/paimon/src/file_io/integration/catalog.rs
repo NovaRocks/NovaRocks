@@ -257,6 +257,28 @@ async fn managed_catalog_rebinds_an_empty_or_renamed_statement_input_without_io(
                 .is_err()
         );
         assert_eq!(count.load(Ordering::SeqCst), before);
+        let selector=ConnectorHistorySelector::SnapshotId(1);
+        assert!(catalog.prepare_observed_history(&renamed,selector.clone(),ctx.clone()).await.is_err());
+        let (selected,preparation)=catalog.prepare_observed_history(&renamed,selector,other.clone()).await.unwrap();
+        assert_eq!(selected,1);
+        let prior=catalog.create_prepared_table(preparation,&mut creation).unwrap();
+        assert_eq!(prior.schema().field(1).name(),"old_name");
+        assert_ne!(prior.version,renamed.version);
+        let captured=prior.source_read_facts().unwrap().value::<crate::catalog::view::Binding>(name.as_str()).unwrap();
+        let installed=catalog.installation.as_ref().unwrap();
+        let view=crate::domain::PaimonReadView::freeze(&captured.view,installed.handle(),vec![1]).unwrap();
+        assert_eq!(view.keys().unwrap()[0].name(),"old_name");
+        assert_eq!(view.snapshot_id(),Some(1));
+        let io=installed.open(other.clone(),None).unwrap();
+        let history=view.table(installed,&io).unwrap();
+        for (kind,field) in [("snapshots","snapshot_id"),("schemas","schema_id"),("partitions","file_count"),("files","bucket")]{
+            let shape=crate::system_read::probe(&history,kind,&[field],kind=="snapshots").await.unwrap();
+            assert_eq!(shape.field(0).name(),field);
+        }
+        assert!(crate::system_read::probe(&history,"schemas",&["options"],false).await.is_err());
+        assert!(crate::system_read::probe(&history,"files",&["file_path"],false).await.is_err());
+        assert!(crate::system_read::probe(&history,"files",&[],false).await.unwrap().fields().is_empty());
+        assert!(catalog.prepare_observed_history(&renamed,ConnectorHistorySelector::SnapshotId(999),other.clone()).await.is_err());
         stage.store(3, Ordering::SeqCst);
         let advanced = catalog
             .create_prepared_table(load(other.clone()).await.unwrap(), &mut creation)

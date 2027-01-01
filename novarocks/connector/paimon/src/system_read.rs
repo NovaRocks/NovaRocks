@@ -22,6 +22,29 @@ pub(crate) fn suffix(value:&str)->Option<(&str,&'static str)>{
     if !crate::catalog::ordinary(table){return None;}
     ["snapshots","schemas","partitions","files"].into_iter().find(|s|s.eq_ignore_ascii_case(suffix)).map(|kind|(table,kind))
 }
+// Only the isolated, bounded in-memory fixture can use the unbudgeted SDK
+// reader. A projected output cannot bound its internal working set.
+#[cfg(test)]
+pub(crate) async fn probe(table:&paimon::Table,kind:&str,columns:&[&str],materialize:bool)->Result<arrow::datatypes::SchemaRef,novarocks_connector_types::ConnectorError>{
+    use crate::{file_io::sdk_error,recipe::invalid};
+    let allowed:&[&str]=match kind{
+        "snapshots"=>&["snapshot_id","schema_id","commit_kind"],
+        "schemas"=>&["schema_id"],
+        "partitions"=>&["record_count","file_count","file_size_in_bytes"],
+        "files"=>&["bucket","file_format","record_count"],
+        _=>return Err(invalid()),
+    };
+    if columns.iter().any(|field|!allowed.contains(field)){return Err(invalid());}
+    let mut read=table.new_system_read(kind).map_err(sdk_error)?;
+    read.with_projection(columns).map_err(sdk_error)?;
+    let schema=read.schema();
+    if materialize {
+        let result=read.read().await.map_err(sdk_error)?;
+        if result.schema()!=schema || result.num_rows()==0{return Err(invalid());}
+    }
+    Ok(schema)
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;

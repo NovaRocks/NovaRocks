@@ -46,7 +46,7 @@ pub(crate) async fn select(authorized:Arc<AuthorizedTable>,io:&ManagedIo,choice:
     if snapshot.id()<=0 || snapshot.schema_id()!=resolved.schema().id()
         || snapshot.schema_id()>authorized.schema.id()
         || matches!(choice,Choice::SnapshotId(n) if *n!=snapshot.id())
-        || matches!(choice,Choice::TimestampMillis(ms) if snapshot.time_millis()>*ms)
+        || matches!(choice,Choice::TimestampMillis(ms) if i128::from(snapshot.time_millis())>i128::from(*ms))
         || snapshot.base_manifest_list().is_empty() || snapshot.delta_manifest_list().is_empty(){
         return Err(refused());
     }

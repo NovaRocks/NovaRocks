@@ -149,6 +149,9 @@ impl Session {
         &self,
         identity: ConnectorTableIdentity,
     ) -> Result<AuthorizedTable> {
+        if crate::system_read::suffix(&identity.table).is_some(){
+            return Err(Error::new(Kind::Unsupported,"Paimon system reads require bounded SDK materialization and metadata column authorization"));
+        }
         let location = self.location(&identity)?;
         let manager = SchemaManager::new(self.io.sdk().clone(), location.clone());
         let ids = manager.list_all_ids().await.map_err(sdk_error)?;
