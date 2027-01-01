@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The same physical files are addressed through a table, a partition and
-//! two manifest files. SQL totals and the role-specific HTTP log are independent.
+//! a manifest with repeated references. SQL totals and the role-specific HTTP log are independent.
 use super::{
     connector::require_three_backends,
     hive_scan_fixture::{

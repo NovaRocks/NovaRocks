@@ -262,8 +262,9 @@ mod tests {
         );
 
         let private = ConnectorError::new(ConnectorErrorKind::Unsupported, "internal detail");
-        let service =
-            QueryServiceError::from_compile_control(CompileControlError::from_domain(private));
+        let service = QueryServiceError::from_compile_control(CompileControlError::Source(
+            SharedFailureCause::new(private),
+        ));
         assert!(!has_explicit_connector_detail(&service));
     }
 
