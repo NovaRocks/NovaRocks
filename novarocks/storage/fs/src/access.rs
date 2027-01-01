@@ -1306,7 +1306,7 @@ impl BoundFile {
             return Ok(self);
         }
         #[cfg(unix)]
-        if self.access.scheme == FsScheme::Local {
+        if self.access.scheme == FsScheme::Local && reference != FileReference::ConditionalObject {
             if let Some(version) = self.local_generation(cancellation).await? {
                 self.identity.generation = Some(FileGeneration {
                     reference,
@@ -1393,6 +1393,8 @@ enum ReadCondition {
 pub enum FileReference {
     Snapshot([u8; 16], i64),
     Metadata,
+    /// Only a strong object-store condition can identify this input.
+    ConditionalObject,
 }
 
 /// A connector's immutable file reference, scoped by domain and full location.
@@ -1411,6 +1413,14 @@ impl Debug for FileGeneration {
 }
 
 impl FileGeneration {
+    #[cfg(test)]
+    pub(crate) fn for_test_condition(reference: FileReference) -> Self {
+        Self {
+            reference,
+            condition: Some(ReadCondition::ETag("version".into())),
+        }
+    }
+
     pub(crate) fn update_digest(&self, hash: &mut sha2::Sha256) {
         use sha2::Digest;
 
@@ -1419,6 +1429,7 @@ impl FileGeneration {
                 hash.update(uuid);
                 hash.update(added.to_le_bytes());
             }
+            FileReference::ConditionalObject => hash.update(b"conditional-object-input-v1"),
             FileReference::Metadata => hash.update(b"immutable-metadata-input\xff"),
         }
         match &self.condition {
