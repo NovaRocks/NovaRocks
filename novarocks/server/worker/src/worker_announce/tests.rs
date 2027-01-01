@@ -182,6 +182,7 @@ async fn announcement_uses_the_bare_bound_token_and_never_follows_redirects() {
         trust.verify_worker_announce_token(headers[INTERNAL_ANNOUNCE_BEARER_HEADER]),
         Ok(worker)
     );
+    assert!(!headers.contains_key("accept-encoding"));
     assert!(!headers.contains_key("authorization"));
     assert!(
         tokio::time::timeout(Duration::from_millis(20), other.accept())
