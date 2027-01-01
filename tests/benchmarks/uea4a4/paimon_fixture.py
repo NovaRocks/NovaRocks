@@ -151,8 +151,8 @@ def spark_build(runtime: Any, versions: Mapping[str, str], image: str, uri: str,
     return writer.sanitize_output(result.stdout, runtime)
 
 
-def install_runtime_mc_image(runtime) -> None:
-    publication = writer.read_json(runtime.env_file.with_name("manifest.json"))
+def install_runtime_mc_image(env_file: str) -> None:
+    publication = writer.read_json(Path(env_file).expanduser().resolve().with_name("manifest.json"))
     record = publication["runtime"]["machine"] if publication.get("shared_docker", "catalog" not in publication["runtime"]) else publication["runtime"]["catalog"]
     os.environ["MINIO_MC_IMAGE"] = record["images"]["mc"]["image_id"]
 
@@ -293,7 +293,7 @@ def prepare(args: argparse.Namespace) -> int:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         store = Path(args.fixture_store).expanduser().resolve()
         if not args.dry_run:
-            install_runtime_mc_image(runtime)
+            install_runtime_mc_image(args.env_file)
         if (output_dir / "READY").exists():
             manifest = verify_ready(output_dir, runtime)
             if (manifest.get("run_id"), manifest.get("warehouse_uri"), manifest.get("definition_sha256")) != (args.run_id, uri, definition):
@@ -310,7 +310,7 @@ def prepare(args: argparse.Namespace) -> int:
             raise writer.FixtureError("task-private prefix is already occupied")
         receipt = writer.prepare_writer_image(str(store))
         try:
-            output = spark_build(runtime, versions, receipt["alias"], uri, sql)
+            output = spark_build(runtime, versions, receipt["image_id"], uri, sql)
             oracle = summarize_oracle(output, args.files_per_table)
             objects = inventory(runtime, uri)
             for table in (APPEND_TABLE, DEDUP_TABLE):
@@ -367,7 +367,7 @@ def prepare(args: argparse.Namespace) -> int:
 
 def verify(args: argparse.Namespace) -> int:
     runtime = writer.load_runtime(Path(args.env_file).expanduser().resolve())
-    install_runtime_mc_image(runtime)
+    install_runtime_mc_image(args.env_file)
     verify_ready(Path(args.output_dir).expanduser().resolve(), runtime)
     print(Path(args.output_dir).expanduser().resolve() / "manifest.json")
     return 0
@@ -376,7 +376,7 @@ def verify(args: argparse.Namespace) -> int:
 def cleanup(args: argparse.Namespace) -> int:
     output_dir = Path(args.output_dir).expanduser().resolve()
     runtime = writer.load_runtime(Path(args.env_file).expanduser().resolve())
-    install_runtime_mc_image(runtime)
+    install_runtime_mc_image(args.env_file)
     with (output_dir / ".fixture.lock").open("a+") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         manifest = verify_ready(output_dir, runtime)
