@@ -475,6 +475,7 @@ pub(crate) fn discover_view_metadata(
     };
     let version = version_identity::observed(metadata, version, schema, creation)?;
     Ok(DiscoveredRelation {
+        connector_column_source: None,
         identity: ConnectorTableIdentity {
             catalog_name: identity.catalog_name,
             namespace: identity.namespace,

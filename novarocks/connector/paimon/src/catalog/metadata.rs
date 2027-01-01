@@ -112,6 +112,7 @@ impl AuthorizedTable {
             }
         }
         Ok(DiscoveredRelation {
+            connector_column_source: None,
             identity: self.identity.clone(),
             kind: DiscoveryRelationKind::Table,
             columns,

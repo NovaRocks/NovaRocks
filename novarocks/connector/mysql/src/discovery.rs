@@ -120,6 +120,7 @@ impl Binding {
             }
         }
         Ok(DiscoveredRelation {
+            connector_column_source: None,
             identity: self.identity,
             kind: DiscoveryRelationKind::Table,
             columns,

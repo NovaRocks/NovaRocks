@@ -70,7 +70,11 @@ pub async fn check_access_record(
     let delegated = read.context.delegated;
     let (catalog, action) = match &read.target {
         AccessTarget::Relation(target) => {
-            let table = TableName::new(&target.relation.namespace, &target.relation.table);
+            let table = TableName::for_column_access(
+                &target.relation.namespace,
+                &target.relation.table,
+                target.connector_column_source.as_deref(),
+            );
             let branch = target.branch.clone();
             let columns = target.columns.clone();
             (

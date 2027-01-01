@@ -290,12 +290,31 @@ impl StatementShow<'_> {
                     .map_err(CoordinatorQueryCompilerError::from_compile)?;
                 let redirected = target.is_some();
                 let catalog = target.unwrap_or(catalog);
+                // Defer discovery errors until the caller has passed the
+                // privilege check. Spelling alone cannot confer base access.
+                let observed = if catalog != SYSTEM_CATALOG
+                    && schema != INFORMATION_SCHEMA
+                    && self
+                        .source
+                        .may_inherit_column_permissions(&catalog, &table)
+                        .map_err(show_connector_error)?
+                {
+                    Some(self.discover_show_columns(&catalog, &schema, &table).await)
+                } else {
+                    None
+                };
+                let source = match &observed {
+                    Some(Ok(Some(relation))) => relation.connector_column_source.as_deref(),
+                    _ => None,
+                };
                 wait_for_access(
                     context.stop(),
                     node.span,
                     access.check_catalog(
                         &catalog,
-                        CatalogAction::ShowColumns(TableName::new(&schema, &table)),
+                        CatalogAction::ShowColumns(TableName::for_column_access(
+                            &schema, &table, source,
+                        )),
                     ),
                 )
                 .await
@@ -315,15 +334,20 @@ impl StatementShow<'_> {
                     }
                 } else {
                     facts.relation = Some(
-                        self.discover_show_columns(&catalog, &schema, &table)
-                            .await?
-                            .ok_or_else(|| {
-                                if redirected {
-                                    missing_target("table")
-                                } else {
-                                    missing_table(&show, node.span, &catalog, &schema, &table)
-                                }
-                            })?,
+                        match observed {
+                            Some(result) => result?,
+                            None => {
+                                self.discover_show_columns(&catalog, &schema, &table)
+                                    .await?
+                            }
+                        }
+                        .ok_or_else(|| {
+                            if redirected {
+                                missing_target("table")
+                            } else {
+                                missing_table(&show, node.span, &catalog, &schema, &table)
+                            }
+                        })?,
                     );
                 }
                 facts.schema = Some((catalog.clone(), schema.clone()));

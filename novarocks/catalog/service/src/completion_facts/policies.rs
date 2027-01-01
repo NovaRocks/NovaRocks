@@ -95,7 +95,11 @@ impl PolicyReader<'_> {
                     CheckSubject::Statement => &self.access.subject,
                     CheckSubject::Explicit(subject) => subject,
                 };
-                let table = TableName::new(&request.relation.namespace, &request.relation.table);
+                let table = TableName::for_column_access(
+                    &request.relation.namespace,
+                    &request.relation.table,
+                    request.connector_column_source.as_deref(),
+                );
                 let columns = novarocks_access_control::Columns::from([(
                     table.clone(),
                     request.columns.clone(),
@@ -125,10 +129,21 @@ impl PolicyReader<'_> {
             CheckSubject::Statement => &self.access.subject,
             CheckSubject::Explicit(subject) => subject,
         };
-        let table = TableName::new(&request.relation.namespace, &request.relation.table);
+        let table = TableName::for_column_access(
+            &request.relation.namespace,
+            &request.relation.table,
+            request.connector_column_source.as_deref(),
+        );
         let catalog = &request.relation.catalog;
+        let policy_target = TableName::new(&request.relation.namespace, &request.relation.table);
         let masks = self
-            .masks(subject, catalog, &table, &request.columns, request.span)
+            .masks(
+                subject,
+                catalog,
+                &policy_target,
+                &request.columns,
+                request.span,
+            )
             .await?;
         let mut facts = RelationPolicyFacts::default();
         for (column, mask) in masks {
@@ -172,7 +187,9 @@ impl PolicyReader<'_> {
         for filter in wait_for_access(
             self.stop,
             request.span,
-            self.access.policy.get_row_filters(subject, catalog, &table),
+            self.access
+                .policy
+                .get_row_filters(subject, catalog, &policy_target),
         )
         .await?
         {

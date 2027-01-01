@@ -187,6 +187,8 @@ pub enum ConnectorTableColumnRole {
     #[default]
     Ordinary,
     RowLineageSystem,
+    /// Explicitly addressable metadata of the file containing a data row.
+    FileMetadata,
 }
 
 /// Connector-neutral value a connector applies to one column when a write omits
@@ -418,6 +420,7 @@ pub struct StatementEstimate {
 pub struct ConnectorTablePlanningFacts {
     pushdown: RelationPushdown,
     row_count_column: Option<Arc<str>>,
+    connector_column_source: Option<Arc<str>>,
     column_facts: Vec<ConnectorTableColumnPlanningFact>,
     unique_constraints: Vec<ConnectorTableUniqueConstraint>,
     foreign_key_constraints: Vec<ConnectorTableForeignKeyConstraint>,
@@ -431,6 +434,7 @@ impl Default for ConnectorTablePlanningFacts {
         Self {
             pushdown: RelationPushdown::Disabled,
             row_count_column: None,
+            connector_column_source: None,
             column_facts: Vec::new(),
             unique_constraints: Vec::new(),
             foreign_key_constraints: Vec::new(),
@@ -453,6 +457,15 @@ impl ConnectorTablePlanningFacts {
     pub fn with_row_count_column(mut self, name: Arc<str>) -> Self {
         self.row_count_column = Some(name);
         self
+    }
+    /// A metadata relation can inherit its connector's column permissions
+    /// from a bound table in the same schema. System policies keep the alias.
+    pub fn with_connector_column_source(mut self, source: Option<Arc<str>>) -> Self {
+        self.connector_column_source = source;
+        self
+    }
+    pub fn connector_column_source(&self) -> Option<&Arc<str>> {
+        self.connector_column_source.as_ref()
     }
     pub fn row_count_column(&self) -> Option<&Arc<str>> {
         self.row_count_column.as_ref()
@@ -512,6 +525,7 @@ impl ConnectorTablePlanningFacts {
         Ok(Self {
             pushdown: RelationPushdown::Disabled,
             row_count_column: None,
+            connector_column_source: None,
             column_facts,
             unique_constraints,
             foreign_key_constraints,

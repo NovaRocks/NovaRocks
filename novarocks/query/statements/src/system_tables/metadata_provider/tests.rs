@@ -123,6 +123,7 @@ impl StatementSystemTableSource for Source {
             })
             .collect();
         Ok(Some(DiscoveredRelation {
+            connector_column_source: None,
             identity,
             kind: DiscoveryRelationKind::Table,
             columns,

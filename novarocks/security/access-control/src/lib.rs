@@ -92,6 +92,15 @@ impl TableName {
         }
     }
 
+    /// Carry a connector-confirmed source to column checks only. The name
+    /// used by system policy and row policies is always the actual relation.
+    pub fn for_column_access(schema: &str, table: &str, source: Option<&str>) -> Self {
+        match source {
+            Some(base) => Self::metadata_relation(schema, table.to_owned(), base),
+            None => Self::new(schema, table),
+        }
+    }
+
     pub fn inherits_column_permissions(&self) -> bool {
         self.connector_column_source.is_some()
     }
