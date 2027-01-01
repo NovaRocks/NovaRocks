@@ -321,7 +321,8 @@ code-anchors:
 - [ADR-0468](ADR-0468-publish-iceberg-replacements-against-the-original-table.md) — Iceberg 建表如何选择事务，已有表替换如何保留原身份并校验在途写入（active，部分替代 ADR-0262）
 - [ADR-0471](ADR-0471-bind-historical-reads-and-change-windows-before-write-analysis.md) — 按语句时间绑定历史版本，写入复用查询的变更窗口描述和权限检查（active）
 - [ADR-0472](ADR-0472-bind-iceberg-audit-reads-and-validate-each-scan.md) — Iceberg 审计如何区分清单引用与条目，分区过滤怎样逐扫描判断（active）
-- [ADR-0473](ADR-0473-freeze-iceberg-file-layout-and-rewrite-scope.md) — Iceberg 写者如何保持文件内排序，按范围整理时哪些删除条目可以随之撤下（active，部分替代 ADR-0251）
+- [ADR-0482](ADR-0482-sort-buffered-pages-before-writing-iceberg-files.md) — 输入页先后不定时，怎样写出有序文件而不增加文件数（active，部分替代文件布局版 ADR-0473 第 2 条）
+- [ADR-0473](ADR-0473-freeze-iceberg-file-layout-and-rewrite-scope.md) — Iceberg 写者如何保持文件内排序，按范围整理时哪些删除条目可以随之撤下（active，部分替代 ADR-0251）（逐页排序由 [ADR-0482](ADR-0482-sort-buffered-pages-before-writing-iceberg-files.md) 替代）
 - [ADR-0474](ADR-0474-restore-iceberg-main-and-remove-statistics-by-snapshot.md) — Iceberg 如何切换 main 并按快照移除扩展统计，保留两种回滚入口的权限和结果（active）
 - [ADR-0475](ADR-0475-resolve-rest-names-and-publish-native-table-transfers.md) — REST 如何解析多级名称、发布原生改名与登记、区分注销和删除并保留未决请求（active，部分替代 Iceberg ADR-0175、ADR-0176）
 - [ADR-0260](ADR-0260-iceberg-metadata-delete-proves-original-fields-on-each-round.md) — Iceberg 元数据 DELETE 如何在原读观察证明完全吸收，并按当轮最新文件与获胜快照解释原字段和计数（active；部分替代 ADR-0251）
