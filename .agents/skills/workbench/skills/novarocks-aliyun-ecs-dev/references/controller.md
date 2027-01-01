@@ -57,6 +57,8 @@ aliyun ecs DescribeLaunchTemplateVersions --profile "$ALIBABA_CLOUD_PROFILE" \
 
 独立工作盘按盘 ID 和原文件系统身份恢复，容量从 ECS 现查。用户批准目标容量和费用后，可按[在线扩容独立工作盘](../../../../../../tools/ci/aliyun_ci/README.md#在线扩容独立工作盘)运行 `dev-resize`。云端扩容需要目标盘的 `ecs:ResizeDisk` 权限。旧任务应固定支持扩容的 `storage_sha`，不改既有任务记录。
 
+多任务共用一份 RAM 策略时，在授权 `ecs:ModifyDiskAttribute` 管理已有工作盘的 `Action` 数组中添加 `ecs:ResizeDisk`，保留部署地域、账户下的 `disk/*` 资源范围和 `acs:ResourceTag/deployment`、`acs:ResourceTag/repository` 两个标签条件。新建资源使用的 `acs:RequestTag` 条件不适用于这一步。使用该策略的其他开发任务也能按原有标签范围操作。控制端仍逐次核对任务、当前挂载和原盘 ID。权限不足时报告请求 ID，由管理员核实策略，勿自行变更 RAM。
+
 ## 托管实例续期
 
 按[原机续期](../SKILL.md#原机续期)运行。旧控制端缺少 `dev-extend` 时，切换到支持它的可信 checkout，沿用原部署、任务和 `preparation_sha`。同一任务的续期、新轮提交和关闭串行执行。不改镜像、不切换抢占策略、不新建任务。制镜、镜像资格验证和 G16 单批次不使用这个入口。
