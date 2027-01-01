@@ -1,8 +1,8 @@
 # Paimon 外部只读 fixture
 
-当前 Paimon 读取与测试暂停；恢复条件由 ADR-0204 维护。测试、SQL、oracle 和 writer 配方保留，配置与 catalog 投影不代表读取能力。完整 CI 不再准备本 fixture；SQL/system runner 拒绝所有依赖 Paimon 的显式场景，`tests/run.sh` 明确退出 2，直接 Python unittest discovery 报告 SKIP。以下命令保留为历史 recipe，不代表当前测试可运行。`cleanup.sh` 仍可清理已存在的私有 fixture。
+默认 CI 只运行离线合同测试。SQL 和 System 产品入口继续暂停。真实发布由独立控制器显式调用，需要专用 Spark 镜像和私有 MinIO 前缀。
 
-这个目录用 Apache Spark 3.5.3 与 Apache Paimon 1.3.1 写出 PAI-1 的只读验收数据。Spark 负责写入和直接读取 oracle；NovaRocks 后续只消费已发布的 Paimon warehouse，因此不会用待测 Rust reader 自写自验。
+这个目录用 Apache Spark 3.5.3 与 Apache Paimon 1.3.1 写出 PAI2 的只读验收数据。Spark 负责写入和直接读取 oracle；NovaRocks 后续只消费已发布的 Paimon warehouse，因此不会用待测 Rust reader 自写自验。
 
 ## 推荐输入与保留的配方
 
@@ -48,7 +48,7 @@ docker/paimon-read/prepare.sh \
   --stop-after s2
 ```
 
-阶段顺序固定为 `s1 → s2 → compacted → schema`。每个阶段必须为全部表发布 snapshot、schema、file 与 manifest 汇总 marker，并证明规定的 snapshot/schema/compaction 转换。对已经发布的同一 run 重复调用是幂等的；复用或继续推进前，生成器会重新读取 MinIO，并逐项比较 `objects.json` 中的 key、size 和 ETag。向后请求会复用较新的 READY，向前推进只执行尚未完成的阶段。阶段失败不会发布 READY。下次重试会先按确定性 prefix 精确清理并确认 prefix 已空，再从 S1 重建，避免重复 INSERT 产生不同结果。
+阶段顺序固定为 `s1 → s2 → compacted → schema`。每个阶段必须为全部表发布 snapshot、schema、file 与 manifest 汇总 marker，并证明规定的 snapshot/schema/compaction 转换。对已经发布的同一 run 重复调用是幂等的；复用或继续推进前，生成器会重新读取 MinIO，并逐项比较 `objects.json` 中的 key、size 和 ETag。向后请求会复用较新的 READY，向前推进只执行尚未完成的阶段。阶段失败不会发布 READY。所有在途读者和写者退出后，使用原目录显式清理，再用新目录从 S1 重建。缺少失败库存或发现漂移时停止，由样本维护者核对。
 
 只检查版本、路径和 SQL 渲染时可使用 `--dry-run`。它不调用 Docker，也不会发布 READY：
 
@@ -59,6 +59,19 @@ docker/paimon-read/prepare.sh \
   --stop-after schema \
   --dry-run
 ```
+
+## 交接约定
+
+环境 ID、run ID 和配方 SHA-256 绑定唯一前缀与目录。每个调度者共享同一主机和 XDG_STATE_HOME。跨主机需要调度层互斥。运行中和历史屏障的文件保留至所有读者确认结束。读者记录 READY 摘要和已固定的逐表快照后才放行写者。仅渲染使用空目录。交付格式 2 支持推进，旧格式只允许原清单核验和回收。
+
+| 阶段 | 可观察的变化 |
+| --- | --- |
+| s1 | 初始数据，empty_append 无快照。orders 同日两个文件各含一份订单 1，另有 NULL、未命中值和异日行。split_scale 取 0 到 4095，按余数分 32 区。 |
+| s2 | append_none 和 append_partitioned 追加，七张主键表增写或删除。pk_all_deleted 有快照且零行。pk_sequence 的键 5 先写序列 10，再在新文件写 9，完整行只见 10。 |
+| compacted | pk_default、pk_sequence、pk_composite、pk_date_decimal、pk_no_stats 必须出现新压实提交、层级变化和文件替换，行集保持。 |
+| schema | schema_evolution 更改字段并增写。append_rename 只将 old_name 改为 name，列 ID、顺序、类型、数据快照和文件保持。 |
+
+其余表的数据快照不变。每阶段以 UTC 执行，按规范 JSON 字节排序比较含类型、NULL 和重复次数的完整行。规模表单独核对总行数、分区、边界与求和。镜像 ID 和实际运行输入随证据保存，不能从镜像别名推断软件版本。
 
 ## 数据与 oracle
 
@@ -71,7 +84,7 @@ fixture 覆盖以下外部写入事实：
 - 未 compact 的多层输入与外部 full compaction 后的等价关系；
 - field ID 保持不变的 rename/reorder、nullable 增列、非键列删除，以及同一读取视图中的历史 schema 文件；
 - 首期支持的标量类型、边界值与 null 语义；
-- ORC/Avro 数据文件、deletion vectors、aggregation merge、嵌套类型、TIMESTAMP_LTZ 等明确不支持表。
+- ORC/Avro 数据文件、deletion vectors、aggregation merge、嵌套类型、TIMESTAMP_LTZ 等格式探测表，名称沿用历史配方，支持程度由读者独立验证。
 
 每个阶段都运行排序后的完整 relation SELECT，并把带 `NR_ORACLE` 前缀的 JSON 行与 `expected/*.json` 精确比较。COUNT 只用于空表和旧值零命中补充断言。Spark 同时输出 `NR_SNAPSHOT`、`NR_SCHEMA`、`NR_FILE` 和 `NR_MANIFEST` 记录；它们连同 MinIO 对象清单写入阶段产物。
 
@@ -81,7 +94,7 @@ fixture 覆盖以下外部写入事实：
 - `READY`：`manifest.json` 的精确 SHA-256；仅在 writer、oracle、自检和对象清单全部完成后原子发布；
 - `stages/*.json`、`logs/*.log`、`rendered/*.sql`、`objects.json`：原始阶段证据；日志和命令失败在输出到终端或写盘前按当前凭据值脱敏；
 - `formats.json`：直接从远端对象读取的 Parquet footer codec 与 Avro OCF header codec 证据；
-- `catalog.sql`：NovaRocks 的正常 `type=paimon` Filesystem Catalog 注册语句，引用现有静态 credential binding；
+- manifest 内的 catalog 字段保存静态仓库和角色绑定引用，不提供动态注册 SQL。
 - `base-server/` 和 `sql-runner.toml` 保存本次发布的 FE 角色输入和 SQL runner 配置。凭据值替换为 `${ENV:...}` 引用，发布 READY 前扫描产物并拒绝可见的凭据值。Paimon 读取仍处于暂停状态。
 
 验证本地产物摘要：
@@ -93,7 +106,7 @@ python3 docker/paimon-read/fixture.py verify \
 
 ## 精确清理
 
-清理命令只接受 READY manifest 指定的 warehouse，不接受任意 S3 URI：
+清理命令只接受已发布或已记录失败库存的 warehouse，不接受任意 S3 URI：
 
 ```bash
 docker/paimon-read/cleanup.sh \
@@ -101,7 +114,7 @@ docker/paimon-read/cleanup.sh \
   --output-dir "$PAI_REPORT_ROOT/fixture"
 ```
 
-脚本会再次校验 READY、全部本地产物摘要、run ID 和允许的 prefix 形状，再把远端 key、size、ETag 与 manifest 所属 `objects.json` 精确比较。只有完全一致才删除该 prefix，并在确认 prefix 已空后删除 READY、写入 `CLEANED`。重复、串错 run 或被外部修改的 prefix 都会失败，不会扩大删除范围。
+脚本会再次校验 READY、全部本地产物摘要、run ID 和允许的 prefix 形状，再把远端 key、size、ETag 与 manifest 所属 `objects.json` 精确比较。只有完全一致才删除该 prefix，，删除开始前撤下 READY，确认 prefix 已空后写入 `CLEANED`。重复、串错 run 或被外部修改的 prefix 都会失败，不会扩大删除范围。
 
 ## 轻量检查
 
