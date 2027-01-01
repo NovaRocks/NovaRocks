@@ -37,6 +37,13 @@ fn scope_and_generation_precede_page_lookup() {
     };
     let key = |s: &DiskScope| s.identify(domain, &generation(42), 64).unwrap();
     let first = key(&scope);
+    let conditional = |reference| {
+        let pinned = file.clone().with_generation(FileGeneration::for_test_condition(reference));
+        scope.identify(domain, &pinned, 64).unwrap()
+    };
+    let object = conditional(crate::FileReference::ConditionalObject);
+    assert_ne!(object, conditional(crate::FileReference::Snapshot([4; 16], 42)));
+    assert_ne!(object, conditional(crate::FileReference::Metadata));
     assert_eq!(first, key(&DiskScope::stable(&catalog, &[2; 32])));
     assert_ne!(first, key(&DiskScope::stable(&catalog, &[9; 32])));
     assert_ne!(first.page(0), first.page(1));

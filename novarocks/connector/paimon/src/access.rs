@@ -22,6 +22,7 @@ use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKin
 use novarocks_fs::{FileCancellation, FileError, FileRangeBinding, FileRangeService, FileResult, FsAccessHandle, FsAccessResources, ObjectStoreAccessContext, ObjectStoreEndpointConfig, ObjectStoreProtocol, ObjectStoreSecretMaterial, SecretValue, file_system_cache::disk::DiskScope};
 use sha2::{Digest, Sha256};
 use crate::file_io::Warehouse;
+pub use crate::file_io::ManagedIo;
 
 /// An exact warehouse and its role-local static signing credentials.
 pub struct Storage {
@@ -117,12 +118,13 @@ impl Installation {
         self.ranges.as_ref()
     }
 
-    pub fn open(self: &Arc<Self>, request: ConnectorRequestContext, ranges: Option<FileRangeBinding>, stop: FileCancellation) -> Result<crate::file_io::ManagedIo, ConnectorError> {
+    pub fn open(self: &Arc<Self>, request: ConnectorRequestContext, ranges: Option<FileRangeBinding>) -> Result<ManagedIo, ConnectorError> {
         match (&self.ranges, &ranges) {
             (None, None) => {}
             (Some(service), Some(binding)) if Arc::ptr_eq(service, binding.service()) => {}
             _ => return Err(ConnectorError::new(ConnectorErrorKind::PermissionDenied, "Paimon I/O requires the installed role's scan service")),
         }
-        crate::file_io::ManagedIo::new(self.clone(), request, ranges, stop)
+        let stop = FileCancellation::from_connector_request(&request);
+        ManagedIo::new(self.clone(), request, ranges, stop)
     }
 }
