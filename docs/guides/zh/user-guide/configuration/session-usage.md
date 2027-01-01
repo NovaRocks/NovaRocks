@@ -538,7 +538,9 @@ SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
 
 ### `query_partition_filter_required`
 
-<!-- doc:session Iceberg -->
+<!-- doc:session Iceberg | Hive -->
+
+Hive 从 [`hive.query-partition-filter-required`](connector-keys.md#hivequery-partition-filter-required) 取得默认值。用 `SET SESSION shop.query_partition_filter_required = true` 要求 shop 的分区表查询至少过滤一个分区列。
 
 `boolean`，公开基准为 `false`，来源为部署 `iceberg.query-partition-filter-required`。启用后逐次检查[分区表扫描](../connectors/iceberg/partitioning.md#要求分区过滤)。
 
@@ -546,7 +548,9 @@ SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
 
 ### `query_partition_filter_required_schemas`
 
-<!-- doc:session Iceberg -->
+<!-- doc:session Iceberg | Hive -->
+
+Hive 的名单由 [`hive.query-partition-filter-required-schemas`](connector-keys.md#hivequery-partition-filter-required-schemas) 设置。例如 `SET SESSION shop.query_partition_filter_required_schemas = ARRAY['sales']`。两个连接器分别按自己的目录设置检查。
 
 `array(varchar)`，公开基准为 `[]`，来源为部署 `iceberg.query-partition-filter-required-schemas`。开启过滤要求时，空数组覆盖所有 Schema。非空数组只约束列出的 Schema。名称转为小写，不能含空字符串或 NULL。
 

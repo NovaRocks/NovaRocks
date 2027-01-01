@@ -137,6 +137,8 @@
 
 | 属性 | 类型 | 支持情况 | 公开基准值 | 来源 | 说明 |
 |---|---|---|---|---|---|
+| [`query_partition_filter_required`](session-usage.md#query_partition_filter_required) | boolean | 生效 | `false` | 部署 `hive.query-partition-filter-required` | Require filter on partition column |
+| [`query_partition_filter_required_schemas`](session-usage.md#query_partition_filter_required_schemas) | array(varchar) | 生效 | `[]` | 部署 `hive.query-partition-filter-required-schemas` | List of schemas for which filter on partition column is enforced. |
 | [`timestamp_precision`](session-usage.md#timestamp_precision) | varchar | 生效 | `MILLISECONDS` | 部署 `hive.timestamp-precision` | Precision for timestamp columns in Hive tables. Possible values: [MILLISECONDS, MICROSECONDS, NANOSECONDS] |
 
 ## Iceberg
