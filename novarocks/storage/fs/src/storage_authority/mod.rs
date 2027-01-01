@@ -90,7 +90,10 @@ pub enum AuthorityCapabilityPath {
         provider: crate::AliyunEcsRamRoleConfig,
     },
     /// Acquire through the configured ECS role of a static catalog.
-    DeploymentEcs(CatalogCredentialPurpose),
+    DeploymentEcs {
+        purpose: CatalogCredentialPurpose,
+        identity: crate::EcsStorageIdentity,
+    },
     /// Renew through the credentials endpoint the server advertised. The URL is
     /// never constructed by the client from a canonical spec path.
     CredentialsEndpoint {
@@ -142,7 +145,7 @@ impl AuthorityCapabilityPath {
             | Self::LoadTableDelegation { routing, .. } => Some(routing),
             Self::DeploymentRestRoute(path) => Some(path.routing()),
             Self::NodeLocalProvider { .. }
-            | Self::DeploymentEcs(_)
+            | Self::DeploymentEcs { .. }
             | Self::InProcessProvider(_)
             | Self::SeededWithoutRenewal { .. } => None,
         }
@@ -157,7 +160,7 @@ impl AuthorityCapabilityPath {
             | Self::LoadTableDelegation { principal, .. } => Some(principal),
             Self::DeploymentRestRoute(_)
             | Self::NodeLocalProvider { .. }
-            | Self::DeploymentEcs(_)
+            | Self::DeploymentEcs { .. }
             | Self::InProcessProvider(_)
             | Self::SeededWithoutRenewal { .. } => None,
         }

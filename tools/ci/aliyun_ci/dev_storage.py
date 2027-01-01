@@ -95,12 +95,21 @@ def prepare_guest(config, ecs, opening, instance_id, execute_command, *, unmount
         args['layout'] = binding.SYSTEM_TOOLS
     if 'disk_owner' in opening:
         args.update(volume=opening['volume'], initial_uuid=opening['work_disk']['uuid'])
+    if 'grow_to_gib' in opening:
+        if (unmount or 'disk_owner' not in opening or not opening['volume']
+                or disk['Size'] != opening['grow_to_gib']):
+            raise ValueError('requested work disk capacity is not yet visible; retry dev-resize with the same target')
+        args['grow'] = True
     if unmount:
         if 'disk_owner' not in opening or not opening['volume']:
             raise ValueError('unmount requires the original retained volume receipt')
         args['unmount'] = True
     repo = Path(__file__).resolve().parents[3]
-    script = subprocess.check_output(['git', '-C', repo, 'show', opening['preparation_sha']
+    # A long-lived volume can need new mount logic while its workload stays pinned.
+    revision = opening['preparation_sha']
+    if 'disk_owner' in opening:
+        revision = config.data.get('storage_sha', revision)
+    script = subprocess.check_output(['git', '-C', repo, 'show', revision
                                       + ':tools/ci/aliyun_ci/image/dev-storage.py']).decode()
     payload = base64.b64encode(json.dumps(args).encode()).decode()
     if 'disk_owner' in opening:
@@ -113,7 +122,7 @@ def prepare_guest(config, ecs, opening, instance_id, execute_command, *, unmount
         guard = recovery_guard(disk['DiskId'], args['initial_uuid'])
     result = execute_command(storage_command(payload, script, guard),
                              'unmount-storage' if unmount else 'task-storage')
-    return {'disks': disks, 'layout': json.loads(result)}
+    return {'disks': disks, 'layout': json.loads(result), 'storage_sha': revision}
 
 
 def legacy_data_disk(template, bound, expected, disks):
