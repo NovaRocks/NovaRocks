@@ -196,6 +196,7 @@ fn hive_reference_keeps_the_prepared_schema_and_typed_expectations() -> Result<(
     for (name, count, named) in [
         ("hive_reference_orders.sql", 10, 6..=10),
         ("hive_flat_orders.sql", 7, 5..=6),
+        ("hive_partition_projection.sql", 3, 3..=3),
         ("hive_selected_partitions.sql", 6, 4..=6),
     ] {
         let path = suite.sql_dir.join(name);

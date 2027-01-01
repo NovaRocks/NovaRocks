@@ -92,3 +92,7 @@ test "$primary" -eq 0 && test "$cleanup" -eq 0
   退出时收回回执，核对已发布的库存与 HMS 身份，再删除本轮登记和独占前缀。
   若发现变化，保留差异与现场。各次回收记录位于 `cleanup-*/`，
   `cleaned.json` 表示回收完成。不要删除共享项目、共享桶或其他轮次的库。
+
+## 投影分区
+
+两个目录各有一张 `projected_orders`。生产脚本只登记表、四个分区列和投影参数，回读时核对 HMS 的分区名列表为空。Parquet 只放到 `projected/cn/03/2024/02/29/a/`。首个目录的两行金额为 11、24，命名目录为 110、240。租户 b 没有对象。[独立预期](../../correctness/hive/result/hive_partition_projection.result) 分别校验步长与补零、UTC 闰日和缺失目录。此用例继承 Hive 套件的显式运行条件。

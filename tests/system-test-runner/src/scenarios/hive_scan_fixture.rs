@@ -260,6 +260,24 @@ fn descriptor(id: u8, path: &str, cols: &[(&str, &str)], parquet: bool) -> Vec<u
 }
 
 pub(super) fn table(cols: &[(&str, &str)], keys: &[(&str, &str)], managed: bool) -> Reply {
+    table_with(cols, keys, managed, None)
+}
+
+pub(super) fn table_with(
+    cols: &[(&str, &str)],
+    keys: &[(&str, &str)],
+    managed: bool,
+    properties: Option<&[(&str, &str)]>,
+) -> Reply {
+    let mut parameters = Vec::new();
+    if let Some(p) = properties {
+        parameters.extend([13, 0, 9, 11, 11]);
+        parameters.extend((p.len() as i32).to_be_bytes());
+        for (k, v) in p {
+            parameters.extend(text(k));
+            parameters.extend(text(v));
+        }
+    }
     let call = [
         header("get_table_req", 1, 2),
         vec![12, 0, 1],
@@ -276,8 +294,14 @@ pub(super) fn table(cols: &[(&str, &str)], keys: &[(&str, &str)], managed: bool)
         vec![12, 0, 0, 12, 0, 1],
         field(1, "items"),
         field(2, "sales"),
-        descriptor(7, "s3://warehouse/sales", cols, keys.is_empty()),
+        descriptor(
+            7,
+            "s3://warehouse/sales",
+            cols,
+            keys.is_empty() || properties.is_some(),
+        ),
         columns(8, keys),
+        parameters,
         field(
             12,
             if managed {

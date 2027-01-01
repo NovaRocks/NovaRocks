@@ -38,8 +38,8 @@ sys.path.insert(0, str(HERE.parent))
 import object_store as store
 
 ROWS = {
-    "hive": [[[3, None], [3, None], [8, "NULL"]], [[1, 7]], [[1, 10], [2, 25]], [[1, 2]]],
-    "hive_named": [[[30, "named"], [80, None]], [[1, 70]], [[1, 100], [2, 250], [3, 50]], [[1, 20]]],
+    "hive": [[[3, None], [3, None], [8, "NULL"]], [[1, 7]], [[1, 10], [2, 25]], [[1, 2]], [[1, 11], [2, 24]]],
+    "hive_named": [[[30, "named"], [80, None]], [[1, 70]], [[1, 100], [2, 250], [3, 50]], [[1, 20]], [[1, 110], [2, 240]]],
 }
 
 
@@ -79,7 +79,8 @@ def definition(run, service=None):
             ("2025-12-31", "orc", root + "/orders/old"),
             ("2026-01-01", "parquet", f"s3a://novarocks/{prefix}/run-17"),
             ("refunds", "iceberg", root + "/refunds"),
-        ], records):
+            ("projected_orders", "parquet", root + "/projected/cn/03/2024/02/29/a"),
+        ], records, strict=True):
             files[name] = {"format": fmt, "location": location, "rows": rows}
         catalogs[alias] = {"catalog": "hive" if alias == "hive" else "nrh_" + run,
                            "location": root, "files": files}

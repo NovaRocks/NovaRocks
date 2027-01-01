@@ -17,6 +17,11 @@ fn partition_defaults_and_positive_integer_limits_are_catalog_local() {
             && !default.require_filter
             && default.filter_schemas.is_empty()
     );
+    assert!(default.partitions.projection);
+    values.insert(PROJECTION.into(), "unknown".into());
+    assert!(Config::parse(&values, true).is_err());
+    values.insert(PROJECTION.into(), "false".into());
+    assert!(!Config::parse(&values, false).unwrap().partitions.projection);
     for key in [SCAN, EAGER, COMPACT] {
         for n in ["0", "-1", "2147483648", "1.5"] {
             values.insert(key.into(), n.into());

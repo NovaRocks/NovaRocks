@@ -48,3 +48,6 @@ primary = "trino.interop"
 
 [case_functions.hive_partition_constraints]
 primary = "optimizer.predicate"
+
+[case_functions.hive_partition_projection]
+primary = "catalog.planning"
