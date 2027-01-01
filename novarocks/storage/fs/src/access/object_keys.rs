@@ -6,7 +6,8 @@
 
 use super::{
     BoundFile, FileCancellation, FileError, FileResult, FsListEntry, FsListStream, FsLocation,
-    FsScheme, ObjectStoreEndpointIdentity, map_opendal_error, object_store_signing::invalid,
+    FsScheme, ObjectStoreEndpointIdentity, S3Archive, map_opendal_error,
+    object_store_signing::invalid,
 };
 use http::{Method, Request, Response, StatusCode, Uri};
 use opendal::{
@@ -14,7 +15,7 @@ use opendal::{
     OperationContext, Operator,
     options::ListOptions,
     raw::{
-        OpList, Service,
+        OpList, Service, Timestamp,
         oio::{self, List},
         percent_encode_path,
     },
@@ -158,6 +159,18 @@ pub(super) fn list(
                 location: format!("{root}{}", entry.path()),
                 size: entry.metadata().content_length(),
                 is_dir: entry.metadata().is_dir(),
+                modified_ms: entry
+                    .metadata()
+                    .last_modified()
+                    .map(|t| t.into_inner().as_millisecond()),
+                archive: entry.metadata().user_metadata().and_then(|values| {
+                    let restored = values.get("restore-expiry").is_some();
+                    match values.get("archive")? {
+                        "GLACIER" => Some(S3Archive::Glacier { restored }),
+                        "DEEP_ARCHIVE" => Some(S3Archive::DeepArchive { restored }),
+                        _ => None,
+                    }
+                }),
             };
             Ok(Some((file, entries)))
         }
@@ -170,12 +183,14 @@ struct ListObjects {
     target: Arc<str>,
     prefix: String,
     recursive: bool,
+    s3: bool,
 }
 pub(super) fn pages(
     ctx: &OperationContext,
     target: Arc<str>,
     absolute: &str,
     args: OpList,
+    s3: bool,
 ) -> opendal::Result<oio::Lister> {
     let prefix = absolute.strip_prefix('/').unwrap_or_default().to_owned();
     Ok(Box::new(oio::PageLister::new(ListObjects {
@@ -183,6 +198,7 @@ pub(super) fn pages(
         target,
         prefix,
         recursive: args.recursive(),
+        s3,
     })))
 }
 
@@ -202,6 +218,14 @@ struct Page {
 struct Object {
     key: String,
     size: u64,
+    last_modified: Option<String>,
+    storage_class: Option<String>,
+    restore_status: Option<RestoreStatus>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct RestoreStatus {
+    restore_expiry_date: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -223,7 +247,11 @@ impl oio::PageList for ListObjects {
             query.push_str("&continuation-token=");
             query.push_str(&percent_encode_path(&ctx.token));
         }
-        let request = Request::get(query)
+        let mut request = Request::get(query);
+        if self.s3 {
+            request = request.header("x-amz-optional-object-attributes", "RestoreStatus");
+        }
+        let request = request
             .body(Buffer::new())
             .map_err(|_| invalid("invalid ListObjectsV2 request"))?;
         let response = self.ctx.http_transport().send(request).await?;
@@ -288,7 +316,27 @@ impl oio::PageList for ListObjects {
             let metadata = if key.ends_with('/') {
                 MetadataBuilder::dir()
             } else {
-                MetadataBuilder::file(object.size)
+                let mut metadata = MetadataBuilder::file(object.size);
+                if let Some(modified) = object.last_modified {
+                    metadata.last_modified(modified.parse::<Timestamp>()?);
+                }
+                // This private lister builds the metadata from the service XML.
+                // It never accepts user-provided object metadata as archive facts.
+                if self.s3
+                    && let Some(class @ ("GLACIER" | "DEEP_ARCHIVE")) =
+                        object.storage_class.as_deref()
+                {
+                    let mut archive = vec![("archive".to_owned(), class.to_owned())];
+                    if let Some(expiry) = object.restore_status.and_then(|s| s.restore_expiry_date)
+                    {
+                        archive.push((
+                            "restore-expiry".to_owned(),
+                            expiry.parse::<Timestamp>()?.to_string(),
+                        ));
+                    }
+                    metadata.user_metadata(archive);
+                }
+                metadata
             };
             entries.push(oio::Entry::with(key, metadata.build()));
         }

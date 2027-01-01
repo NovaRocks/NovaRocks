@@ -45,6 +45,16 @@ async fn install(
     endpoint: &str,
     key: &str,
 ) -> RoleStorage {
+    install_protocol(resources, role, endpoint, key, None).await
+}
+
+async fn install_protocol(
+    resources: &FsAccessResources,
+    role: ClusterRole,
+    endpoint: &str,
+    key: &str,
+    protocol: Option<&str>,
+) -> RoleStorage {
     let mut deployment = prepare_s3_deployment(S3DeploymentInput {
         role,
         enabled: true,
@@ -52,9 +62,9 @@ async fn install(
         rest_signing: false,
         endpoint: Some(endpoint),
         region: Some("us-east-1"),
-        protocol: None,
+        protocol,
         path_style_access: Some(true),
-        cross_region_access: Some(true),
+        cross_region_access: Some(protocol.is_none()),
         auth_type: None,
         iam_role: None,
         role_session_name: None,
@@ -392,4 +402,91 @@ fn installed_ecs_provider_survives_clones_but_not_a_role_reinstall() {
     let original = EcsStorageIdentity::new(role.clone());
     assert_eq!(original, original.clone());
     assert_ne!(original, EcsStorageIdentity::new(role));
+}
+
+#[tokio::test]
+async fn archive_status_follows_each_listed_s3_object_across_pages_only() {
+    use novarocks_fs::S3Archive::{DeepArchive, Glacier};
+    for protocol in [None, Some("oss")] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let storage = install_protocol(
+            &resources(),
+            ClusterRole::Coordinator,
+            &endpoint,
+            "listing",
+            protocol,
+        )
+        .await;
+        let server = async move {
+            for (index, contents) in [
+                "<Contents><Key>p//first</Key><Size>7</Size><LastModified>2024-01-01T00:00:00.012Z</LastModified><StorageClass>DEEP_ARCHIVE</StorageClass><RestoreStatus><IsRestoreInProgress>true</IsRestoreInProgress></RestoreStatus></Contents>",
+                "<Contents><Key>p/second</Key><Size>11</Size><LastModified>2024-01-01T00:00:01Z</LastModified><StorageClass>GLACIER</StorageClass><RestoreStatus><IsRestoreInProgress>false</IsRestoreInProgress><RestoreExpiryDate>2024-02-01T00:00:00Z</RestoreExpiryDate></RestoreStatus></Contents><Contents><Key>p/third</Key><Size>5</Size><LastModified>2024-01-02T00:00:00Z</LastModified><StorageClass>GLACIER_IR</StorageClass></Contents>",
+            ].into_iter().enumerate() {
+                let (socket, headers) = receive(&listener).await;
+                assert_eq!(headers.contains("continuation-token=next"), index==1);
+                assert_eq!(headers.to_ascii_lowercase().contains("x-amz-optional-object-attributes: restorestatus"),protocol.is_none());
+                if protocol.is_none(){
+                    assert!(headers.lines().any(|line|line.to_ascii_lowercase().starts_with("authorization:")&&line.contains("x-amz-optional-object-attributes")));
+                }
+                let next=if index==0 {"<NextContinuationToken>next</NextContinuationToken>"} else {""};
+                let xml=format!("<ListBucketResult><IsTruncated>{}</IsTruncated>{contents}{next}</ListBucketResult>",index==0);
+                reply(socket,"200 OK","",&xml).await;
+            }
+        };
+        let client = async {
+            let r = request();
+            let cancel = FileCancellation::from_connector_request(&r);
+            let prefix = if protocol.is_some() {
+                "oss://one/p"
+            } else {
+                "s3a://one/p"
+            };
+            let listed = storage
+                .list(&r, prefix, true, &cancel)
+                .await
+                .unwrap()
+                .try_collect::<Vec<_>>()
+                .await
+                .unwrap();
+            let actual = listed
+                .into_iter()
+                .map(|item| item.into_parts())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                actual,
+                vec![
+                    (
+                        format!("{prefix}//first"),
+                        7,
+                        false,
+                        Some(1_704_067_200_012),
+                        protocol
+                            .is_none()
+                            .then_some(DeepArchive { restored: false })
+                    ),
+                    (
+                        format!("{prefix}/second"),
+                        11,
+                        false,
+                        Some(1_704_067_201_000),
+                        protocol.is_none().then_some(Glacier { restored: true })
+                    ),
+                    (
+                        format!("{prefix}/third"),
+                        5,
+                        false,
+                        Some(1_704_153_600_000),
+                        None
+                    ),
+                ]
+            );
+        };
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            futures::future::join(server, client),
+        )
+        .await
+        .unwrap();
+    }
 }

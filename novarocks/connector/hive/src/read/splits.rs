@@ -179,7 +179,7 @@ fn files(
             let mut entries = listing.storage.list(&request, directory, false, &stop).await?;
             while let Some(entry) = entries.next().await {
                 stop.check()?;
-                let (path, size, is_dir) = entry?.into_parts();
+                let (path, size, is_dir, _, _) = entry?.into_parts();
                 if !is_dir && size > 0 && visible(&root, &path) {
                     yield File { path, size, start: 0, partition: selected.clone() };
                 }
