@@ -764,6 +764,13 @@ pub struct RuntimeFilterTerminalSectionBounds {
 }
 
 pub struct RuntimeFilterObservationEmitter {
+    // Observe an already held scan. A remote producer need not reside on
+    // every consumer, especially on the aggregating node.
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) test_controls: std::sync::OnceLock<(
+        novarocks_execution_types::QueryExecutionId,
+        std::sync::Weak<crate::test_controls::RpcTestControls>,
+    )>,
     store: Arc<RuntimeFilterObservationStore>,
     observer: Option<Arc<dyn WorkerRuntimeFilterEventObserver>>,
 }
@@ -774,6 +781,8 @@ impl RuntimeFilterObservationEmitter {
         observer: Option<Arc<dyn WorkerRuntimeFilterEventObserver>>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            #[cfg(novarocks_dev_controls)]
+            test_controls: Default::default(),
             store: Arc::new(RuntimeFilterObservationStore::from_install(install)),
             observer,
         })
@@ -845,6 +854,25 @@ impl WorkerRuntimeFilterEventObserver for RuntimeFilterObservationEmitter {
             return;
         }
         self.store.fold(&event);
+        #[cfg(novarocks_dev_controls)]
+        if let WorkerRuntimeFilterEvent::LiveSubscriptionTerminal {
+            identity,
+            terminal: LiveTerminal::Completed,
+            retained_version: Some(_),
+        } = &event
+            && let Some((execution, controls)) = self.test_controls.get()
+            && let Some(controls) = controls.upgrade()
+            && controls.has_claimed_split_hold(*execution)
+        {
+            let query = execution.query_id();
+            let task = identity.task_key();
+            tracing::info!(
+                execution_id=%format_args!("{}:{}:{}",query.high(),query.low(),execution.attempt_id().get()),
+                channel=identity.channel().channel_id().get(), binding=identity.consumer_binding_id().get(),
+                task=%format_args!("{:x}:{:x}",task.high(),task.low()),
+                "{}", novarocks_observation_markers::RF_MEMBERSHIP_READY
+            );
+        }
         self.notify(event);
     }
 }

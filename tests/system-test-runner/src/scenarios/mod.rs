@@ -33,6 +33,7 @@ mod glue_native_maintenance;
 mod glue_native_publication;
 mod hive_cache_flush;
 mod hive_catalog_discovery;
+mod hive_dynamic_open;
 mod hive_file_discovery;
 mod hive_hidden_access;
 mod hive_hms;
@@ -227,6 +228,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<hive_temporal_files::HiveTemporalFiles>::default());
     scenarios.push(Box::<hive_parquet_scan::HiveParquetScan>::default());
     scenarios.push(Box::<hive_metadata_queries::MetadataQueries>::default());
+    scenarios.push(Box::<hive_dynamic_open::DynamicOpen>::default());
     scenarios.push(Box::<hive_partition_access::HivePartitionAccess>::default());
     scenarios.push(Box::<hive_partition_projection::HivePartitionProjection>::default());
     scenarios.push(Box::<hive_partition_requests::HivePartitionRequests>::default());

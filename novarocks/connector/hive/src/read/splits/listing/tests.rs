@@ -232,8 +232,16 @@ async fn only_exclusions_before_the_detail_batch_reduce_the_scan_count() {
         current.send_replace(exact);
         let next = details.try_next().await;
         if !early && limit == 2 {
-            assert!(
-                matches!(next, Err(e) if e == Error::hive_partition_limit("sales", "orders", 2))
+            use novarocks_failure_types::{
+                FailureProjection, connector_reason::HIVE_EXCEEDED_PARTITION_LIMIT,
+            };
+            let Err(error) = next else {
+                panic!("the third metadata pull must exceed the partition limit");
+            };
+            assert_eq!(error.failure_fact().reason(), HIVE_EXCEEDED_PARTITION_LIMIT);
+            assert_eq!(
+                error.public_failure_detail(),
+                Some("Query over table 'sales.orders' can potentially read more than 2 partitions")
             );
         } else {
             assert_eq!(next.unwrap().unwrap().name, "p=3");
