@@ -39,6 +39,8 @@ CREATE TABLE append_rename (id INT, old_name STRING)
 TBLPROPERTIES ('file.format' = 'parquet', 'write-only' = 'true');
 INSERT INTO append_rename VALUES (1, 'before-a'), (2, 'before-b');
 
+CALL {{CATALOG}}.sys.create_tag(table => '{{DATABASE}}.append_rename', tag => 'before_rename');
+
 CREATE TABLE split_scale (id BIGINT, shard INT) PARTITIONED BY (shard)
 TBLPROPERTIES ('file.format' = 'parquet', 'write-only' = 'true');
 INSERT INTO split_scale SELECT id, CAST(id % 32 AS INT) FROM range(4096);

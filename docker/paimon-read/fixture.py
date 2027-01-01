@@ -35,6 +35,7 @@ import io
 import json
 import os
 import re
+from datetime import datetime, timezone
 import shlex
 import subprocess
 import sys
@@ -656,6 +657,9 @@ def validate_layout(output_dir, stage, markers, formats):
     elif previous and previous["rename"] != rename:
         raise FixtureError("append_rename changed before the schema barrier")
     markers["rename"] = rename
+    if (formats["history"].get("id") != rename["snapshot"]["snapshot_id"]
+            or formats["history"].get("schema") != rename["snapshot"]["schema_id"]):
+        raise FixtureError("before_rename tag does not retain the unchanged snapshot")
 
     check_changes(stage, file_map(markers, "orders_change"),
                   file_map(previous, "orders_change") if previous else {}, formats["change_rows"])
@@ -1051,6 +1055,7 @@ def inspect_object_formats(
     manifest_codecs: dict[str, set[str]] = {}
     inspected: list[dict[str, str]] = []
     rename_schemas, order_copies, sequence_rows = {}, {}, {}
+    history = {}
     change_rows, stripes, wide_chunks = {}, {}, {}
     for item in objects:
         key = str(item["key"])
@@ -1061,6 +1066,11 @@ def inspect_object_formats(
         if table == "append_rename" and re.fullmatch(r"schema-[0-9]+", basename):
             schema = json.loads(read_remote_object(runtime, warehouse_uri, key))
             rename_schemas[basename[7:]] = schema["fields"]
+        if table == "append_rename" and key.endswith("/tag/tag-before_rename"):
+            tag = json.loads(read_remote_object(runtime, warehouse_uri, key))
+            sec, ms = divmod(tag["timeMillis"], 1000)
+            instant = datetime.fromtimestamp(sec, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            history = {"id": tag["id"], "schema": tag["schemaId"], "instant": f"{instant}.{ms:03d}"}
         if table == "mixed_append" and basename.endswith(".orc"):
             import pyarrow.orc as orc
             data = orc.ORCFile(io.BytesIO(read_remote_object(runtime, warehouse_uri, key)))
@@ -1159,6 +1169,7 @@ def inspect_object_formats(
         },
         "inspected": inspected,
         "rename_schemas": rename_schemas, "order_copies": order_copies,
+        "history": history,
         "wide_chunks": wide_chunks,
         "sequence_rows": sequence_rows, "change_rows": change_rows, "orc": stripes,
     }

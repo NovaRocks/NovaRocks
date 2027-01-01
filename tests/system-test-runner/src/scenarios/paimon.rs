@@ -89,11 +89,13 @@ mod cache;
 mod pushdown;
 mod read_faults;
 mod scan_quota;
+mod system_tables;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(PaimonCatalogDiscovery),
         Box::new(pushdown::Pushdown),
+        Box::new(system_tables::SystemTables),
         Box::new(read_faults::Faults::default()),
         Box::new(PaimonReadData::default()),
         Box::new(PaimonSnapshotAndSchema::default()),
@@ -474,6 +476,7 @@ impl Scenario for PaimonSnapshotAndSchema {
                     "Paimon rename changed prior rows at {stage}"
                 );
             }
+            system_tables::history(&mut control, CATALOG, &owned.root)?;
             context.remaining("read Paimon schema after external fixture advance")?;
             let evolved: Vec<(i64, String, Option<String>)> = control
                 .execute(format!(
