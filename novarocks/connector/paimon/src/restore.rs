@@ -37,6 +37,8 @@ fn check(
     split: &PaimonSplit,
     installation: &Installation,
 ) -> Result<(), Error> {
+    view.columns()?;
+    crate::read_layout::admit_split(&split.unit)?;
     let recipe = &view.recipe;
     if view.id != split.id
         || view.snapshot_id() != Some(split.snapshot_id())
@@ -87,11 +89,32 @@ pub fn open(
     view: &PaimonReadView,
     split: &PaimonSplit,
 ) -> Result<Batches, Error> {
+    Ok(start(installation, request, ranges, budget, view, split)?.0)
+}
+
+pub(crate) fn start(
+    installation: &Arc<Installation>,
+    request: ConnectorRequestContext,
+    ranges: FileRangeBinding,
+    budget: &ReaderBudget,
+    view: &PaimonReadView,
+    split: &PaimonSplit,
+) -> Result<(Batches, crate::file_io::ManagedIo), Error> {
     request.original_operation_control().check_active()?;
     check(view, split, installation)?;
     let io = installation.open(request, Some(ranges))?;
     let table = view.table(installation, &io)?;
-    let builder = view.builder(&table)?;
+    let mut builder = view.builder(&table)?;
+    let max = view
+        .recipe
+        .schema
+        .core_options()
+        .parquet_row_group_max_inflight_bytes()
+        .map_err(sdk_error)?;
+    let row_groups = paimon::arrow::ReadBudget::new(1, max).map_err(sdk_error)?;
+    builder.with_parquet_read_budget(Arc::new(
+        row_groups.with_resources(budget.context().clone()),
+    ));
     let reader = builder
         .new_read()
         .map_err(sdk_error)?
@@ -99,5 +122,5 @@ pub fn open(
     let batches = reader
         .to_arrow(std::slice::from_ref(split.unit.as_ref()))
         .map_err(sdk_error)?;
-    Ok(batches.map(|result| result.map_err(sdk_error)).boxed())
+    Ok((batches.map(|result| result.map_err(sdk_error)).boxed(), io))
 }

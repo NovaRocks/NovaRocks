@@ -46,10 +46,10 @@ pub(crate) struct FrozenReadView {
 }
 
 #[derive(Clone)]
-pub(super) struct Binding {
-    pub(super) key: LocalConnectorBindingKey,
-    pub(super) reader: ConnectorIdentity,
-    pub(super) view: FrozenReadView,
+pub(crate) struct Binding {
+    pub(crate) key: LocalConnectorBindingKey,
+    pub(crate) reader: ConnectorIdentity,
+    pub(crate) view: FrozenReadView,
 }
 
 fn invalid() -> Error {

@@ -231,21 +231,8 @@ impl PaimonReadView {
         Ok(table.copy_with_pinned_snapshot(r.snapshot.as_ref()))
     }
     pub(crate) fn builder<'a>(&self, table: &'a Table) -> Result<ReadBuilder<'a>, Error> {
-        let mut builder = table.new_read_builder();
-        let names = self
-            .projection()
-            .iter()
-            .map(|id| {
-                self.recipe
-                    .schema
-                    .fields()
-                    .iter()
-                    .find(|f| f.id() == *id)
-                    .map(|f| f.name())
-                    .ok_or_else(invalid)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        builder.with_projection(&names).map_err(sdk_error)?;
-        Ok(builder)
+        // Keep every predicate input in the SDK batch. Only the page
+        // boundary selects output channels until projection is negotiated.
+        Ok(table.new_read_builder())
     }
 }

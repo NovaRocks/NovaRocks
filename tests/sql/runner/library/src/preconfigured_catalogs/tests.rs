@@ -45,7 +45,7 @@ fn hms_preconfiguration_writes_the_trino_catalog_type_for_both_roles() {
     let catalogs = FixtureCatalogs::prepare(
         BTreeSet::from([CatalogPurpose::Hms]),
         Some(&endpoints),
-        None,
+        (None, None),
         &config,
         &CatalogFacts::default(),
         &BTreeMap::new(),
@@ -137,7 +137,7 @@ fn mysql_only_batch_installs_the_host_endpoint_in_both_roles_without_storage() {
     let catalogs = FixtureCatalogs::prepare(
         BTreeSet::from([CatalogPurpose::MySql]),
         None,
-        Some(&mysql),
+        (Some(&mysql), None),
         &RunnerConfig::default(),
         &CatalogFacts::default(),
         &BTreeMap::new(),
@@ -158,4 +158,47 @@ fn mysql_only_batch_installs_the_host_endpoint_in_both_roles_without_storage() {
             .to_string()
             .contains("test-credential-canary")
     );
+}
+
+#[test]
+fn paimon_only_requires_rest_for_a_mixed_join() {
+    let m = crate::SuiteManifest::parse(
+        r#"
+[case_conditions.scan]
+catalogs=["paimon"]
+[case_conditions.cross]
+catalogs=["paimon","ice_rest"]
+"#,
+    )
+    .unwrap();
+    assert!(
+        !m.requirements(Path::new("suite.toml"), "scan")
+            .requires_rest()
+    );
+    assert!(
+        m.requirements(Path::new("suite.toml"), "cross")
+            .requires_rest()
+    );
+    let p = Publication {
+        digest: "receipt".into(),
+        warehouse: "s3://bucket/warehouse".into(),
+        endpoint: "http://localhost:9000".into(),
+        region: "us-east-1".into(),
+        access: "example-access".into(),
+        secret: "example-secret".into(),
+    };
+    let catalogs = FixtureCatalogs::prepare(
+        BTreeSet::from([CatalogPurpose::Paimon]),
+        None,
+        (None, Some(&p)),
+        &RunnerConfig::default(),
+        &CatalogFacts::default(),
+        &BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    let (roles, env) = catalogs.launch_inputs();
+    assert_eq!(roles.catalogs.len(), 2);
+    assert_eq!(env.fe["PAIMON_ACCESS"], env.be["PAIMON_ACCESS"]);
+    assert!(!catalogs.evidence().to_string().contains("example-secret"));
 }
