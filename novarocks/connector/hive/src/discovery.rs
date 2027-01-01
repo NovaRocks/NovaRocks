@@ -136,9 +136,19 @@ impl Binding {
         let mut columns = Vec::new();
         if let Some(p) = projection.columns {
             columns = creation.reserve(self.columns.len())?;
+            // Unsupported data fields can be absent from the displayed schema.
+            // Compare the original HMS ordinal, not the result position.
+            let file = self
+                .original
+                .storage
+                .as_ref()
+                .and_then(|s| s.columns.as_deref());
             for c in self.columns {
+                let partition = self.metadata_table.is_none()
+                    && file.is_some_and(|fields| c.ordinal >= fields.len());
                 creation.work(1)?;
                 columns.push(DiscoveredColumn {
+                    extra_info: partition.then_some("partition key"),
                     name: DiscoveredColumn::copy_text(&c.name, creation)?,
                     data_type: p
                         .data_type

@@ -692,6 +692,7 @@ impl<V: CatalogViews> StatementSystemTableSource for CoordinatorSystemTableFacts
                         .work(1)
                         .map_err(novarocks_query::schema_creation::connector_schema_error)?;
                     columns.push(DiscoveredColumn {
+                        extra_info: None,
                         name: Arc::clone(&column.name),
                         data_type: projection.data_type.then(|| column.value_type.clone()),
                         nullable: column.value_type.nullable(),

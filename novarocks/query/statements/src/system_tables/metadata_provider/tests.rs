@@ -115,6 +115,7 @@ impl StatementSystemTableSource for Source {
         let columns = ["id", "secret"]
             .into_iter()
             .map(|name| DiscoveredColumn {
+                extra_info: None,
                 name: name.into(),
                 data_type: None,
                 nullable: false,

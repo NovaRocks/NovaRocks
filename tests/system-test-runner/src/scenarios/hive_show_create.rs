@@ -110,6 +110,11 @@ impl Checks {
         self.expect(
             &dates,
             "DESCRIBE accounting.sales.items",
+            &[json!(["ds", "date", "partition key", ""])],
+        )?;
+        self.expect(
+            &full,
+            r#"DESCRIBE accounting.sales."items$partitions""#,
             &[json!(["ds", "date", "", ""])],
         )?;
         for catalog in ["warehouse", "accounting"] {
