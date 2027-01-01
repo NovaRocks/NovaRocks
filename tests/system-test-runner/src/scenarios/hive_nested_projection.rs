@@ -200,7 +200,11 @@ impl Scenario for HiveNestedProjection {
             full.name = "unpruned".into();
             full.properties
                 .insert("hive.projection-pushdown-enabled".into(), "false".into());
-            vec![private, full]
+            let mut utc = shop.clone();
+            utc.name = "utc_hive".into();
+            utc.properties
+                .insert("hive.parquet.time-zone".into(), "UTC".into());
+            vec![private, full, utc]
         })?;
         let (wide, chunks) = siblings()?;
         for (key, bytes) in [
@@ -360,7 +364,7 @@ impl Scenario for HiveNestedProjection {
             )?;
             cx.action("restore map pairs and nullable repeated INT96 values without narrowing through epoch nanos");
             check(
-                "WITH SESSION shop.timestamp_precision='NANOSECONDS' SELECT seq,event IS NULL,event.times,attrs FROM shop.sales.items ORDER BY seq",
+                "WITH SESSION utc_hive.timestamp_precision='NANOSECONDS' SELECT seq,event IS NULL,event.times,attrs FROM utc_hive.sales.items ORDER BY seq",
                 vec![table_at(
                     &[
                         ("seq", "int"),

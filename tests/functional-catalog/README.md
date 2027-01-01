@@ -245,6 +245,7 @@ Connector metadata planning, admission, and scan preparation
 **System secondary**
 
 - `system-scenario:connector/hive-file-discovery` · [definition](../system-test-runner/src/scenarios/hive_file_discovery.rs)
+- `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
 - `system-scenario:connector/hive-temporal-files` · [definition](../system-test-runner/src/scenarios/hive_temporal_files.rs)
 - `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
@@ -326,6 +327,10 @@ Array construction, indexing, ordering, coercion, and value comparison
 - `sql-case:complex-type/single_expression_depth63_map`
 - `sql-case:function/concat_array_family`
 
+**System secondary**
+
+- `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
+
 ### `collection.lambda`
 
 Lambda binding and evaluation in higher-order collection functions
@@ -354,6 +359,10 @@ Map construction, lookup, key identity, and entry manipulation
 - `sql-case:complex-type/complex_map_subscript_access`
 - `sql-case:complex-type/map_null_values_lookup`
 - `sql-case:function/function_str_to_map`
+
+**System secondary**
+
+- `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
 
 ### `coordinator.lifecycle`
 
@@ -1678,6 +1687,7 @@ Object-store access and object read, write, and delete behavior
 
 **System secondary**
 
+- `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
 - `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
 - `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
@@ -1713,6 +1723,10 @@ Column demand and output layout through optimized relational plans
 - `sql-case:optimizer/oq1c_cte_receive_column_remap`
 - `sql-case:optimizer/oq1w_window_pruning`
 - `sql-case:optimizer/p8_boundary_schema_explain`
+
+**System secondary**
+
+- `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
 
 ### `optimizer.distribution`
 
@@ -2183,6 +2197,11 @@ ROW fields, nested structure, ordering, and type compatibility
 - `sql-case:complex-type/complex_struct_uppercase`
 - `sql-case:complex-type/row_projection`
 - `sql-case:complex-type/temporal_nested_grouping`
+- `sql-case:hive/hive_nested_projection`
+
+**System primary**
+
+- `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
 
 ### `rpc.ingress`
 

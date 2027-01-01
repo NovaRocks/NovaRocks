@@ -204,6 +204,7 @@
 | `hive.parquet.writer.block-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.parquet.writer.page-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.partition-projection-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Enable AWS Athena partition projection |
+| `hive.projection-pushdown-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Read only required fields from a row type |
 | `hive.query-partition-filter-required` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Require a partition column filter |
 | `hive.query-partition-filter-required-schemas` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Schemas requiring a partition filter when enabled |
 | `hive.recursive-directories` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Read nested directories under Hive table and partition locations |
