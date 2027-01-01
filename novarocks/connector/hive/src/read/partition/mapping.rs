@@ -9,7 +9,7 @@ pub(super) fn sources(
     columns: &[FieldRead],
     fields: &[Field],
     by_name: bool,
-) -> Result<BTreeMap<usize, Scalar>, Error> {
+) -> Result<BTreeMap<usize, HiveType>, Error> {
     let mut index = BTreeMap::new();
     if by_name {
         let names = columns
@@ -30,7 +30,7 @@ pub(super) fn sources(
     }
     let mut sources = BTreeMap::new();
     for column in columns {
-        let PhysicalType::File(target) = column.ty else {
+        let PhysicalType::File(target) = &column.ty else {
             continue;
         };
         let field = if by_name {
@@ -43,23 +43,38 @@ pub(super) fn sources(
             .hive_type
             .as_deref()
             .ok_or_else(|| bad_metadata("Missing Hive partition column type"))?;
-        // A timestamp read for a date or text coercer uses TIMESTAMP_NANOS.
-        let precision = match target {
-            Scalar::Timestamp(3) => "MILLISECONDS",
-            Scalar::Timestamp(6) => "MICROSECONDS",
-            _ => "NANOSECONDS",
-        };
-        let Some(source) = Scalar::parse(raw, precision)? else {
+        let Some(mut source) = HiveType::parse(raw, "NANOSECONDS")? else {
             return Err(Error::hive_partition_schema_mismatch());
         };
-        if source != target {
-            if !allowed(source, target) {
-                return Err(Error::hive_partition_schema_mismatch());
-            }
+        if !resolve(&mut source, target) {
+            return Err(Error::hive_partition_schema_mismatch());
+        }
+        if &source != target {
             sources.insert(column.ordinal, source);
         }
     }
     Ok(sources)
+}
+
+// Shared positions in partition STRUCTs must agree. Name-based matching
+// against a physical file is a separate step, after this check.
+fn resolve(source: &mut HiveType, target: &HiveType) -> bool {
+    use HiveType::{Array, Map, Row, Scalar as Primitive};
+    match (source, target) {
+        // A timestamp converted to text or date still reads at nanos.
+        (Primitive(from @ Scalar::Timestamp(_)), Primitive(to @ Scalar::Timestamp(_))) => {
+            *from = *to;
+            true
+        }
+        (Primitive(from), Primitive(to)) => from == to || allowed(*from, *to),
+        (Row(from), Row(to)) => from
+            .iter_mut()
+            .zip(to)
+            .all(|((a, x), (b, y))| a == b && resolve(x, y)),
+        (Array(from), Array(to)) => resolve(from, to),
+        (Map(k, v), Map(key, value)) => resolve(k, key) && resolve(v, value),
+        _ => false,
+    }
 }
 
 // Trino 484 HiveCoercionPolicy. Called only for different types.

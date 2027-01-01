@@ -54,13 +54,17 @@ pub(super) struct Selected {
     pub(super) name: String,
     pub(super) directory: Directory,
     pub(super) values: BTreeMap<usize, String>,
-    pub(super) sources: BTreeMap<usize, Scalar>,
+    pub(super) sources: BTreeMap<usize, HiveType>,
 }
 
 impl Selected {
     pub(super) fn heap_bytes(&self) -> usize {
         self.name.len()
-            + self.sources.len() * size_of::<(usize, Scalar)>()
+            + self
+                .sources
+                .values()
+                .map(|t| size_of::<(usize, HiveType)>() + t.heap_bytes())
+                .sum::<usize>()
             + self.directory.location().len()
             + self
                 .values

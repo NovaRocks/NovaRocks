@@ -23,19 +23,23 @@ fn projected_roots_are_unique_and_output_order_is_preserved() {
         paths: Vec::new(),
         name: "note".into(),
         ordinal: 0,
-        ty: PhysicalType::File(Scalar::String),
+        ty: PhysicalType::File(HiveType::Scalar(Scalar::String)),
     };
     let amount = FieldRead {
         paths: Vec::new(),
         name: "amount".into(),
         ordinal: 1,
-        ty: PhysicalType::File(Scalar::Bigint),
+        ty: PhysicalType::File(HiveType::Scalar(Scalar::Bigint)),
     };
     let p = Projection::bind(&schema, requested(&[note.clone(), amount.clone(), note])).unwrap();
     assert_eq!(p.leaves, [0, 1]);
     assert!(matches!(
         p.output.as_slice(),
-        [Output::File(1, _), Output::File(0, _), Output::File(1, _)]
+        [
+            Output::File(nested::Node::Leaf(1, _)),
+            Output::File(nested::Node::Leaf(0, _)),
+            Output::File(nested::Node::Leaf(1, _))
+        ]
     ));
     assert!(
         Projection::bind(&schema, requested(&[]))
@@ -45,7 +49,7 @@ fn projected_roots_are_unique_and_output_order_is_preserved() {
     );
     let wrong = FieldRead {
         paths: Vec::new(),
-        ty: PhysicalType::File(Scalar::Boolean),
+        ty: PhysicalType::File(HiveType::Scalar(Scalar::Boolean)),
         ..amount
     };
     assert!(Projection::bind(&schema, requested(&[wrong])).is_err());
@@ -165,13 +169,13 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
         paths: Vec::new(),
         name: "amount".into(),
         ordinal: 0,
-        ty: PhysicalType::File(Scalar::Bigint),
+        ty: PhysicalType::File(HiveType::Scalar(Scalar::Bigint)),
     };
     let note = FieldRead {
         paths: Vec::new(),
         name: "note".into(),
         ordinal: 1,
-        ty: PhysicalType::File(Scalar::String),
+        ty: PhysicalType::File(HiveType::Scalar(Scalar::String)),
     };
     for columns in [
         vec![],
@@ -269,20 +273,20 @@ fn exact_name_wins_and_missing_columns_retain_the_target_layout() {
             paths: Vec::new(),
             name: "amount".into(),
             ordinal: 1,
-            ty: PhysicalType::File(Scalar::Bigint),
+            ty: PhysicalType::File(HiveType::Scalar(Scalar::Bigint)),
         },
         FieldRead {
             paths: Vec::new(),
             name: "added".into(),
             ordinal: 3,
-            ty: PhysicalType::File(Scalar::Decimal(8, 2)),
+            ty: PhysicalType::File(HiveType::Scalar(Scalar::Decimal(8, 2))),
         },
     ];
     let by_name = Projection::bind(&schema, requested(&columns)).unwrap();
     assert_eq!(by_name.leaves, [2]);
     assert!(matches!(
         by_name.output[1],
-        Output::Missing(DataType::Decimal128(8, 2))
+        Output::File(nested::Node::Missing(DataType::Decimal128(8, 2)))
     ));
     let positional = Projection::bind(
         &schema,

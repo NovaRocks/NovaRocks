@@ -13,6 +13,7 @@ doctest = false
 [dependencies]
 anyhow.workspace = true
 arrow-array.workspace = true
+arrow-buffer.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 iana-time-zone.workspace = true

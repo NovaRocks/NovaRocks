@@ -17,7 +17,7 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
             paths: Vec::new(),
             name: "amount".into(),
             ordinal: 0,
-            ty: PhysicalType::File(Scalar::Bigint),
+            ty: PhysicalType::File(HiveType::Scalar(Scalar::Bigint)),
         }],
         row_count: "$rows".into(),
     };
@@ -95,7 +95,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
                 paths: Vec::new(),
                 ordinal,
                 name: name.into(),
-                ty: PhysicalType::File(Scalar::Bigint),
+                ty: PhysicalType::File(HiveType::Scalar(Scalar::Bigint)),
             })
             .collect(),
         row_count: "$rows".into(),

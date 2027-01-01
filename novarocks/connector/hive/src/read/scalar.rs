@@ -61,22 +61,34 @@ impl Leaf {
         &self,
         column: &ParquetLeafColumn,
         rows: usize,
+        minimum: i16,
         zone: Zone,
     ) -> Result<ArrayRef, Error> {
         let mut index = 0;
-        let values = (0..rows).map(|row| {
-            if self.definition > 0 && column.definitions[row] < self.definition {
-                return Ok(None);
-            }
-            let value = self.file.decode(&column.values, index, self.read, zone)?;
-            index += 1;
-            if self.read == self.target {
-                Ok(Some(value))
-            } else {
-                coercion::convert(value, self.target)
-            }
-        });
-        build(self.target, rows, values)
+        let count = if self.definition == 0 {
+            rows
+        } else {
+            column.definitions.len()
+        };
+        let values = (0..count)
+            .filter(|&row| minimum == 0 || column.definitions[row] >= minimum)
+            .map(|row| {
+                if self.definition > 0 && column.definitions[row] < self.definition {
+                    return Ok(None);
+                }
+                let value = self.file.decode(&column.values, index, self.read, zone)?;
+                index += 1;
+                if self.read == self.target {
+                    Ok(Some(value))
+                } else {
+                    coercion::convert(value, self.target)
+                }
+            });
+        let array = build(self.target, rows, values)?;
+        if array.len() != rows {
+            return Err(bad("Invalid Parquet leaf position count"));
+        }
+        Ok(array)
     }
 }
 
