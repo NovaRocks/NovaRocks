@@ -238,14 +238,23 @@ fn columns(id: u8, fields: &[(&str, &str)]) -> Vec<u8> {
     )
 }
 
-fn descriptor(id: u8, path: &str, cols: &[(&str, &str)], parquet: bool) -> Vec<u8> {
-    let (format, serde) = if parquet {
-        (
-            "parquet.MapredParquetInputFormat",
-            "parquet.serde.ParquetHiveSerDe",
-        )
-    } else {
-        ("orc.OrcInputFormat", "orc.OrcSerde")
+#[derive(Clone, Copy)]
+pub(super) enum Format {
+    Parquet,
+    Orc,
+    SymlinkParquet,
+    SymlinkOrc,
+}
+
+fn descriptor(id: u8, path: &str, cols: &[(&str, &str)], input: Format) -> Vec<u8> {
+    let format = match input {
+        Format::Parquet => "parquet.MapredParquetInputFormat",
+        Format::Orc => "orc.OrcInputFormat",
+        Format::SymlinkParquet | Format::SymlinkOrc => "SymlinkTextInputFormat",
+    };
+    let serde = match input {
+        Format::Parquet | Format::SymlinkParquet => "parquet.serde.ParquetHiveSerDe",
+        Format::Orc | Format::SymlinkOrc => "orc.OrcSerde",
     };
     [
         vec![12, 0, id],
@@ -268,6 +277,29 @@ pub(super) fn table_with(
     keys: &[(&str, &str)],
     managed: bool,
     properties: Option<&[(&str, &str)]>,
+) -> Reply {
+    let format = if keys.is_empty() || properties.is_some() {
+        Format::Parquet
+    } else {
+        Format::Orc
+    };
+    table_at(
+        cols,
+        keys,
+        managed,
+        properties,
+        "s3://warehouse/sales",
+        format,
+    )
+}
+
+pub(super) fn table_at(
+    cols: &[(&str, &str)],
+    keys: &[(&str, &str)],
+    managed: bool,
+    properties: Option<&[(&str, &str)]>,
+    location: &str,
+    format: Format,
 ) -> Reply {
     let mut parameters = Vec::new();
     if let Some(p) = properties {
@@ -294,12 +326,7 @@ pub(super) fn table_with(
         vec![12, 0, 0, 12, 0, 1],
         field(1, "items"),
         field(2, "sales"),
-        descriptor(
-            7,
-            "s3://warehouse/sales",
-            cols,
-            keys.is_empty() || properties.is_some(),
-        ),
+        descriptor(7, location, cols, format),
         columns(8, keys),
         parameters,
         field(
@@ -364,11 +391,28 @@ pub(super) fn partition(
     fields: &[(&str, &str)],
     parquet: bool,
 ) -> Vec<u8> {
+    partition_at(
+        value,
+        directory,
+        fields,
+        if parquet {
+            Format::Parquet
+        } else {
+            Format::Orc
+        },
+    )
+}
+pub(super) fn partition_at(
+    value: &str,
+    directory: &str,
+    fields: &[(&str, &str)],
+    format: Format,
+) -> Vec<u8> {
     [
         strings(1, &[value]),
         field(2, "sales"),
         field(3, "items"),
-        descriptor(6, directory, fields, parquet),
+        descriptor(6, directory, fields, format),
         field(9, "east"),
         vec![0],
     ]

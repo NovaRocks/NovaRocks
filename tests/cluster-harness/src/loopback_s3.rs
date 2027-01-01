@@ -171,6 +171,7 @@ impl LoopbackS3Fixture {
             authorized: Mutex::new(vec![config.access_key_id.clone()]),
             config,
             objects: Mutex::new(BTreeMap::new()),
+            denied_bucket: Mutex::new(None),
             remove_before_get: Mutex::new(None),
             requests: Mutex::new(Vec::new()),
             accepted_requests: AtomicU64::new(0),
@@ -262,6 +263,24 @@ impl LoopbackS3Fixture {
         Ok(())
     }
 
+    pub fn deny_bucket_for_test(&self, bucket: &str) {
+        *self.state.denied_bucket.lock().unwrap() = Some(bucket.to_owned());
+    }
+
+    pub fn archive_for_test(
+        &self,
+        bucket: &str,
+        key: &str,
+        archive: LoopbackS3Archive,
+    ) -> Result<()> {
+        let mut objects = self.state.objects.lock().unwrap();
+        objects
+            .get_mut(&object_id(bucket, key))
+            .context("cannot archive a missing test object")?
+            .archive = Some(archive);
+        Ok(())
+    }
+
     pub fn replace_object_for_test(&self, object: LoopbackS3Object) -> Result<()> {
         ensure!(
             !object.bucket.trim().is_empty() && !object.key.trim().is_empty(),
@@ -285,6 +304,7 @@ impl LoopbackS3Fixture {
         objects.insert(
             id,
             StoredObject {
+                archive: None,
                 bytes: object.bytes,
                 etag,
             },
@@ -307,13 +327,22 @@ struct SharedState {
     authorized: Mutex<Vec<String>>,
     config: LoopbackS3Config,
     objects: Mutex<BTreeMap<String, StoredObject>>,
+    denied_bucket: Mutex<Option<String>>,
     remove_before_get: Mutex<Option<String>>,
     requests: Mutex<Vec<LoopbackS3Request>>,
     accepted_requests: AtomicU64,
     active_connections: AtomicUsize,
 }
 
+/// Service-owned facts in the ListObjectsV2 response. Test GET permissions
+/// are controlled separately so a selection test can observe every mistake.
+#[derive(Clone, Copy)]
+pub enum LoopbackS3Archive {
+    Glacier { restored: bool },
+    DeepArchive { restored: bool },
+}
 struct StoredObject {
+    archive: Option<LoopbackS3Archive>,
     bytes: Vec<u8>,
     etag: String,
 }
@@ -785,6 +814,9 @@ fn dispatch_request(
     ordinal: u64,
 ) -> Result<Response> {
     let (bucket, key) = parse_s3_path(&request.path)?;
+    if state.denied_bucket.lock().unwrap().as_deref() == Some(bucket) {
+        return Ok(empty_response(403));
+    }
     if request.method == "GET"
         && (request.query.contains_key("list-type") || request.query.contains_key("prefix"))
     {
@@ -863,6 +895,7 @@ fn put_response(
     objects.insert(
         id,
         StoredObject {
+            archive: None,
             bytes: request.body.clone(),
             etag: etag.clone(),
         },
@@ -1017,8 +1050,16 @@ fn list_response(state: &SharedState, bucket: &str, request: &ParsedRequest) -> 
         .filter(|(id, _)| id.starts_with(&format!("{bucket}/{prefix}")) && id.as_str() > start_after_id.as_str())
         .map(|(id, object)| {
             let key = id.strip_prefix(&bucket_prefix).unwrap_or(id);
+            let (class,restored)=match object.archive{
+                None=>("STANDARD",false),
+                Some(LoopbackS3Archive::Glacier{restored})=>("GLACIER",restored),
+                Some(LoopbackS3Archive::DeepArchive{restored})=>("DEEP_ARCHIVE",restored),
+            };
+            let restore=if restored && request.headers.get("x-amz-optional-object-attributes").is_some_and(|v|v=="RestoreStatus") {
+                "<RestoreStatus><IsRestoreInProgress>false</IsRestoreInProgress><RestoreExpiryDate>2035-03-01T00:00:00Z</RestoreExpiryDate></RestoreStatus>"
+            } else {""};
             format!(
-                "<Contents><Key>{}</Key><LastModified>1970-01-01T00:00:00.000Z</LastModified><ETag>\"{}\"</ETag><Size>{}</Size><StorageClass>STANDARD</StorageClass></Contents>",
+                "<Contents><Key>{}</Key><LastModified>1970-01-01T00:00:00.000Z</LastModified><ETag>\"{}\"</ETag><Size>{}</Size><StorageClass>{class}</StorageClass>{restore}</Contents>",
                 xml_escape(key),
                 xml_escape(&object.etag),
                 object.bytes.len()

@@ -34,7 +34,7 @@ code-anchors:
 
 ## 裁决
 
-协调器沿本次目录绑定取文件位置，使用本机身份列举顶层。忽略隐藏、零字节和下层对象，保留原始对象键。按 [484 的范围分配](https://github.com/trinodb/trino/blob/e2d50bb733e193607c44be84ad80ce2430ba1d01/plugin/trino-hive/src/main/java/io/trino/plugin/hive/HiveSplitSource.java)，普通 Parquet 每段最多 120 MiB。最后两段均分余量，奇数字节给末段。Worker 对照本机目录代次和公开读取事实绑定文件，使用本机存储凭据。范围和投影中不传凭据。
+协调器沿本次目录绑定取文件位置，默认使用本机身份列举顶层。默认忽略隐藏、零字节和下层对象，递归与清单选择见 ADR-0492，保留原始对象键。按 [484 的范围分配](https://github.com/trinodb/trino/blob/e2d50bb733e193607c44be84ad80ce2430ba1d01/plugin/trino-hive/src/main/java/io/trino/plugin/hive/HiveSplitSource.java)，普通 Parquet 每段最多 120 MiB。最后两段均分余量，奇数字节给末段。Worker 对照本机目录代次和公开读取事实绑定文件，使用本机存储凭据。范围和投影中不传凭据。
 
 在共享物理读者中按同一规则解释字典偏移，使范围选择和解码看到相同的列块。以相邻范围 `[0,100)` 和 `[100,200)` 为例，首数据页在 150，字典偏移为 80 时行组归左，偏移为 −1、0 或 100 时都归右。分配依据只用第一个物理列块。范围只决定归属，读者可取完整行组。无法解释的首列块和损坏的 Footer 按读取错误退出。
 
