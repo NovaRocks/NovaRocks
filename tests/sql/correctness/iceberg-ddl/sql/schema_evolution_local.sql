@@ -27,7 +27,7 @@ CREATE TABLE orders_local (
   amount REAL
 ) WITH (format_version = 2);
 INSERT INTO orders_local VALUES ROW(1, 10.5), ROW(2, 20.25);
-ALTER TABLE orders_local ADD COLUMN note_text VARCHAR DEFAULT NULL;
+ALTER TABLE orders_local ADD COLUMN note_text VARCHAR;
 
 -- query 2
 SELECT id, amount, note_text FROM orders_local ORDER BY id;
@@ -61,7 +61,7 @@ SELECT * FROM orders_local ORDER BY id;
 SELECT note_text FROM orders_local;
 
 -- query 12
-ALTER TABLE orders_local ADD COLUMN note_text VARCHAR DEFAULT NULL;
+ALTER TABLE orders_local ADD COLUMN note_text VARCHAR;
 
 -- query 13
 SELECT id, total_amount, note_text FROM orders_local ORDER BY id;

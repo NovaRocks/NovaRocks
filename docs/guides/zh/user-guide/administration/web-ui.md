@@ -165,6 +165,24 @@ ORDER BY k
 3. 点开 `Q.2.1.0`，看它在读数据、等上游还是等下游。
 4. 查询结束后，在 Stage performance 选择阶段 2，核对扫描和发送两部分的行数与耗时。
 
+### 查询一直没有读数据
+
+打开查询详情的 JSON 标签，找到 `scans`。每个扫描一项，查询运行时也能看，每次刷新都按当前时刻计算已经等了多久。
+
+| 字段 | 含义 |
+|---|---|
+| `stageId`、`planNodeId` | 哪个阶段的哪个计划节点，编号与 [EXPLAIN ANALYZE](../sql-statements/explain-analyze.md) 相同 |
+| `buildWait`、`waitingFor` | 等构建侧扫描分派数据等了多久，还差哪几个扫描 |
+| `dynamicFilterWait`、`dynamicFilters` | 等动态过滤等了多久，每个过滤各是什么状态 |
+| `requiredScope` | 只在扫描可能无须读取时出现。`PENDING` 表示还不知道有没有数据要读 |
+| `source` | 数据来源在做什么。`UNOPENED` 还没打开，`FETCHING` 正在取下一批，`NOT_READY` 在等存储，`CLOSED` 已读完或已关闭 |
+| `hasUnplacedSplits` | 已经找到数据，但各 Task 的队列都满了 |
+| `allSplitsEnumerated`、`unsealedTasks` | 全部数据都已找到，还有几个 Task 没确认收完 |
+
+`waitingFor` 长时间不变，先看它指向的那个扫描。例如探测侧在等阶段 3，而阶段 3 的扫描 `hasUnplacedSplits` 为 true，说明构建侧的 Task 消费得慢。打开那个阶段的 Task 继续查。
+
+等待长不等于卡死，`scans` 只说明在等什么。这里没有过滤的取值、条件正文和文件路径。
+
 ### 编号
 
 `Q.2.1.0` 依次是查询 `Q`、阶段 2、分区 1、尝试 0。分区从 0 开始，是这个阶段的第几份工作，不是节点序号。每个 Task 只运行一次，尝试总是 0。
@@ -255,7 +273,7 @@ Task 结束后，明细保留 [`task.info.max-age`](../configuration/query-keys.
 | 节点详情的 Capture Snapshot | 提示 501。NovaRocks 没有 Java 线程 |
 | 节点详情的查询列表 | 只列有权查看的查询 |
 | 相同的引用对象 | 只列一次 |
-| JSON 标签 | 不含行过滤、列掩码和视图正文 |
+| JSON 标签 | 不含行过滤、列掩码和视图正文。多出 `scans`，见[查询一直没有读数据](#查询一直没有读数据) |
 
 ### 流水线为什么分列
 

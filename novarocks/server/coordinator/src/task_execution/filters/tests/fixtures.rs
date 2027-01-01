@@ -99,6 +99,7 @@ impl Fixture {
             PUMP,
             Arc::new(transport),
             Arc::new(feedback),
+            Arc::new(novarocks_coordination::execution::ProcessMonotonicClock::new()),
             #[cfg(novarocks_dev_controls)]
             None,
         );
@@ -134,7 +135,7 @@ impl Fixture {
         self.filters
             .owner()
             .state()
-            .initial_split_feedback_wait(ScanNodeKey::new(FragmentId::from(2u32), 17), [7])
+            .initial_split_feedback_wait(ScanNodeKey::new(FragmentId::from(2u32), 17), &[7].into())
             == InitialSplitFeedbackWait::Pending
     }
 

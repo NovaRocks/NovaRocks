@@ -208,6 +208,15 @@ pub fn ordered_values<'a>(
     }
 }
 
+/// The checks a stopped collector still runs, for a partition that no longer
+/// owns one because its contribution has already ended.
+pub(crate) fn validate_membership_input(
+    schema: &RuntimeFilterMembershipSchema,
+    array: &ArrayRef,
+) -> Result<(), Error> {
+    visit_membership(schema, array, true, |_| Ok(true))
+}
+
 type ArtifactSize = fn(&RuntimeFilterMembershipSchema, usize, usize, bool) -> Option<usize>;
 
 /// Per-binding terminal capabilities. The Worker supplies the size function

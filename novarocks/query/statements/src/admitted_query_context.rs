@@ -23,7 +23,7 @@ use std::{sync::Arc, time::Instant};
 use crate::cancellation::QueryCancellationView;
 use crate::cancellation::deadlines::StatementContext;
 use crate::request_session::RequestSessionContext;
-use crate::sql::session::registry::SessionPropertyInputs;
+use crate::sql::session::{ExecutionPolicy, registry::SessionPropertyInputs};
 use crate::statement_error::StatementError;
 use crate::statement_workers::StatementWorkers;
 use novarocks_cluster_types::ClusterRole;
@@ -48,6 +48,7 @@ pub struct RequestAdmission {
     presentation: Option<novarocks_result_types::ClientPresentationFamily>,
     property_inputs: SessionPropertyInputs,
     query_memory_limit_per_node_bytes: Option<i64>,
+    execution_policy: ExecutionPolicy,
 }
 
 impl RequestAdmission {
@@ -74,6 +75,7 @@ impl RequestAdmission {
             presentation,
             property_inputs: SessionPropertyInputs::default(),
             query_memory_limit_per_node_bytes: None,
+            execution_policy: ExecutionPolicy::default(),
         }
     }
 
@@ -88,6 +90,12 @@ impl RequestAdmission {
         settings: &crate::sql::session::SessionExecutionSettings,
     ) -> Self {
         self.query_memory_limit_per_node_bytes = settings.query_mem_limit_bytes();
+        self
+    }
+
+    /// Every computation of the statement assigns splits under this policy.
+    pub fn with_execution_policy(mut self, policy: ExecutionPolicy) -> Self {
+        self.execution_policy = policy;
         self
     }
 }
@@ -619,6 +627,7 @@ pub struct QueryExecutionContext {
     view_owners: ViewOwners,
     session_properties: Arc<crate::sql::session::registry::SessionPropertyInputs>,
     query_memory_limit_per_node_bytes: Option<i64>,
+    execution_policy: ExecutionPolicy,
     prepared_parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
     #[cfg(novarocks_dev_controls)]
     test_statement_nomination:
@@ -700,6 +709,7 @@ impl QueryExecutionContext {
             result_capacity: None,
             session_properties: Arc::default(),
             query_memory_limit_per_node_bytes: None,
+            execution_policy: ExecutionPolicy::default(),
             prepared_parameters: None,
             role,
             workers,
@@ -724,6 +734,12 @@ impl QueryExecutionContext {
     /// Borrow the same query-owned observer; absence preserves the original path.
     pub fn fold_dependency_observer(&self) -> Option<&Arc<dyn SqlFoldDependencyObserver>> {
         self.fold_dependency_observer.as_ref()
+    }
+
+    /// For a computation of the same statement that starts from new inputs.
+    pub fn with_execution_policy_of(mut self, statement: &Self) -> Self {
+        self.execution_policy = statement.execution_policy;
+        self
     }
 
     /// For a computation whose own cancellation does not know the statement.
@@ -852,6 +868,10 @@ impl QueryExecutionContext {
         self.query_memory_limit_per_node_bytes
     }
 
+    pub const fn execution_policy(&self) -> ExecutionPolicy {
+        self.execution_policy
+    }
+
     /// Unbound requests have no caller. Only a background operation may
     /// explicitly choose a background identity.
     pub fn connector_identity(&self) -> Option<&novarocks_connector_types::ConnectorIdentity> {
@@ -944,6 +964,7 @@ impl RequestContext {
         let mut request = statement.request();
         request.execution.query_memory_limit_per_node_bytes =
             admission.query_memory_limit_per_node_bytes;
+        request.execution.execution_policy = admission.execution_policy;
         request
     }
 

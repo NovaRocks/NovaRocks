@@ -344,7 +344,7 @@ impl StatisticsPlanCpuInput {
         access: FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     ) -> Self {
         use novarocks_connector_api::connector::{
-            StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+            StatisticsArtifactIdentity, StatisticsReadVersion, StatisticsRequiredAggregation,
         };
         use novarocks_connector_types::StatisticsScanColumn;
         use novarocks_connector_types::{CatalogName, ConnectorTableHandle};
@@ -356,7 +356,10 @@ impl StatisticsPlanCpuInput {
             .unwrap(),
             // Pin the fixture's exact version so its intended failure is the
             // unavailable aggregate, after the original read was captured.
-            Some(1),
+            Some(StatisticsReadVersion {
+                version_ordinal: 1,
+                schema_id: 0,
+            }),
             vec![
                 StatisticsRequiredAggregation::try_new(
                     StatisticsScanColumn::try_new(
@@ -391,7 +394,8 @@ impl StatisticsPlanCpuInput {
                 catalog: "catalog.analytics".into(),
                 namespace: "db".into(),
                 table: "orders".into(),
-                version_ordinal: program.read_version_ordinal(),
+                version_ordinal: program.read_version().version_ordinal,
+                schema_id: program.read_version().schema_id,
                 columns: program.scan_columns(),
             },
             fact,
@@ -496,7 +500,8 @@ pub(super) fn prepare_statistics_scan(
         catalog: identity.catalog.clone(),
         namespace: identity.namespace.clone(),
         table: identity.table.clone(),
-        version_ordinal: program.read_version_ordinal(),
+        version_ordinal: program.read_version().version_ordinal,
+        schema_id: program.read_version().schema_id,
         columns: program.scan_columns(),
     };
 
@@ -561,7 +566,7 @@ fn build_statistics_plan_parts(
         access,
         static_plan_carrier,
         &completion_control,
-        novarocks_query::preparation::physical_encoding::encoding_capacity(execution)
+        &novarocks_query::preparation::physical_encoding::StatementEncoding::of(execution)
             .map_err(DistributedQueryError::from_encode)?,
     )
     .map_err(DistributedQueryError::from_encode)?;
@@ -665,8 +670,9 @@ mod tests {
         Arc<std::sync::atomic::AtomicUsize>,
     ) {
         use arrow::datatypes::DataType;
-        use novarocks_connector_api::connector::StatisticsArtifactIdentity;
-        use novarocks_connector_api::connector::StatisticsRequiredAggregation;
+        use novarocks_connector_api::connector::{
+            StatisticsArtifactIdentity, StatisticsReadVersion, StatisticsRequiredAggregation,
+        };
         use novarocks_connector_types::StatisticsScanColumn;
         use novarocks_connector_types::{CatalogName, ConnectorTableHandle};
         let selected_catalog_name = CatalogName::parse(catalog).unwrap();
@@ -676,7 +682,10 @@ mod tests {
                 bytes::Bytes::copy_from_slice(table.as_bytes()),
             )
             .unwrap(),
-            Some(7),
+            Some(StatisticsReadVersion {
+                version_ordinal: 7,
+                schema_id: 3,
+            }),
             vec![
                 StatisticsRequiredAggregation::try_new(
                     StatisticsScanColumn::try_new(
@@ -745,6 +754,7 @@ mod tests {
         assert_eq!(scan.namespace, "db");
         assert_eq!(scan.table, "orders");
         assert_eq!(scan.version_ordinal, 7);
+        assert_eq!(scan.schema_id, 3);
         assert_eq!(scan.columns.len(), 1);
         assert_eq!(releases.load(std::sync::atomic::Ordering::SeqCst), 0);
         drop(bindings);

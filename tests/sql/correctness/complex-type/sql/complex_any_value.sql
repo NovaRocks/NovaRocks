@@ -17,8 +17,8 @@
 
 -- Test Objective:
 -- 1. Validate any_value() aggregate with complex types: ARRAY, MAP, STRUCT (nested).
--- 2. Cover group-by any_value, literal any_value, and error paths:
---    any_value(distinct ...) syntax error, any_value() as window function not supported.
+-- 2. Cover any_value() and its second name arbitrary() in grouped, DISTINCT and
+--    window calls. Grouped steps offer one non-NULL candidate per group.
 
 -- query 1
 -- @skip_result_check=true
@@ -103,12 +103,68 @@ SELECT any_value(ARRAY[9, 2, 3]),
 FROM ${case_db}.sc3;
 
 -- query 8
--- any_value(distinct ...) is a syntax error
--- @expect_error=Getting syntax error
-select any_value(distinct v1) from ${case_db}.t0;
+-- Repeats change nothing, so DISTINCT gives the only candidate too.
+select v3, any_value(distinct v3) as any_v3, arbitrary(distinct v3) as arb_v3,
+       arbitrary(v3) as plain_v3, count(distinct v1) as n
+from ${case_db}.t0 group by v3 order by v3 nulls last;
 
 -- query 9
--- The BIGINT any_value window overload has no installed implementation.
--- @expect_sql_code=sql.analyze.unavailable_implementation
--- @expect_error=builtin.aggregate/any_value/(any)->derived
-select v1, v3, any_value(v2) over (partition by v3) from ${case_db}.t0;
+-- One frame order leaves one first value, here the smallest v2 of the partition.
+select v1, v3, any_value(v2) over (partition by v3 order by v2) as any_v2,
+       arbitrary(distinct v2) over (partition by v3 order by v2) as arb_v2
+from ${case_db}.t0 order by v3 nulls last, v1;
+
+-- query 10
+select v1 % 2 as g, any_value(if(v1 = 4, a1)) as any_a1, arbitrary(if(v1 = 4, a1)) as arb_a1,
+       arbitrary(distinct if(v1 = 4, a1)) as arb_distinct,
+       arbitrary(m1) filter (where v1 > 9) as nothing
+from ${case_db}.sc3 group by 1 order by g;
+
+-- query 11
+-- The first non-NULL value in frame order. An empty frame has none.
+SELECT k, any_value(x) OVER running AS any_running, arbitrary(x) OVER running AS arb_running,
+       arbitrary(DISTINCT x) OVER sliding AS arb_sliding, any_value(x) OVER sliding AS any_sliding,
+       any_value(DISTINCT x) OVER ahead AS any_ahead, arbitrary(x) OVER ahead AS arb_ahead
+FROM (VALUES (1, NULL), (2, 7), (3, 8), (4, 7), (5, NULL), (6, NULL)) t(k, x)
+WINDOW running AS (ORDER BY k),
+       sliding AS (ORDER BY k ROWS BETWEEN 1 PRECEDING AND CURRENT ROW),
+       ahead AS (ORDER BY k ROWS BETWEEN 2 FOLLOWING AND 3 FOLLOWING)
+ORDER BY k;
+
+-- query 12
+SELECT k, any_value(x) OVER (ORDER BY k ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING
+                             EXCLUDE CURRENT ROW) AS others,
+       arbitrary(DISTINCT x) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING
+                                   AND UNBOUNDED FOLLOWING EXCLUDE GROUP) AS other_groups,
+       arbitrary(ARRAY[x]) OVER (ORDER BY k ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS listed
+FROM (VALUES (1, 6), (2, 7), (3, 8)) t(k, x)
+ORDER BY k;
+
+-- query 13
+SELECT k, arbitrary(DISTINCT JSON '{"a":1}') AS grouped,
+       any_value(DISTINCT JSON '{"a":1}') OVER (ORDER BY k) AS windowed
+FROM (VALUES 1, 1, 2) t(k)
+GROUP BY k
+ORDER BY k;
+
+-- query 14
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT any_value(DISTINCT s) FROM (SELECT approx_set(x) AS s FROM (VALUES 1) t(x));
+
+-- query 15
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT arbitrary(DISTINCT s) OVER () FROM (SELECT approx_set(x) AS s FROM (VALUES 1) t(x));
+
+-- query 16
+-- Ordinary calls merge states across nodes beside DISTINCT ones. The plan keeps
+-- the written name.
+-- @explain_contains=aggregations: arbitrary(v1 * 10), any_value(DISTINCT v1 * 10)
+SELECT v1, arbitrary(v1 * 10) AS plain, any_value(DISTINCT v1 * 10) AS once,
+       count(*) AS rows_seen, count_if(DISTINCT v2 > 0) AS positive
+FROM ${case_db}.t0 CROSS JOIN TABLE(sequence(1, 10000))
+GROUP BY v1
+ORDER BY v1;
+
+-- query 17
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+SELECT arbitrary(1, 2);

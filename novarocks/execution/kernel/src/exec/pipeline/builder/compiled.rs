@@ -33,10 +33,11 @@
 //! decisions, the shared build states and the nested-loop build sink.
 //!
 //! Runtime filters bind to the Task's runtime-filter session. This milestone
-//! executes BlockingSnapshot membership consumers at a compiled scan source,
-//! applied row by row through the scan's compiled key roots, and membership
-//! producers at a hash join's build keys. Every other runtime-filter shape is
-//! refused by name when the pipeline is built.
+//! executes membership consumers at a compiled scan source and membership
+//! producers at a hash join's build keys. A consumer applies through the
+//! scan's compiled key roots, from the first batch after its complete set is
+//! published. Every other runtime-filter shape is refused by name when the
+//! pipeline is built.
 
 use std::collections::BTreeSet;
 
@@ -65,9 +66,8 @@ use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::ExecutionResult;
 use crate::runtime_filter::OrderedTopNAllocationHost;
 use novarocks_local_program::{
-    AssertRowsMode, FilterConsumerActivation, FilterConsumerAtExpr, LimitScope,
-    LocalExchangeAction, LocalProgram, LocalSortMode, ProgramNodeId, ProgramNodeKind, RowAssertion,
-    StaticFilterContract,
+    AssertRowsMode, FilterConsumerAtExpr, LimitScope, LocalExchangeAction, LocalProgram,
+    LocalSortMode, ProgramNodeId, ProgramNodeKind, RowAssertion, StaticFilterContract,
 };
 
 #[derive(Clone)]
@@ -212,34 +212,9 @@ fn scan_node_id(program: &LocalProgram, id: ProgramNodeId) -> ExecutionResult<i3
 }
 
 /// The membership consumers of one compiled scan, keyed by its own output
-/// roots. Complete-once SetUnion accepts blocking snapshots or Batch live
-/// delivery of the final snapshot; ordered domains have their own owner.
+/// roots. Ordered domains have their own owner. A scan that has one omits it
+/// here and keeps its full-list root ordinals.
 fn compiled_runtime_filter_consumers(
-    owner: &'static str,
-    display_owner: &'static str,
-    program: &Arc<LocalProgram>,
-    id: ProgramNodeId,
-    bindings: &[FilterConsumerAtExpr],
-    ctx: &PipelineBuildContext,
-    error: &Arc<RuntimeErrorState>,
-) -> ExecutionResult<Option<Arc<CompiledRuntimeFilterConsumers>>> {
-    compiled_runtime_filter_consumers_selected(
-        owner,
-        display_owner,
-        program,
-        id,
-        bindings,
-        ctx,
-        error,
-        false,
-    )
-}
-
-/// The ordered Scan keeps full-list root ordinals while sharing the original
-/// membership contract author and blocking or Batch live activation.
-fn compiled_runtime_filter_consumers_selected(
-    owner: &'static str,
-    display_owner: &'static str,
     program: &Arc<LocalProgram>,
     id: ProgramNodeId,
     bindings: &[FilterConsumerAtExpr],
@@ -260,19 +235,7 @@ fn compiled_runtime_filter_consumers_selected(
             return Err(program_failure(
                 FragmentBindingErrorKind::InvalidAssignment,
                 format!(
-                    "compiled {display_owner} at local node {} runtime-filter binding_id={} with an ordered-domain contract is not executable yet",
-                    id.index(),
-                    consumer.binding_id()
-                ),
-            ));
-        }
-        if let FilterConsumerActivation::NonBlockingLive { late_apply } = consumer.activation()
-            && late_apply != novarocks_local_program::FilterLateApplyGranularity::Batch
-        {
-            return Err(program_failure(
-                FragmentBindingErrorKind::InvalidAssignment,
-                format!(
-                    "compiled {display_owner} at local node {} runtime-filter binding_id={} with NonBlockingLive {late_apply:?} activation is not executable yet",
+                    "compiled scan at local node {} runtime-filter binding_id={} with an ordered-domain contract is not executable yet",
                     id.index(),
                     consumer.binding_id()
                 ),
@@ -285,7 +248,7 @@ fn compiled_runtime_filter_consumers_selected(
         return Ok(None);
     }
     CompiledRuntimeFilterConsumers::try_new(
-        owner,
+        "Scan",
         Arc::clone(program),
         id,
         contracts,
@@ -844,9 +807,7 @@ fn build_recursive_node(
                 None
             };
             // Consumers are built first, so a refused binding builds no driver.
-            let runtime_filters = compiled_runtime_filter_consumers_selected(
-                "Scan",
-                "scan",
+            let runtime_filters = compiled_runtime_filter_consumers(
                 program,
                 id,
                 runtime_filters,
@@ -1397,13 +1358,6 @@ fn build_recursive_node(
                 program, id, owner, *left, *right, ctx, error, ordered, prompt,
             )
         }
-        ProgramNodeKind::RuntimeFilterConsumer { .. } => Err(program_failure(
-            FragmentBindingErrorKind::InvalidAssignment,
-            format!(
-                "compiled join probe-key runtime-filter consumer at local node {} is not executable yet",
-                id.index()
-            ),
-        )),
     }
 }
 
@@ -1923,10 +1877,6 @@ mod runtime_filter_tests;
 pub(crate) use runtime_filter_tests::observe_int64_membership_producer;
 #[cfg(test)]
 pub(crate) use runtime_filter_tests::ordered_scan_with_numeric_membership_fixture;
-
-#[cfg(test)]
-#[path = "compiled_runtime_filter_compile_tests.rs"]
-mod runtime_filter_compile_tests;
 
 #[cfg(test)]
 #[path = "compiled_window_fixture.rs"]

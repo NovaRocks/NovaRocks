@@ -35,3 +35,17 @@ k1	v2
 2	20
 3	50
 4	70
+
+-- query 15
+-- types	integer	varchar	varchar	varchar
+id	trimmed	led	marked
+1	a1	-a1-x	x#a1-x
+2	""	"--"	-#
+
+-- query 19
+-- types	integer	varchar	varchar	varchar
+id	trimmed	led	marked
+1	a1	-a1-x	x#a1-x
+2	""	"--"	-#
+4	b	-xb-x-	-#b-x-
+6	""	""	x#

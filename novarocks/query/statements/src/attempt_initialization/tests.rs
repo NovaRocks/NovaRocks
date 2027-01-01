@@ -59,7 +59,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::task::{Context, Poll};
-use std::time::SystemTime;
+use std::time::Duration;
 
 fn unused() -> novarocks_connector_types::ConnectorError {
     novarocks_connector_types::ConnectorError::new(
@@ -151,8 +151,11 @@ impl spi::ConnectorMetadataCpuSource for OriginalOpen {
 }
 struct Source(Arc<Probe>);
 impl TypedConnectorSplitSource<Connector> for Source {
-    fn initial_dynamic_filter_wait_request(&self) -> Duration {
-        self.0.first_wait
+    fn dynamic_filter_targets(&self) -> read::DynamicFilterTargets<Column> {
+        read::DynamicFilterTargets {
+            columns: [Column].into(),
+            wait: self.0.first_wait,
+        }
     }
     fn next_batch(
         &mut self,
@@ -1477,14 +1480,6 @@ pub async fn prepare_scope(
                 deferred_scope: Some(binding),
                 #[cfg(novarocks_dev_controls)]
                 split_open: None,
-                session: read::ConnectorSession::try_new(
-                    "q",
-                    "u",
-                    "UTC",
-                    "en_US",
-                    SystemTime::UNIX_EPOCH,
-                )
-                .unwrap(),
                 connector_context: connector.clone(),
                 metadata_preparation: Some(Arc::downgrade(io)),
                 cancellation: cancellation.clone(),

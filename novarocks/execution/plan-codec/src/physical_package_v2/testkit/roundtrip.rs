@@ -68,6 +68,14 @@ pub fn refused(bytes: &[u8]) -> PackageDecodeError {
 /// Every checked package of one plan that reads and writes nothing: eager
 /// node-local units already sealed by its author.
 pub fn plan_packages(plan: &p::PhysicalPlan) -> BTreeMap<p::FragmentId, p::FragmentPackage> {
+    reading_plan_packages(plan, &BTreeMap::new())
+}
+
+/// Every checked package of one plan that writes nothing.
+pub fn reading_plan_packages(
+    plan: &p::PhysicalPlan,
+    scans: &BTreeMap<p::ConnectorReadOccurrenceId, novarocks_connector_types::FrozenConnectorRead>,
+) -> BTreeMap<p::FragmentId, p::FragmentPackage> {
     let setup = Control::default();
     let mut admissions = BTreeMap::new();
     for id in plan.fragments().keys() {
@@ -83,12 +91,5 @@ pub fn plan_packages(plan: &p::PhysicalPlan) -> BTreeMap<p::FragmentId, p::Fragm
             },
         );
     }
-    p::extract_fragment_packages(
-        plan,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &admissions,
-        &setup,
-    )
-    .unwrap()
+    p::extract_fragment_packages(plan, scans, &BTreeMap::new(), &admissions, &setup).unwrap()
 }

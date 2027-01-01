@@ -835,11 +835,12 @@ pub fn incoming_bounds(values: &MembershipValues) -> Option<(MembershipKey, Memb
             MembershipKey::Text(values.first()?.clone()),
             MembershipKey::Text(values.last()?.clone()),
         ),
-        MembershipValues::Float32(_)
-        | MembershipValues::Float64(_)
-        | MembershipValues::Temporal { .. } => {
-            return None;
-        }
+        // Relation keys compare in time order as raw bytes.
+        MembershipValues::Temporal { values, .. } => (
+            MembershipKey::Temporal(*values.first()?),
+            MembershipKey::Temporal(*values.last()?),
+        ),
+        MembershipValues::Float32(_) | MembershipValues::Float64(_) => return None,
     })
 }
 

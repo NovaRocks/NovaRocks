@@ -308,23 +308,46 @@ fn untyped_steps_distinguish_ambiguous_and_identical_return_types() {
 }
 
 #[test]
-fn date_and_unknown_endpoints_take_the_known_timestamp_precision_in_both_orders() {
+fn date_endpoints_take_the_known_timestamp_precision_in_both_orders() {
     let month = temporal(interval(Month, Month, 0), false);
     for p in 0..=2 {
         let endpoint = temporal(stamp(p), false);
-        for source in [
-            Ty::new(DataType::Date32, false),
-            Ty::new(DataType::Null, true),
-        ] {
-            for pos in [0, 1] {
-                let mut types = [endpoint.clone(), endpoint.clone(), month.clone()];
-                types[pos] = source.clone();
-                let bound = bind(&types).unwrap();
-                types[pos] = endpoint.with_nullable(source.nullable()).unwrap();
-                replay(bound, &types, &list(&endpoint, source.nullable()), 6);
-            }
+        for pos in [0, 1] {
+            let formal = [endpoint.clone(), endpoint.clone(), month.clone()];
+            let mut actual = formal.clone();
+            actual[pos] = Ty::new(DataType::Date32, false);
+            replay(bind(&actual).unwrap(), &formal, &list(&endpoint, false), 6);
         }
     }
+}
+
+#[test]
+fn only_a_leading_unknown_endpoint_contributes_the_default_timestamp_precision() {
+    let month = temporal(interval(Month, Month, 0), false);
+    for (p, leading) in [(0, 3), (3, 3), (6, 6), (9, 9)] {
+        for (pos, common) in [(0, leading), (1, p)] {
+            let known = temporal(stamp(p), false);
+            let mut actual = [known.clone(), known, month.clone()];
+            actual[pos] = Ty::new(DataType::Null, true);
+            let endpoint = temporal(stamp(common), false);
+            let mut formal = [endpoint.clone(), endpoint.clone(), month.clone()];
+            formal[pos] = endpoint.with_nullable(true).unwrap();
+            replay(bind(&actual).unwrap(), &formal, &list(&endpoint, true), 6);
+        }
+    }
+}
+
+#[test]
+fn two_unknown_endpoints_prefer_the_date_range() {
+    let month = temporal(interval(Month, Month, 0), false);
+    let unknown = Ty::new(DataType::Null, true);
+    let endpoint = Ty::new(DataType::Date32, true);
+    replay(
+        bind(&[unknown.clone(), unknown, month.clone()]).unwrap(),
+        &[endpoint.clone(), endpoint, month],
+        &list(&Ty::new(DataType::Date32, false), true),
+        4,
+    );
 }
 
 #[test]

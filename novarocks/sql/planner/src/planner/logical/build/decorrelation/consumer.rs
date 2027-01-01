@@ -236,6 +236,7 @@ pub(super) fn at_most_one(right: &LogicalPlanNode) -> bool {
             (!limit.with_ties && matches!(limit.limit, Some(0 | 1)))
                 || at_most_one(&right.children[0])
         }
+        LogicalPlanKind::CTEAnchor(_) => at_most_one(&right.children[1]),
         _ => aggregate::has_one_row(right),
     }
 }

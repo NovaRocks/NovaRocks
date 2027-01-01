@@ -232,12 +232,5 @@ fn caller_observed_complete_plan_waits_keep_the_original_three_control_causes() 
             });
         assert_eq!(finished, Err(error));
         assert_eq!(owner.calls.load(Ordering::Relaxed), calls);
-        assert!(
-            fixture.plan.runtime_filters().values().all(|filter| filter
-                .consumers
-                .iter()
-                .all(|consumer| consumer.activation
-                    == RuntimeFilterConsumerActivation::BlockingSnapshot))
-        );
     }
 }

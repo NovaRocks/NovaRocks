@@ -16,7 +16,7 @@
 // under the License.
 
 use super::{
-    MayRaise, NoRowError, Profile, Public, fixed, invalid_argument,
+    MayRaise, NoRowError, Profile, Public, fixed, fixed_width, invalid_argument,
     trim::{StringTrimOp, trimmed_observed},
     varchar,
 };
@@ -35,8 +35,11 @@ use novarocks_functions::{
 };
 use std::ops::Range;
 
+mod overlay;
 mod translate;
+mod trim_characters;
 use translate::Translate;
+use trim_characters::TrimCharacters;
 
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
@@ -51,15 +54,25 @@ pub(super) fn register(
         ("rtrim", StringTrimOp::Right),
     ] {
         let trim = Profile::new(name)?;
-        trim.install(
-            builder,
-            Public,
-            vec![
-                trim.row(vec![x.clone()], x.clone(), NoRowError, op),
-                trim.row(vec![fixed()], x.clone(), NoRowError, op),
-            ],
-        )?;
+        let mut rows = vec![
+            trim.row(vec![x.clone()], x.clone(), NoRowError, op),
+            trim.row(vec![fixed()], x.clone(), NoRowError, op),
+        ];
+        // A CHAR set needs its own overloads. The coercion to VARCHAR drops
+        // the padding, and a padding space is a member of the set.
+        for source in [x.clone(), fixed()] {
+            for characters in [y.clone(), fixed_width("y")] {
+                rows.push(trim.row(
+                    vec![source.clone(), characters],
+                    x.clone(),
+                    NoRowError,
+                    TrimCharacters(op),
+                ));
+            }
+        }
+        trim.install(builder, Public, rows)?;
     }
+    overlay::register(builder)?;
     for (name, left) in [("lpad", true), ("rpad", false)] {
         let pad = Profile::new(name)?;
         let mut rows = Vec::new();

@@ -85,9 +85,9 @@ pub struct CatalogCreateCommand {
 
 /// A literal value retained by administrative command syntax.
 ///
-/// `Number` is a lexical numeric value, not a SQL fragment: it preserves
-/// decimal precision and scale until the owning product validates the target
-/// type.  It cannot contain punctuation accepted by a general SQL expression.
+/// `Number` is an integer written without a type name. Every other numeric
+/// form is `Typed`, so the owning product can tell `7` from `DECIMAL '7'` and
+/// keeps decimal precision and scale until it validates the target type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandLiteral {
     Null,
@@ -96,6 +96,13 @@ pub enum CommandLiteral {
     String(String),
     Uuid([u8; 16]),
     Binary(Vec<u8>),
+    /// A type name and its text, such as `DATE '2024-01-01'`. `1.50` arrives as
+    /// DECIMAL and `1E0` as DOUBLE. The name is the original tag, so the owning
+    /// product decides which types it accepts.
+    Typed {
+        type_name: String,
+        value: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

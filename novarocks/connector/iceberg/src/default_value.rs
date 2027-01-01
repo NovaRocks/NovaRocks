@@ -27,15 +27,17 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use novarocks_catalog_types::schema::{ColumnDefault, validate_column_default};
-use novarocks_connector_types::{ConnectorColumnDefault, ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{
+    ConnectorColumnDefault, ConnectorError, ConnectorErrorKind, InvalidColumnDefault,
+};
 use novarocks_scalar_types::{TemporalType, TemporalValue};
 
 pub(crate) fn unsupported_zoned_default(value: i64, micros: bool) -> bool {
     value < 0 && value % if micros { 1_000_000 } else { 1_000_000_000 } != 0
 }
 
-/// A stored default uses the connector's actual target precision, just as a
-/// value assigned by an ordinary write does.
+/// A stored default uses the connector's actual target precision. Digits below
+/// it are refused for a timestamp and dropped for a TIME, as Trino does.
 pub(crate) fn temporal_default_literal(
     source: TemporalType,
     value: TemporalValue,
@@ -50,14 +52,34 @@ pub(crate) fn temporal_default_literal(
     }
     .filter(|storage| crate::temporal::compatible(*storage, requested))
     .ok_or_else(|| invalid("Iceberg default differs from its temporal storage type".to_owned()))?;
-    let value = cast_precision(ParsedTemporal { ty: source, value }, storage)
-        .map_err(|error| invalid(error.to_string()))?;
-    let storage_value = crate::temporal::to_storage(storage, value.value)
+    let value = match value {
+        TemporalValue::Time(picos) => {
+            TemporalValue::Time(picos - picos % storage.precision().picosecond_step())
+        }
+        value => value,
+    };
+    let stored = cast_precision(ParsedTemporal { ty: source, value }, storage)
+        .map_err(|error| InvalidColumnDefault::Value(error.to_string()).into_error())?;
+    if stored.value != value {
+        return Err(InvalidColumnDefault::Value(format!(
+            "DEFAULT value has nonzero digits below the precision {} of the stored column",
+            storage.precision().digits()
+        ))
+        .into_error());
+    }
+    if !storage.precision().fits_microseconds() {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            "Iceberg nanosecond timestamp columns do not support default values",
+        )
+        .with_public_failure_detail());
+    }
+    let storage_value = crate::temporal::to_storage(storage, stored.value)
         .map_err(|error| invalid(error.to_string()))?;
     // The pinned SDK's JSON codec panics on a negative fractional zoned
     // instant. Remove this refusal when the Iceberg baseline includes #2892.
     if matches!(storage, TemporalType::TimestampWithTimeZone(_))
-        && unsupported_zoned_default(storage_value, storage.precision().fits_microseconds())
+        && unsupported_zoned_default(storage_value, true)
     {
         return Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
@@ -958,39 +980,32 @@ mod tests {
     }
 
     #[test]
-    fn zoned_default_refuses_only_the_pinned_codec_panic_after_rounding() {
+    fn zoned_default_refuses_only_the_pinned_codec_panic() {
         use novarocks_scalar_types::{TemporalMicros, TemporalPrecision, TimeZoneKey};
 
         let source = TemporalType::TimestampWithTimeZone(TemporalPrecision::PICOSECONDS);
-        let value = |picos| TemporalValue::TimestampWithTimeZone {
-            instant: TemporalMicros::from_picos(picos).unwrap(),
-            zone: TimeZoneKey::UTC,
+        let target = TemporalType::TimestampWithTimeZone(TemporalPrecision::MICROSECONDS);
+        let storage = Type::Primitive(PrimitiveType::Timestamptz);
+        let lower = |picos| {
+            temporal_default_literal(
+                source,
+                TemporalValue::TimestampWithTimeZone {
+                    instant: TemporalMicros::from_picos(picos).unwrap(),
+                    zone: TimeZoneKey::UTC,
+                },
+                target,
+                &storage,
+            )
         };
-        for (primitive, precision, storage_step, second) in [
-            (
-                PrimitiveType::Timestamptz,
-                TemporalPrecision::MICROSECONDS,
-                1_000_000,
-                1_000_000,
-            ),
-            (
-                PrimitiveType::TimestamptzNs,
-                TemporalPrecision::NANOSECONDS,
-                1_000,
-                1_000_000_000,
-            ),
-        ] {
-            let storage = Type::Primitive(primitive);
-            let target = TemporalType::TimestampWithTimeZone(precision);
-            let rejected = temporal_default_literal(source, value(-storage_step), target, &storage)
-                .unwrap_err();
-            assert_eq!(rejected.kind(), ConnectorErrorKind::Unsupported);
-            for (picos, expected) in [(-1_000_000_000_000, -second), (-1, 0), (storage_step, 1)] {
-                assert_eq!(
-                    temporal_default_literal(source, value(picos), target, &storage).unwrap(),
-                    IcebergLiteral::Primitive(PrimitiveLiteral::Long(expected)),
-                );
-            }
+        assert_eq!(
+            lower(-1_000_000).unwrap_err().kind(),
+            ConnectorErrorKind::Unsupported
+        );
+        for (picos, expected) in [(-1_000_000_000_000, -1_000_000), (1_000_000, 1)] {
+            assert_eq!(
+                lower(picos).unwrap(),
+                IcebergLiteral::Primitive(PrimitiveLiteral::Long(expected)),
+            );
         }
     }
 

@@ -17,7 +17,6 @@
 
 syntax = "proto3";
 
-import "catalog.proto";
 import "connector_common.proto";
 import "value_type.proto";
 
@@ -173,38 +172,6 @@ message TupleDomain {
   repeated ColumnDomain column_domains = 2;  // <= 4096, canonical column order.
 }
 
-// The residual expression a connector accepted beyond a TupleDomain.
-message ConnectorExpression {
-  oneof node {
-    ConstantExpression constant = 1;
-    VariableExpression variable = 2;
-    FieldDereferenceExpression field_dereference = 3;
-    CallExpression call = 4;
-  }
-}
-
-message ConstantExpression {
-  ValueType value_type = 1;
-  optional Value value = 2;  // absent is the typed NULL literal.
-}
-
-message VariableExpression {
-  string name = 1;  // non-empty, <= 256 bytes.
-  ValueType value_type = 2;
-}
-
-message FieldDereferenceExpression {
-  ConnectorExpression target = 1;
-  uint32 field_index = 2;
-  ValueType value_type = 3;
-}
-
-message CallExpression {
-  string function_name = 1;  // non-empty ASCII, <= 256 bytes.
-  ValueType value_type = 2;
-  repeated ConnectorExpression arguments = 3;
-}
-
 // ---------------------------------------------------------------------------
 // Shared identity
 // ---------------------------------------------------------------------------
@@ -221,54 +188,6 @@ message HostAddress {
 // A generic consumer keys on the complete encoded payload without interpreting
 // the connector-private column schema.
 message ColumnHandle {
-  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
-}
-
-// ---------------------------------------------------------------------------
-// Transaction handles
-// ---------------------------------------------------------------------------
-
-message ConnectorTransactionHandle {
-  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
-}
-
-// ---------------------------------------------------------------------------
-// Table handles
-// ---------------------------------------------------------------------------
-
-message ConnectorTableHandle {
-  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
-}
-
-// ---------------------------------------------------------------------------
-// Table function handles
-// ---------------------------------------------------------------------------
-
-message ConnectorTableFunctionHandle {
-  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
-}
-
-// ---------------------------------------------------------------------------
-// Change-window handles (NovaRocks incremental materialized views)
-// ---------------------------------------------------------------------------
-
-message ConnectorChangeWindowHandle {
-  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
-}
-
-// ---------------------------------------------------------------------------
-// System relation references
-// ---------------------------------------------------------------------------
-
-message ConnectorSystemTableReference {
-  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
-}
-
-// ---------------------------------------------------------------------------
-// Merge table handles
-// ---------------------------------------------------------------------------
-
-message ConnectorMergeTableHandle {
   novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
 }
 
@@ -317,61 +236,6 @@ message ConnectorSplit {
     SystemManifestSplitCategory system_manifest = 13;
     SystemRelationSplitCategory system_relation = 15;
   }
-}
-
-// ---------------------------------------------------------------------------
-// The scan node contract
-// ---------------------------------------------------------------------------
-
-// The catalog-scoped, transaction-bound relation a scan reads. Exactly one
-// relation kind is present.
-message CatalogTableHandle {
-  reserved 14;
-  reserved "table_execute";
-  // Immutable content identity for the catalog runtime this relation requires.
-  // It is deliberately distinct from any Coordinator-local control runtime.
-  novarocks.catalog.CatalogHandle catalog_handle = 1;
-  ConnectorTransactionHandle transaction = 2;
-  oneof relation {
-    ConnectorTableHandle table = 10;
-    ConnectorTableFunctionHandle table_function = 11;
-    ConnectorChangeWindowHandle change_window = 12;
-    ConnectorSystemTableReference system_table = 13;
-    ConnectorMergeTableHandle merge_table = 15;
-  }
-}
-
-// One ordered output column of a scan: the plan variable, the connector
-// column it binds, and its exact type.
-message ScanAssignment {
-  // An opaque expression identifier, non-empty and unique within one scan. It
-  // is what a ConnectorExpression names this column by; it is deliberately not
-  // the output column's name, and carries no meaning of its own. The ordered
-  // position is the output contract: assignments[i] produces page channel i.
-  string variable = 1;
-  ColumnHandle column = 2;
-  ValueType value_type = 3;
-}
-
-// One dynamic filter the backend resolves against this scan's assignments.
-message DynamicFilterBinding {
-  uint32 filter_id = 1;
-  string variable = 2;  // must name one of this scan's assignments.
-}
-
-// The typed replacement for the opaque connector read source. It carries no
-// split list, no private payload, and no Arrow IPC schema.
-message ConnectorTableScanSource {
-  CatalogTableHandle table = 1;
-  repeated ScanAssignment assignments = 2;      // ordered output; <= 4096.
-  TupleDomain enforced_predicate = 3;
-  TupleDomain unenforced_predicate = 4;
-  optional ConnectorExpression remaining_expression = 5;
-  repeated DynamicFilterBinding dynamic_filters = 6;
-  reserved 7, 8;
-  reserved "max_batch_rows", "max_batch_bytes";
-  reserved 9;
-  reserved "work_source";
 }
 
 // ---------------------------------------------------------------------------

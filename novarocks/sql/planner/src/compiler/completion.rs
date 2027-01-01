@@ -624,6 +624,14 @@ pub enum ConnectorReadRelationNeed {
 pub enum ConnectorReadVersionNeed {
     Current,
     Snapshot(i64),
+    /// Rows of one snapshot, read through the given schema of the table.
+    ///
+    /// ANALYZE names both because a schema change creates no snapshot, so the
+    /// snapshot's own schema can lack a column the statement measures.
+    SnapshotInSchema {
+        snapshot_id: i64,
+        schema_id: i32,
+    },
 }
 
 fn connector_version_need(value: SqlTableVersionSelector) -> ConnectorReadVersionNeed {
@@ -1113,7 +1121,12 @@ fn validate_connector_relation(
         ConnectorReadRelationNeed::Data { version, .. }
         | ConnectorReadRelationNeed::FrozenInputSet { version, .. }
         | ConnectorReadRelationNeed::Metadata { version, .. } => {
-            matches!(version, ConnectorReadVersionNeed::Snapshot(snapshot_id) if *snapshot_id < 0)
+            matches!(
+                version,
+                ConnectorReadVersionNeed::Snapshot(snapshot_id)
+                    | ConnectorReadVersionNeed::SnapshotInSchema { snapshot_id, .. }
+                    if *snapshot_id < 0
+            )
         }
         ConnectorReadRelationNeed::Delta {
             from_snapshot_id,

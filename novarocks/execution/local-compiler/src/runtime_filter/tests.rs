@@ -77,7 +77,7 @@ fn invalid_site(
 
 #[test]
 fn membership_contract_inconsistencies_are_invalid_at_their_actual_authors() {
-    let scan = broadcast(Rf::blocking());
+    let scan = broadcast(Rf::ordinary());
     invalid_site(
         &scan,
         true,
@@ -120,21 +120,6 @@ fn membership_contract_inconsistencies_are_invalid_at_their_actual_authors() {
         |f| f.consumers[0].consumer.apply_point = RuntimeFilterApplyPoint::NodeOutput,
         "runtime-filter consumer at a node input or output",
     );
-    for activation in [
-        RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-            late_apply: LateApplyGranularity::RowGroup,
-        },
-        RuntimeFilterConsumerActivation::NonBlockingLive {
-            late_apply: LateApplyGranularity::File,
-        },
-    ] {
-        invalid_site(
-            &scan,
-            false,
-            |f| f.consumers[0].consumer.activation = activation,
-            "membership late application requires Row or Batch granularity",
-        );
-    }
     let capability_sets: [Box<[RuntimeFilterArtifactCapability]>; 3] = [
         Box::from([]),
         Box::from([
@@ -155,56 +140,6 @@ fn membership_contract_inconsistencies_are_invalid_at_their_actual_authors() {
             "membership consumer capabilities differ from its channel matrix",
         );
     }
-    let probe = broadcast(Rf {
-        consumer: Consumer::ProbeKey,
-        ..Rf::blocking()
-    });
-    invalid_site(
-        &probe,
-        false,
-        |f| {
-            f.consumers[0].consumer.endpoint.node = SCAN;
-            f.producer.as_mut().unwrap().endpoint.node = SCAN;
-        },
-        "runtime-filter probe consumer outside a hash join",
-    );
-    invalid_site(
-        &probe,
-        false,
-        |f| f.producer.as_mut().unwrap().endpoint.node = SCAN,
-        "join probe consumer is not on its producer's join",
-    );
-    invalid_site(
-        &probe,
-        false,
-        |f| {
-            f.consumers[0].consumer.apply_point =
-                RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 }
-        },
-        "runtime-filter probe consumer apply point differs from its probe input",
-    );
-    invalid_site(
-        &probe,
-        false,
-        |f| {
-            let RuntimeFilterDomain::Membership { ty, .. } = &mut f.domain else {
-                unreachable!()
-            };
-            *ty = ValueType::new(DataType::Int32, false);
-        },
-        "runtime-filter probe key type differs from its membership type",
-    );
-    invalid_site(
-        &probe,
-        false,
-        |f| {
-            let RuntimeFilterDomain::Membership { null_semantics, .. } = &mut f.domain else {
-                unreachable!()
-            };
-            *null_semantics = RuntimeFilterNullSemantics::NullSafeEqual;
-        },
-        "runtime-filter NULL semantics differ from the join probe equality",
-    );
 }
 
 #[test]
@@ -262,77 +197,43 @@ fn ordered_contract_inconsistencies_keep_their_contract_classification() {
         },
         "Aggregate TopN runtime-filter consumer capabilities differ from its channel matrix",
     );
-    for activation in [
-        RuntimeFilterConsumerActivation::BlockingSnapshot,
-        RuntimeFilterConsumerActivation::NonBlockingLive {
-            late_apply: LateApplyGranularity::Row,
-        },
-    ] {
-        invalid_site(
-            &package,
-            false,
-            |f| f.consumers[0].consumer.activation = activation,
-            "Aggregate TopN runtime-filter consumer requires live scan activation",
-        );
-    }
-    for (change, feature) in [
-        (0, "inclusive ordered runtime-filter domain"),
-        (1, "Aggregate TopN runtime-filter positive u32 limit"),
-        (2, "Aggregate TopN runtime-filter live Batch scan consumer"),
-    ] {
-        let error = raw_site_refusal(&package, change != 2, |f| match change {
-            0 => {
-                let RuntimeFilterDomain::Ordered { inclusive, .. } = &mut f.domain else {
-                    unreachable!()
-                };
-                *inclusive = false;
-            }
-            1 => {
-                let RuntimeFilterProducerTarget::AggregateTopNKey { limit, .. } =
-                    &mut f.producer.as_mut().unwrap().target
-                else {
-                    unreachable!()
-                };
-                *limit = u64::from(u32::MAX) + 1;
-            }
-            _ => {
-                f.consumers[0].consumer.activation =
-                    RuntimeFilterConsumerActivation::NonBlockingLive {
-                        late_apply: LateApplyGranularity::RowGroup,
-                    }
-            }
-        });
-        assert!(
-            matches!(error, FragmentCompileError::Unsupported { feature: actual, .. } if actual == feature)
-        );
-    }
+    let error = raw_site_refusal(&package, true, |f| {
+        let RuntimeFilterDomain::Ordered { inclusive, .. } = &mut f.domain else {
+            unreachable!()
+        };
+        *inclusive = false;
+    });
+    assert!(
+        matches!(error, FragmentCompileError::Unsupported { feature, .. } if feature == "inclusive ordered runtime-filter domain")
+    );
+    let error = raw_site_refusal(&package, true, |f| {
+        let RuntimeFilterProducerTarget::AggregateTopNKey { limit, .. } =
+            &mut f.producer.as_mut().unwrap().target
+        else {
+            unreachable!()
+        };
+        *limit = u64::from(u32::MAX) + 1;
+    });
+    assert!(
+        matches!(error, FragmentCompileError::Unsupported { feature, .. } if feature == "Aggregate TopN runtime-filter positive u32 limit")
+    );
 }
 
 #[test]
 fn legal_extra_membership_capabilities_stay_named_installation_refusals() {
-    for (consumer, feature) in [
-        (
-            Consumer::BlockingScan,
-            "runtime-filter consumer capabilities other than membership and empty domain",
-        ),
-        (
-            Consumer::ProbeKey,
-            "runtime-filter probe consumer capabilities other than membership and empty domain",
-        ),
-    ] {
-        let package = broadcast(Rf {
-            consumer,
-            ..Rf::blocking()
-        });
-        let error = raw_site_refusal(&package, false, |filter| {
-            filter.consumers[0].consumer.capabilities = Box::from([
-                RuntimeFilterArtifactCapability::Membership,
-                RuntimeFilterArtifactCapability::OrderedRange,
-                RuntimeFilterArtifactCapability::EmptyDomain,
-            ]);
-        });
-        assert!(
-            matches!(error, FragmentCompileError::Unsupported { feature: actual, .. } if actual == feature)
-        );
-    }
+    let package = broadcast(Rf::ordinary());
+    let error = raw_site_refusal(&package, false, |filter| {
+        filter.consumers[0].consumer.capabilities = Box::from([
+            RuntimeFilterArtifactCapability::Membership,
+            RuntimeFilterArtifactCapability::OrderedRange,
+            RuntimeFilterArtifactCapability::EmptyDomain,
+        ]);
+    });
+    assert!(matches!(
+        error,
+        FragmentCompileError::Unsupported {
+            feature: "runtime-filter consumer capabilities other than membership and empty domain",
+            ..
+        }
+    ));
 }

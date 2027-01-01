@@ -40,3 +40,36 @@ _col0	_col1	_col2
 -- types	bigint	bigint	bigint
 _col0	_col1	_col2
 5	8	5
+
+-- query 20
+-- types	varchar	bigint	bigint	bigint	bigint	bigint
+v1	any_large	large_rows	amounts	rows_seen	any_negative
+a	1	2	3	5	0
+c	1	1	2	3	0
+
+-- query 21
+-- types	bigint	bigint	bigint	bigint
+once	repeated	only_false	filtered_out
+1	2	0	0
+
+-- query 22
+-- types	bigint	bigint
+all_null	rows_seen
+0	8
+
+-- query 23
+-- types	bigint
+empty_input
+0
+
+-- query 24
+-- types	varchar	bigint	bigint	bigint	bigint
+v1	once	never	repeated	total
+a	1	0	60000	240000
+c	1	0	35000	100000
+
+-- query 25
+-- types	varchar	bigint	bigint
+v1	windowed	grouped
+a	1	1
+c	1	1

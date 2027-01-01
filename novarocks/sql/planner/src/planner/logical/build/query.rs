@@ -17,17 +17,19 @@
 
 use crate::analysis::cte::CTERegistry;
 use crate::analysis::*;
-use crate::column_id::ColumnRefFactory;
+use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::compiler::SqlCompileError;
 use crate::optimizer::options::SessionOptimizerSettings;
 use crate::planner::logical::*;
 use crate::planner::payload::*;
 use novarocks_scalar_types::PureCompileControl;
+use std::collections::HashSet;
 
 use super::output::{
     adapt_plan_output, adapt_plan_output_with_qualifier, column_ref, pass_through,
     plan_output_columns,
 };
+use super::read_columns::read_columns;
 use super::relation::{plan_set_operation_scoped, plan_values};
 use super::select::{OutputPositions, plan_select_scoped};
 use super::window::build_window_and_project;
@@ -37,6 +39,7 @@ use super::window::build_window_and_project;
 #[derive(Clone, Copy)]
 pub(super) struct LogicalQueryContext<'a> {
     pub ctes: &'a CTERegistry,
+    pub read_columns: &'a HashSet<ColumnId>,
     skip_redundant_sort: bool,
 }
 
@@ -53,13 +56,16 @@ pub(crate) fn plan_query(
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
-    let work = novarocks_scalar_types::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
         novarocks_scalar_types::CompilePhase::LowerProgram,
     )?;
+    let skip_redundant_sort = settings.redundant_sort_skipped();
+    let read_columns = read_columns(&resolved, &cte_registry, skip_redundant_sort, &mut work)?;
     let context = LogicalQueryContext {
         ctes: &cte_registry,
-        skip_redundant_sort: settings.redundant_sort_skipped(),
+        read_columns: &read_columns,
+        skip_redundant_sort,
     };
     let result = plan_scoped_query(resolved, context, factory, control);
     if matches!(

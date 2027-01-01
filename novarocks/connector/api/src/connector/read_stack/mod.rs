@@ -46,6 +46,7 @@ mod work_memory;
 
 pub use dynamic_filter::{
     BoundsMatch, ColumnValueBounds, CompleteAllDynamicFilter, DynamicFilter, DynamicFilterSnapshot,
+    DynamicFilterTargets,
 };
 pub use handle::{
     ColumnHandle, ConnectorMergeTableHandle, ConnectorTableFunctionHandle, ConnectorTableHandle,

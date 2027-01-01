@@ -320,6 +320,7 @@ pub(super) fn resolve(
                     field.metadata().get("iceberg.variant-type"),
                 )
             },
+            |alias, name| alias == name,
         )
         .map_err(|e| corrupt(format!("Iceberg ORC name mapping: {e}")))?,
         None => Arc::clone(schema),

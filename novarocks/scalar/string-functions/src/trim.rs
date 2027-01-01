@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Unicode whitespace boundaries for trimming and title case.
+//! Boundaries for trimming, and the Unicode whitespace shared with title case.
 //! The returned span borrows the input; the observer owns refusal and control.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,15 +47,26 @@ pub fn trimmed_observed<E>(
     text: &str,
     mut visit: impl FnMut() -> Result<(), E>,
 ) -> Result<&str, E> {
+    trimmed_matching(op, text, |ch| {
+        let whitespace = trino_whitespace(ch);
+        visit()?;
+        Ok(whitespace)
+    })
+}
+
+/// Return the maximal span whose selected ends are not members.
+pub(super) fn trimmed_matching<E>(
+    op: StringTrimOp,
+    text: &str,
+    mut member: impl FnMut(char) -> Result<bool, E>,
+) -> Result<&str, E> {
     let mut start = 0usize;
     let mut end = text.len();
     // Each visited UTF-8 scalar consumes at most four bytes; source boundaries
     // come from the original iterator, with no temporary text or side index.
     if matches!(op, StringTrimOp::Left | StringTrimOp::Both) {
         for ch in text.chars() {
-            let whitespace = trino_whitespace(ch);
-            visit()?;
-            if !whitespace {
+            if !member(ch)? {
                 break;
             }
             start += ch.len_utf8();
@@ -63,9 +74,7 @@ pub fn trimmed_observed<E>(
     }
     if matches!(op, StringTrimOp::Right | StringTrimOp::Both) {
         for ch in text[start..].chars().rev() {
-            let whitespace = trino_whitespace(ch);
-            visit()?;
-            if !whitespace {
+            if !member(ch)? {
                 break;
             }
             end -= ch.len_utf8();

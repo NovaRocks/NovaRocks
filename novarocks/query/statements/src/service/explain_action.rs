@@ -133,6 +133,9 @@ async fn make_explain_preparation(
         if optimizer.optimizer_query_mem_limit_bytes.is_none() {
             optimizer.optimizer_query_mem_limit_bytes = Some(input.optimizer_limit as f64);
         }
+        let policy = execution
+            .execution_policy()
+            .map_err(|error| internal_error(error.to_string()))?;
         let options = query_options_from_session_settings(&execution);
         let capacity = QueryResultCapacityBinding::try_new(&input.scope, input.window)
             .map_err(|e| internal_error(e.to_string()))?;
@@ -153,7 +156,8 @@ async fn make_explain_preparation(
                 semantics.with_statement_time(statement_time),
                 presentation,
             )
-            .with_session_property_inputs(property_inputs),
+            .with_session_property_inputs(property_inputs)
+            .with_execution_policy(policy),
         )
         .with_prepared_parameters(input.parameters)
         .with_result_capacity(capacity.clone())

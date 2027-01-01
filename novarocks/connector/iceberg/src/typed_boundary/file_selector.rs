@@ -24,9 +24,36 @@ use novarocks_connector_types::{ConnectorError, TupleDomain};
 use super::file_metrics::{self, ColumnBinding, StaticColumn};
 use super::{planned_data_file, validate_scalar_integer_manifest_facts};
 use crate::iceberg::spec::{PartitionSpec, Schema};
-use crate::manifest::scan_pruning::SpecProjection;
+use crate::manifest::scan_pruning::{SpecProjection, supports_projection};
 use crate::read_model::IcebergReadFile;
 use crate::typed_read::{IcebergColumnHandle, IcebergPlannedDataFile, IcebergTableHandle};
+
+/// The offered columns whose filters can leave out files of a scan, decided
+/// from the frozen schema and partition specs without reading a manifest.
+pub(crate) fn prunable_columns(
+    handle: &IcebergTableHandle,
+    schema: &Schema,
+    offered: &BTreeSet<IcebergColumnHandle>,
+) -> Result<BTreeSet<IcebergColumnHandle>, ConnectorError> {
+    let specs = handle
+        .partition_spec_jsons()
+        .keys()
+        .map(|spec_id| handle.parse_partition_spec(*spec_id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut columns = BTreeSet::new();
+    for column in offered {
+        let Some(binding) = ColumnBinding::bind(schema, handle, column)? else {
+            continue;
+        };
+        let partitions = specs.iter().flat_map(PartitionSpec::fields).any(|field| {
+            field.source_id == column.base_field_id() && supports_projection(field.transform)
+        });
+        if partitions || file_metrics::has_ordered_bounds(binding.primitive) {
+            columns.insert(column.clone());
+        }
+    }
+    Ok(columns)
+}
 
 pub(crate) struct FileSelector<'scan> {
     handle: &'scan IcebergTableHandle,

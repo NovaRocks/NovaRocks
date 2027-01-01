@@ -87,16 +87,15 @@ use {
         PositionShardAggregation, PositionShardInput, PositionShardOutput,
         ROOT_WRITE_RESULT_SCHEMA_REVISION, Relation, RelationField, RequiredInputs, ResultField,
         ResultPort, RowCountAssertion, RowCountAssertionSpec, RowMultiplicity, RuntimeFilter,
-        RuntimeFilterArtifactCapability, RuntimeFilterConsumer, RuntimeFilterConsumerActivation,
-        RuntimeFilterConsumerTarget, RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterId,
-        RuntimeFilterNullSemantics, RuntimeFilterOrderKey, RuntimeFilterPolicy,
-        RuntimeFilterProducer, RuntimeFilterProducerTarget, SetOperationKind, SortDirection,
-        SortExpr, SortMode, TableFunctionOutput, TopNPhase as ContractTopNPhase,
-        ValidationErrorCategory, ValidationErrors, ValueId, ValueOrigin, ValueType,
-        WRITER_MULTIPLEX_SCHEMA_REVISION, WindowCallSpec, WindowFrame as ContractWindowFrame,
-        WindowSpec, WriterAggregateCall, WriterDerivedKind, WriterFinishSpec, WriterRelationField,
-        WriterRelationFieldRole, WriterRelationSchema, WriterStatisticsTarget, WriterTarget,
-        WriterTargetField,
+        RuntimeFilterArtifactCapability, RuntimeFilterConsumer, RuntimeFilterConsumerTarget,
+        RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterId, RuntimeFilterNullSemantics,
+        RuntimeFilterOrderKey, RuntimeFilterPolicy, RuntimeFilterProducer,
+        RuntimeFilterProducerTarget, SetOperationKind, SortDirection, SortExpr, SortMode,
+        TableFunctionOutput, TopNPhase as ContractTopNPhase, ValidationErrorCategory,
+        ValidationErrors, ValueId, ValueOrigin, ValueType, WRITER_MULTIPLEX_SCHEMA_REVISION,
+        WindowCallSpec, WindowFrame as ContractWindowFrame, WindowSpec, WriterAggregateCall,
+        WriterDerivedKind, WriterFinishSpec, WriterRelationField, WriterRelationFieldRole,
+        WriterRelationSchema, WriterStatisticsTarget, WriterTarget, WriterTargetField,
     },
 };
 
@@ -691,8 +690,6 @@ enum PendingRuntimeFilterBuild {
         key_ordinal: u32,
         build_side: ContractJoinSide,
         build_value: ValueId,
-        probe_column: ColumnId,
-        probe_value: ValueId,
         null_semantics: RuntimeFilterNullSemantics,
     },
     AggregateTopN {
@@ -712,60 +709,39 @@ enum PendingRuntimeFilterBuild {
     },
 }
 
+/// One scan field that applies a filter.
 #[derive(Clone, Copy)]
 struct PendingRuntimeFilterProbe {
     fragment: FragmentId,
     node: NodeId,
     value: ValueId,
-    scan_source: bool,
-}
-
-enum PendingRuntimeFilterConsumerPlacement {
-    Scan(PendingRuntimeFilterProbe),
-    JoinProbe,
 }
 
 struct PendingRuntimeFilterPlacement {
     producer_fragment: FragmentId,
-    consumers: Vec<PendingRuntimeFilterConsumerPlacement>,
+    consumers: Vec<PendingRuntimeFilterProbe>,
 }
 
 /// One placement policy authors both fragment references and final endpoints.
-/// Non-scan legacy occurrences only request the producer Join's probe endpoint.
 fn runtime_filter_placement(
-    legacy_id: i32,
     build: &PendingRuntimeFilterBuild,
     probes: &[PendingRuntimeFilterProbe],
-) -> Result<PendingRuntimeFilterPlacement, ContractLoweringError> {
-    let (producer_fragment, join) = match build {
-        PendingRuntimeFilterBuild::Join { fragment, .. } => (*fragment, true),
-        PendingRuntimeFilterBuild::AggregateTopN { fragment, .. } => (*fragment, false),
-        PendingRuntimeFilterBuild::ContentDemand { fragment, .. } => (*fragment, false),
+) -> PendingRuntimeFilterPlacement {
+    let producer_fragment = match build {
+        PendingRuntimeFilterBuild::Join { fragment, .. }
+        | PendingRuntimeFilterBuild::AggregateTopN { fragment, .. }
+        | PendingRuntimeFilterBuild::ContentDemand { fragment, .. } => *fragment,
     };
-    let mut consumers = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut needs_join = false;
-    for probe in probes {
-        if probe.scan_source {
-            if seen.insert((probe.fragment, probe.node, probe.value)) {
-                consumers.push(PendingRuntimeFilterConsumerPlacement::Scan(*probe));
-            }
-        } else if join {
-            needs_join = true;
-        } else {
-            return Err(ContractLoweringError::InvalidRuntimeFilter {
-                id: legacy_id,
-                detail: "Aggregate TopN consumer is not an exact scan source".to_string(),
-            });
-        }
-    }
-    if join && (needs_join || consumers.is_empty()) {
-        consumers.push(PendingRuntimeFilterConsumerPlacement::JoinProbe);
-    }
-    Ok(PendingRuntimeFilterPlacement {
+    let consumers = probes
+        .iter()
+        .filter(|probe| seen.insert((probe.fragment, probe.node, probe.value)))
+        .copied()
+        .collect();
+    PendingRuntimeFilterPlacement {
         producer_fragment,
         consumers,
-    })
+    }
 }
 
 /// The plan identity of one runtime filter the placement numbered.
@@ -802,7 +778,7 @@ fn materialize_runtime_filter(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<RuntimeFilter, ContractLoweringError> {
     let id = runtime_filter_id(legacy_id)?;
-    let placement = runtime_filter_placement(legacy_id, build, probes)?;
+    let placement = runtime_filter_placement(build, probes);
     let policy = RuntimeFilterPolicy {
         max_contribution_bytes: match build {
             PendingRuntimeFilterBuild::Join { .. } => {
@@ -833,9 +809,7 @@ fn materialize_runtime_filter(
             content_ordinal,
             weighted,
         } => {
-            let [PendingRuntimeFilterConsumerPlacement::Scan(target)] =
-                placement.consumers.as_slice()
-            else {
+            let [target] = placement.consumers.as_slice() else {
                 return Err(invalid(
                     "content demand has no exact target scan field".into(),
                 ));
@@ -871,7 +845,6 @@ fn materialize_runtime_filter(
                         RuntimeFilterArtifactCapability::Membership,
                         RuntimeFilterArtifactCapability::EmptyDomain,
                     ]),
-                    activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
                     target: RuntimeFilterConsumerTarget::ContentDemandScan,
                 }]),
                 policy,
@@ -883,18 +856,13 @@ fn materialize_runtime_filter(
             key_ordinal,
             build_side,
             build_value,
-            probe_value,
             null_semantics,
-            ..
         } => {
             let producer_fragment = fragments
                 .get(fragment)
                 .ok_or_else(|| invalid("producer fragment is absent".to_string()))?;
             let mut consumers = Vec::new();
-            for consumer in &placement.consumers {
-                let PendingRuntimeFilterConsumerPlacement::Scan(probe) = consumer else {
-                    continue;
-                };
+            for probe in &placement.consumers {
                 work.step()?;
                 consumers.push(RuntimeFilterConsumer {
                     endpoint: RuntimeFilterEndpoint {
@@ -907,28 +875,7 @@ fn materialize_runtime_filter(
                         RuntimeFilterArtifactCapability::Membership,
                         RuntimeFilterArtifactCapability::EmptyDomain,
                     ]),
-                    activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
                     target: RuntimeFilterConsumerTarget::ScanField,
-                });
-            }
-            if placement.consumers.iter().any(|consumer| {
-                matches!(consumer, PendingRuntimeFilterConsumerPlacement::JoinProbe)
-            }) {
-                consumers.push(RuntimeFilterConsumer {
-                    endpoint: RuntimeFilterEndpoint {
-                        fragment: *fragment,
-                        node: *node,
-                        values: Box::from([*probe_value]),
-                    },
-                    apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
-                        input_ordinal: build_side.opposite().input_ordinal(),
-                    },
-                    capabilities: Box::from([
-                        RuntimeFilterArtifactCapability::Membership,
-                        RuntimeFilterArtifactCapability::EmptyDomain,
-                    ]),
-                    activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-                    target: RuntimeFilterConsumerTarget::JoinProbeKey,
                 });
             }
             let ty = producer_fragment
@@ -1034,10 +981,7 @@ fn materialize_runtime_filter(
             }
             work.flush()?;
             let mut consumers = Vec::new();
-            for consumer in &placement.consumers {
-                let PendingRuntimeFilterConsumerPlacement::Scan(probe) = consumer else {
-                    unreachable!("Aggregate TopN placement accepts only scan endpoints")
-                };
+            for probe in &placement.consumers {
                 work.step()?;
                 consumers.push(RuntimeFilterConsumer {
                     endpoint: RuntimeFilterEndpoint {
@@ -1047,9 +991,6 @@ fn materialize_runtime_filter(
                     },
                     apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::ScanSource,
                     capabilities: Box::from([RuntimeFilterArtifactCapability::OrderedRange]),
-                    activation: RuntimeFilterConsumerActivation::NonBlockingLive {
-                        late_apply: novarocks_physical_plan::LateApplyGranularity::Batch,
-                    },
                     target: RuntimeFilterConsumerTarget::AggregateTopNScan,
                 });
             }
@@ -1106,29 +1047,10 @@ fn wait_graph_error(error: super::wait_graph::WaitGraphError) -> ContractLowerin
     }
 }
 
-#[cfg(test)]
-fn resolve_runtime_filter_activations(
-    filters: &mut [RuntimeFilter],
-    fragments: &BTreeMap<FragmentId, Fragment>,
-    edges: &BTreeMap<EdgeId, Edge>,
-) -> Result<(), ContractLoweringError> {
-    let control = crate::compiler::SqlCompileControl::unbounded();
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate)?;
-    let result = resolve_waits_observed(
-        filters,
-        fragments,
-        &mut edges.clone(),
-        &BTreeMap::new(),
-        &mut work,
-    )
-    .map(|_| ());
-    work.finish_result(result, ContractLoweringError::Control)
-}
-
-/// Freeze optional filter activation and exact CTE delivery together before
-/// publishing the completed edges.
+/// Check the required filter waits and freeze the CTE delivery that keeps the
+/// plan free of cycles, before publishing the completed edges.
 fn resolve_waits_observed(
-    filters: &mut [RuntimeFilter],
+    filters: &[RuntimeFilter],
     fragments: &BTreeMap<FragmentId, Fragment>,
     edges: &mut BTreeMap<EdgeId, Edge>,
     estimates: &BTreeMap<FragmentId, super::wait_graph::ProducerEstimate>,
@@ -1160,19 +1082,6 @@ fn resolve_waits_observed(
         work.step()?;
         edges.get_mut(edge).expect("selected original edge").kind =
             EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Retained);
-    }
-    let mut filter_indices = BTreeMap::new();
-    for (ordinal, filter) in filters.iter().enumerate() {
-        work.step()?;
-        filter_indices.insert(filter.id, ordinal);
-    }
-    for consumer in &resolution.filter_downgrades {
-        work.step()?;
-        let filter = &mut filters[filter_indices[&consumer.filter]];
-        filter.consumers[consumer.ordinal].activation =
-            RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-                late_apply: novarocks_physical_plan::LateApplyGranularity::Batch,
-            };
     }
     work.flush()?;
     Ok(annotations)
@@ -1296,15 +1205,11 @@ impl<'a> ContractLoweringVisitor<'a> {
                 }
             })?;
             let filter = runtime_filter_id(*legacy_id)?;
-            let placement = runtime_filter_placement(*legacy_id, build, probes)?;
+            let placement = runtime_filter_placement(build, probes);
             attachments.insert((placement.producer_fragment, filter));
-            for consumer in placement.consumers {
+            for probe in placement.consumers {
                 self.work.step()?;
-                let fragment = match consumer {
-                    PendingRuntimeFilterConsumerPlacement::Scan(probe) => probe.fragment,
-                    PendingRuntimeFilterConsumerPlacement::JoinProbe => placement.producer_fragment,
-                };
-                attachments.insert((fragment, filter));
+                attachments.insert((probe.fragment, filter));
             }
         }
         if let Some(scope) = &mut self.required_repair {
@@ -2095,7 +2000,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         }
         // Resolve retained CTEs and optional filters with the required scope in the graph.
         for annotation in resolve_waits_observed(
-            &mut filters,
+            &filters,
             fragments,
             &mut self.edges,
             &self.cte_estimates,
@@ -2221,6 +2126,12 @@ impl<'a> ContractLoweringVisitor<'a> {
             if self.unstatable_runtime_filters.contains(&intent.filter_id) {
                 continue;
             }
+            if !matches!(plan.kind, PhysicalPlanKind::Scan(_)) {
+                return Err(ContractLoweringError::InvalidRuntimeFilter {
+                    id: intent.filter_id,
+                    detail: "consumer is not an exact scan source".to_string(),
+                });
+            }
             let column = identity_column_ref(&intent.probe_expr).ok_or_else(|| {
                 ContractLoweringError::InvalidRuntimeFilter {
                     id: intent.filter_id,
@@ -2230,23 +2141,11 @@ impl<'a> ContractLoweringVisitor<'a> {
                     ),
                 }
             })?;
-            // A probe retained at its producing join applies to the input
-            // key, even when the join publishes no columns.
-            let value = match self.runtime_filter_builds.get(&intent.filter_id) {
-                Some(PendingRuntimeFilterBuild::Join {
-                    fragment,
-                    node,
-                    probe_column,
-                    probe_value,
-                    ..
-                }) if (*fragment, *node) == (lowered.fragment, lowered.node) => {
-                    (*probe_column == column).then_some(*probe_value)
+            let value = lowered.columns.get(&column).copied().ok_or_else(|| {
+                ContractLoweringError::InvalidRuntimeFilter {
+                    id: intent.filter_id,
+                    detail: format!("probe ColumnId {} has no lowered ValueId", column.0),
                 }
-                _ => lowered.columns.get(&column).copied(),
-            }
-            .ok_or_else(|| ContractLoweringError::InvalidRuntimeFilter {
-                id: intent.filter_id,
-                detail: format!("probe ColumnId {} has no lowered ValueId", column.0),
             })?;
             self.runtime_filter_probes
                 .entry(intent.filter_id)
@@ -2255,7 +2154,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                     fragment: lowered.fragment,
                     node: lowered.node,
                     value,
-                    scan_source: matches!(plan.kind, PhysicalPlanKind::Scan(_)),
                 });
         }
         Ok(())
@@ -2538,7 +2436,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                     fragment: target_fragment,
                     node: target_scan,
                     value: source_values[ordinal],
-                    scan_source: true,
                 }],
             );
         }
@@ -5894,7 +5791,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     detail: "join equality ordinal exceeds u32".to_string(),
                 }
             })?;
-            let (build_value, probe_value) = match build_side {
+            let key_values = match build_side {
                 ContractJoinSide::Left => (
                     left_key_values.get(intent.expr_order).copied().flatten(),
                     right_key_values.get(intent.expr_order).copied().flatten(),
@@ -5904,7 +5801,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     left_key_values.get(intent.expr_order).copied().flatten(),
                 ),
             };
-            let (Some(build_value), Some(probe_value)) = (build_value, probe_value) else {
+            let (Some(build_value), Some(_)) = key_values else {
                 return Err(ContractLoweringError::InvalidRuntimeFilter {
                     id: intent.filter_id,
                     detail: "join runtime filter key is not one direct lowered ValueId".to_string(),
@@ -5940,8 +5837,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                 key_ordinal,
                 build_side,
                 build_value,
-                probe_column,
-                probe_value,
                 null_semantics: match intent.null_semantics {
                     crate::planner::runtime_filter::contract::NullSemantics::NeverMatches => {
                         RuntimeFilterNullSemantics::NeverMatches

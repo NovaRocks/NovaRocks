@@ -2329,7 +2329,7 @@ pub(crate) mod tests {
         .await
     }
 
-    async fn table_with_schema_and_delete_spec(
+    pub(crate) async fn table_with_schema_and_delete_spec(
         manifests: Vec<Vec<(DataFile, i64)>>,
         repeat: Option<usize>,
         partitioned: bool,
