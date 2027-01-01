@@ -73,6 +73,10 @@ pub const SESSION_NAMES: &str = "parquet_use_column_names";
 pub const PRECISION: &str = "hive.timestamp-precision";
 pub const SESSION_PRECISION: &str = "timestamp_precision";
 pub const PRECISIONS: &[&str] = &["MILLISECONDS", "MICROSECONDS", "NANOSECONDS"];
+const STATS_TTL: &str = "hive.metastore-stats-cache-ttl";
+const CACHE_REFRESH: &str = "hive.metastore-refresh-interval";
+const REFRESH_MAX: &str = "hive.metastore-refresh-max-threads";
+const MISSING_STATS: &str = "hive.metastore-cache.cache-missing-stats";
 const CACHE_TTL: &str = "hive.metastore-cache-ttl";
 const CACHE_LIMIT: &str = "hive.metastore-cache-maximum-size";
 const QUERY_LIMIT: &str = "hive.per-transaction-metastore-cache-maximum-size";
@@ -125,6 +129,30 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: crate::CONNECTOR_NAME,
     owner: OWNER,
     properties: &[
+        property(
+            STATS_TTL,
+            DefaultPolicy::DerivedByOwner("max(hive.metastore-cache-ttl, 5m)"),
+            false,
+            "Lifetime of shared column statistics",
+        ),
+        property(
+            CACHE_REFRESH,
+            Unavailable,
+            false,
+            "Interval before a shared read triggers a background refresh",
+        ),
+        property(
+            REFRESH_MAX,
+            Trino("10"),
+            false,
+            "Concurrent background metastore refreshes per catalog",
+        ),
+        property(
+            MISSING_STATS,
+            DefaultPolicy::DerivedByOwner(MISSING),
+            false,
+            "Cache missing column statistics",
+        ),
         property(
             CACHE_TTL,
             Trino("0s"),
@@ -721,6 +749,9 @@ impl Config {
                 value.millis() >= 0.0,
                 "{key} requires a non-negative duration"
             );
+            if key == CACHE_REFRESH {
+                ensure!(value.millis() >= 1.0, "{key} requires at least 1ms");
+            }
             Ok(std::time::Duration::from_millis(
                 value
                     .round_millis()
@@ -731,9 +762,19 @@ impl Config {
             split_size(get(key).unwrap_or(default))
                 .ok_or_else(|| anyhow::anyhow!("{key} requires a positive data size"))
         };
+        let ttl = duration(CACHE_TTL, "0s")?;
         Ok(Self {
             cache: crate::cache::Settings {
-                ttl: duration(CACHE_TTL, "0s")?,
+                ttl,
+                stats_ttl: get(STATS_TTL)
+                    .map(|v| duration(STATS_TTL, v))
+                    .transpose()?
+                    .unwrap_or_else(|| ttl.max(std::time::Duration::from_secs(300))),
+                refresh: get(CACHE_REFRESH)
+                    .map(|v| duration(CACHE_REFRESH, v))
+                    .transpose()?,
+                refresh_max: positive(REFRESH_MAX, "10")?,
+                missing_stats: flag(MISSING_STATS, get(MISSING).unwrap_or("true"))?,
                 capacity: capacity(CACHE_LIMIT, "20000")?,
                 query_capacity: capacity(QUERY_LIMIT, "1000")?,
                 partitions: flag(CACHE_PARTS, "true")?,

@@ -3,14 +3,22 @@
 use super::*;
 use novarocks_hive_metastore::Result as Reply;
 
+fn keep_missing<T>(enabled: bool) -> impl Fn(&Option<T>) -> bool {
+    move |value| enabled || value.is_some()
+}
+
 impl Metastore {
-    pub(super) async fn one<K: Hash + Eq + Clone, V: Clone, F: Future<Output = Reply<V>>>(
+    pub(super) async fn one<
+        K: Hash + Eq + Clone + Send + 'static,
+        V: Clone + Send + Sync + 'static,
+        F: Future<Output = Reply<V>> + Send + 'static,
+    >(
         &self,
         ctx: &Context,
         key: K,
         cache: fn(&Layer) -> &Cache<K, V>,
-        keep: impl Fn(&V) -> bool,
-        load: impl Fn(Arc<Client>, Context, K) -> F,
+        keep: impl Fn(&V) -> bool + Send + 'static,
+        load: impl Fn(Arc<Client>, Context, K) -> F + Send + 'static,
     ) -> Result<V> {
         ctx.check_active()?;
         if ctx.fresh_catalog_observation_required() {
@@ -27,6 +35,12 @@ impl Metastore {
         let shared = cache(&self.shared).slot(&key);
         let _loading = shared.claim(ctx).await?;
         let value = if let Some(hit) = shared.get() {
+            let request = ctx.clone();
+            self.refresh(cache, &key, &shared, move |client, key| async move {
+                let value = load(client, request.clone(), key).await?;
+                request.check_active()?;
+                Ok(keep(&value).then_some(value))
+            });
             hit.clone()
         } else {
             let value = load(self.client.clone(), ctx.clone(), key).await?;
@@ -53,7 +67,7 @@ impl Metastore {
             ctx,
             db.to_owned(),
             |l| &l.database,
-            |v| self.settings.missing || v.is_some(),
+            keep_missing(self.settings.missing),
             |c, r, k| async move { c.database(&r, &k).await },
         )
         .await
@@ -88,7 +102,7 @@ impl Metastore {
             ctx,
             Relation::new(db, name),
             |l| &l.table,
-            |v| self.settings.missing || v.is_some(),
+            keep_missing(self.settings.missing),
             |c, r, k| async move { c.table(&r, &k.0, &k.1).await },
         )
         .await
@@ -134,7 +148,7 @@ impl Metastore {
             ctx,
             key,
             |l| &l.partitions,
-            |v| self.settings.missing_partitions || v.is_some(),
+            keep_missing(self.settings.missing_partitions),
             |c, r, k| async move { c.partition(&r, &k.table.0, &k.table.1, &k.values).await },
         )
         .await
@@ -175,7 +189,7 @@ impl Metastore {
             }
         }
         if !needed.is_empty() {
-            let Some(mut loaded) = self
+            let Some(loaded) = self
                 .client
                 .partitions_by_names(ctx, db, name, &needed)
                 .await?
@@ -185,8 +199,9 @@ impl Metastore {
             ctx.check_active()?;
             for (name, (local, shared)) in needed.into_iter().zip(pending) {
                 let value = loaded
-                    .remove(&name)
-                    .expect("HMS returns an entry per requested name");
+                    .get(&name)
+                    .expect("HMS returns an entry per requested name")
+                    .clone();
                 if value.is_some() || self.settings.missing_partitions {
                     shared.publish(value.clone());
                 }

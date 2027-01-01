@@ -4,6 +4,7 @@
 //! decisions, projections and effective partition predicates remain per use.
 mod entry;
 mod metastore;
+mod statistics;
 use entry::Cache;
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorRequestContext as Context,
@@ -14,6 +15,7 @@ use novarocks_connector_types::{
 use novarocks_hive_metastore::{
     Client, Database, Partition, Table, TableSummary, partition_values,
 };
+use statistics::Coverage;
 use std::{
     collections::BTreeMap,
     hash::{Hash, Hasher},
@@ -26,6 +28,10 @@ type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone, Copy)]
 pub(crate) struct Settings {
     pub ttl: Duration,
+    pub stats_ttl: Duration,
+    pub missing_stats: bool,
+    pub refresh: Option<Duration>,
+    pub refresh_max: usize,
     pub capacity: usize,
     pub query_capacity: usize,
     pub partitions: bool,
@@ -97,6 +103,8 @@ struct Layer {
     searches: Cache<(String, &'static str), Vec<String>>,
     filters: Cache<Filter, Option<Vec<String>>>,
     partitions: Cache<PartitionKey, Option<Partition>>,
+    table_stats: Cache<Relation, Mutex<Coverage>>,
+    partition_stats: Cache<PartitionKey, Mutex<Coverage>>,
 }
 impl Layer {
     fn new(settings: Settings, query: bool) -> Self {
@@ -106,19 +114,25 @@ impl Layer {
             settings.capacity
         };
         let ttl = (!query).then_some(settings.ttl);
-        let partition_ttl = if query || settings.partitions {
-            ttl
-        } else {
-            Some(Duration::ZERO)
+        let stats = (!query).then_some(settings.stats_ttl);
+        let partitions = |ttl| {
+            if query || settings.partitions {
+                ttl
+            } else {
+                Some(Duration::ZERO)
+            }
         };
+        let refresh = settings.refresh;
         Self {
-            databases: Cache::new(limit, ttl),
-            database: Cache::new(limit, ttl),
-            tables: Cache::new(limit, ttl),
-            table: Cache::new(limit, ttl),
-            searches: Cache::new(limit, ttl),
-            filters: Cache::new(limit, partition_ttl),
-            partitions: Cache::new(limit, partition_ttl),
+            databases: Cache::new(limit, ttl).with_refresh(refresh),
+            database: Cache::new(limit, ttl).with_refresh(refresh),
+            tables: Cache::new(limit, ttl).with_refresh(refresh),
+            table: Cache::new(limit, ttl).with_refresh(refresh),
+            searches: Cache::new(limit, ttl).with_refresh(refresh),
+            filters: Cache::new(limit, partitions(ttl)).with_refresh(refresh),
+            partitions: Cache::new(limit, partitions(ttl)),
+            table_stats: Cache::new(limit, stats).with_refresh(refresh),
+            partition_stats: Cache::new(limit, partitions(stats)),
         }
     }
 }
@@ -130,6 +144,8 @@ pub struct Metastore {
     settings: Settings,
     shared: Arc<Layer>,
     client: Arc<Client>,
+    permits: Arc<tokio::sync::Semaphore>,
+    refreshes: Mutex<tokio::task::JoinSet<()>>,
 }
 
 impl Metastore {
@@ -138,6 +154,8 @@ impl Metastore {
             runtime,
             settings,
             shared: Arc::new(Layer::new(settings, false)),
+            permits: Arc::new(tokio::sync::Semaphore::new(settings.refresh_max)),
+            refreshes: Mutex::default(),
             client,
         }
     }
