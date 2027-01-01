@@ -39,7 +39,8 @@ use novarocks_physical_plan::{
     ConnectorReadOccurrenceId, Distribution, FragmentId, FragmentSink, NodeId, NodeKind,
     PhysicalPlan, WriteTargetOrdinal,
 };
-use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase};
+use novarocks_sql::compiler::{FragmentNumbers, SqlCompileError};
 
 pub mod catalog_requirements;
 mod statement_detail;
@@ -68,22 +69,48 @@ use crate::preparation::submission::{
 use crate::preparation::submission::{
     SubmissionFragmentFacts, SubmissionFragmentRole, SubmissionPlanFacts,
 };
+use crate::sql::session::ExecutionPolicy;
 
-pub fn encoding_capacity(
-    execution: &crate::admitted_query_context::QueryExecutionContext,
-) -> Result<
-    &crate::admitted_query_context::QueryResultCapacityBinding,
-    novarocks_plan_codec::PhysicalEncodeError,
-> {
-    execution.result_capacity().ok_or_else(|| {
-        novarocks_plan_codec::PhysicalEncodeError::Control(
-            novarocks_scalar_types::CompileControlError::Source(
-                novarocks_failure_types::SharedFailureCause::new(
-                    crate::statement_error::StatementError::NotReady,
+/// What a statement fixed before any of its plans is encoded.
+#[derive(Clone)]
+pub struct StatementEncoding {
+    capacity: crate::admitted_query_context::QueryResultCapacityBinding,
+    execution_policy: ExecutionPolicy,
+}
+
+impl StatementEncoding {
+    pub const fn new(
+        capacity: crate::admitted_query_context::QueryResultCapacityBinding,
+        execution_policy: ExecutionPolicy,
+    ) -> Self {
+        Self {
+            capacity,
+            execution_policy,
+        }
+    }
+
+    pub fn of(
+        execution: &crate::admitted_query_context::QueryExecutionContext,
+    ) -> Result<Self, novarocks_plan_codec::PhysicalEncodeError> {
+        let capacity = execution.result_capacity().cloned().ok_or_else(|| {
+            novarocks_plan_codec::PhysicalEncodeError::Control(
+                novarocks_scalar_types::CompileControlError::Source(
+                    novarocks_failure_types::SharedFailureCause::new(
+                        crate::statement_error::StatementError::NotReady,
+                    ),
                 ),
-            ),
-        )
-    })
+            )
+        })?;
+        Ok(Self::new(capacity, execution.execution_policy()))
+    }
+
+    pub(super) fn scope(&self) -> &crate::cancellation::deadlines::StatementContext {
+        self.capacity.scope()
+    }
+
+    pub(super) const fn execution_policy(&self) -> ExecutionPolicy {
+        self.execution_policy
+    }
 }
 
 /// A completed plan on the wire, the capabilities its reads will be performed
@@ -129,14 +156,14 @@ pub fn encode_completed_plan(
 
     write_targets: Option<&WriteTargetFacts<'_>>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
-    capacity: &crate::admitted_query_context::QueryResultCapacityBinding,
+    statement: &StatementEncoding,
 ) -> Result<EncodedCompletedPlan, novarocks_plan_codec::PhysicalEncodeError> {
     encode_completed_plan_authored(
         paired,
         carrier,
         write_targets,
         control,
-        EncodingAuthor::Statement(capacity.scope()),
+        EncodingAuthor::Statement(statement),
     )
 }
 
@@ -476,14 +503,14 @@ pub fn encode_completed_plan_borrowed(
     access: &crate::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
     control: &dyn novarocks_scalar_types::PureCompileControl,
-    capacity: &crate::admitted_query_context::QueryResultCapacityBinding,
+    statement: &StatementEncoding,
 ) -> Result<EncodedStaticPlan, novarocks_plan_codec::PhysicalEncodeError> {
     encode_completed_plan_borrowed_authored(
         candidate,
         access,
         carrier,
         control,
-        EncodingAuthor::Statement(capacity.scope()),
+        EncodingAuthor::Statement(statement),
     )
 }
 
@@ -503,7 +530,7 @@ pub fn encode_completed_write_plan_borrowed(
     carrier: &CompiledPackageCarrier,
     write_targets: &WriteTargetFacts<'_>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
-    capacity: &crate::admitted_query_context::QueryResultCapacityBinding,
+    statement: &StatementEncoding,
 ) -> Result<EncodedStaticPlan, novarocks_plan_codec::PhysicalEncodeError> {
     encode_completed_write_plan_borrowed_authored(
         candidate,
@@ -511,7 +538,7 @@ pub fn encode_completed_write_plan_borrowed(
         carrier,
         write_targets,
         control,
-        EncodingAuthor::Statement(capacity.scope()),
+        EncodingAuthor::Statement(statement),
     )
 }
 
@@ -652,10 +679,16 @@ pub fn encode_static_packages(
         submission,
         // The attempt deploys the plan's filters by the same plan-global
         // binding numbering each package's cuts carry.
-        AttemptRuntimeFilterFacts::from_completed(plan, &bindings, control)?,
+        AttemptRuntimeFilterFacts::from_completed(
+            plan,
+            &bindings,
+            author.execution_policy(),
+            control,
+        )?,
         // A plan that writes states which targets its root delivers, because
         // that is what the commit is taken over; a read plan says none.
         completed_plan_write_root_facts(plan, !written.is_empty())?,
+        FragmentNumbers::new(plan, control).map_err(numbering_error)?,
     )
     .with_detail_nodes(Some(StatementDetailNodes {
         nodes: statement_detail::project(plan, encodings).unwrap_or_default(),
@@ -668,6 +701,17 @@ pub fn encode_static_packages(
         topology,
         plan_facts,
     })
+}
+
+fn numbering_error(error: SqlCompileError) -> novarocks_plan_codec::PhysicalEncodeError {
+    use novarocks_plan_codec::PhysicalEncodeError::{Control, Invalid};
+    match error {
+        SqlCompileError::Cancelled => Control(CompileControlError::Cancelled),
+        SqlCompileError::DeadlineExceeded => Control(CompileControlError::DeadlineExceeded),
+        SqlCompileError::ResourceExhausted => Control(CompileControlError::ResourceExhausted),
+        SqlCompileError::CompilationSource(cause) => Control(CompileControlError::Source(cause)),
+        error => Invalid(error.to_string()),
+    }
 }
 
 /// How one completed plan's fragments relate to each other.
@@ -1019,6 +1063,7 @@ pub fn completed_plan_scan_facts(
                 dynamic_filters,
                 constraint: encoding.offered_constraint.clone(),
                 split_samples: encoding.split_samples.clone(),
+                session: encoding.session.clone(),
             });
         }
     }

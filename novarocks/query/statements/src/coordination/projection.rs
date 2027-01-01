@@ -126,7 +126,6 @@ pub struct Projection<D: ProjectionTransport> {
     data_runtime: D,
     dispatcher: DispatchExecutor,
     task_update_retry_policy: TaskUpdateRetryPolicy,
-    split_initial_wait_cap: Option<Duration>,
     split_affinity: novarocks_coordination::split::SplitAffinityPolicy,
     lifecycle_diagnostics: Arc<crate::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
     #[cfg(novarocks_dev_controls)]
@@ -173,7 +172,6 @@ impl<D: ProjectionTransport> Projection<D> {
         data_runtime: D,
         dispatcher: DispatchExecutor,
         task_update_retry_policy: TaskUpdateRetryPolicy,
-        split_initial_wait_cap: Option<Duration>,
         split_affinity: novarocks_coordination::split::SplitAffinityPolicy,
         lifecycle_diagnostics: Arc<crate::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
         #[cfg(novarocks_dev_controls)] split_open_control: Option<
@@ -186,7 +184,6 @@ impl<D: ProjectionTransport> Projection<D> {
             data_runtime,
             dispatcher,
             task_update_retry_policy,
-            split_initial_wait_cap,
             split_affinity,
             lifecycle_diagnostics,
             #[cfg(novarocks_dev_controls)]
@@ -207,6 +204,7 @@ impl<D: ProjectionTransport> Projection<D> {
         >,
     ) -> impl crate::api::AttemptPreparationPort {
         let factory = DormantAttemptFactory {
+            connector_session: launch.connector_session,
             query_credentials: launch.query_credentials,
             identity: launch.identity,
             logical_binding: launch.logical_binding,
@@ -239,6 +237,7 @@ impl<D: ProjectionTransport> Projection<D> {
     }
 }
 struct ManifestProjection<D: ProjectionTransport> {
+    connector_session: Option<Arc<crate::sql::session::registry::SessionPropertyInputs>>,
     query_credentials: crate::session::StatementCredentials,
     identity: novarocks_connector_types::OperationIdentity,
     statement: Option<crate::preparation::manifest_projection::StatementExecutionProjection>,
@@ -269,10 +268,6 @@ impl<D: ProjectionTransport> std::fmt::Debug for ManifestProjection<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ManifestProjection")
-            .field(
-                "split_initial_wait_cap",
-                &self.runtime.split_initial_wait_cap,
-            )
             .finish_non_exhaustive()
     }
 }
@@ -503,6 +498,7 @@ fn attempt_id_seed() -> novarocks_attempt::ids::IdSeed {
 }
 
 struct DormantAttemptFactory<D: ProjectionTransport> {
+    connector_session: Option<Arc<crate::sql::session::registry::SessionPropertyInputs>>,
     query_credentials: crate::session::StatementCredentials,
     identity: novarocks_connector_types::OperationIdentity,
     statement: Option<crate::preparation::manifest_projection::StatementExecutionProjection>,
@@ -556,6 +552,7 @@ impl<D: ProjectionTransport> CoordinatorDormantAttemptFactory for DormantAttempt
         let delivery = ProductionRootDelivery::bind(carrier, Some(capacity.window_alias()))
             .map_err(|error| attempt_failure(QueryFailureReason::PreparationProtocol, error))?;
         self.pending_projection = Some(ManifestProjection {
+            connector_session: self.connector_session.clone(),
             query_credentials: self.query_credentials.clone(),
             identity: self.identity.clone(),
             statement: self.statement.clone(),
@@ -808,6 +805,14 @@ impl<D: ProjectionTransport> ManifestProjection<D> {
         .map_err(projection_message)?
         .with_query_credentials(self.query_credentials.logins.clone())
         .with_catalog_credentials(self.query_credentials.catalog.clone());
+        let connector_context = match &self.connector_session {
+            Some(inputs) => crate::preparation::request::with_connector_session(
+                connector_context,
+                Arc::clone(inputs),
+                None,
+            ),
+            None => connector_context,
+        };
         // The original action strongly owns and drives this source until all
         // original initializers actually exit. A scope cannot replace it.
         let unavailable = || {
@@ -846,7 +851,6 @@ impl<D: ProjectionTransport> ManifestProjection<D> {
             prepared,
             schedule,
             Arc::clone(&feedback),
-            self.runtime.split_initial_wait_cap,
             connector_context,
             cancellation.clone(),
             self.runtime.data_runtime.handle(),

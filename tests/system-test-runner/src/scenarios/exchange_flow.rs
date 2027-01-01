@@ -1786,13 +1786,13 @@ fn join_receiver_node(plan: &str, build: bool) -> Result<PlanNode<'_>> {
     Ok(exchanges[0])
 }
 
-/// Return candidate [source stage, destination stage, receiver node] for the
-/// two actual plan edges. The scenario must still bind the deployed streams
-/// to its selected statement and their original Task and process identities.
+/// Return the build and probe edges of the join in the plan. The scenario must
+/// still bind the deployed streams to its selected statement and their
+/// original Task and process identities.
 pub(super) fn explain_partitioned_join_streams(
     context: &mut ScenarioContext,
     sql: &str,
-) -> Result<[[u32; 3]; 2]> {
+) -> Result<[ExplainedReceiver; 2]> {
     let plan = explain(context, sql, true)?;
     retain(context, "join-explain.json", &plan)?;
     let build = plan.exact_join_receiver(true, true)?;
@@ -1802,32 +1802,9 @@ pub(super) fn explain_partitioned_join_streams(
             && build.destination_fragment == probe.destination_fragment,
         "original join does not have distinct remote build/probe edges"
     );
-    // The scheduler allocates the original StageIds in sorted FragmentId order.
-    let fragments = plan_nodes(&plan.contract)?
-        .into_iter()
-        .map(|node| node.fragment)
-        .collect::<std::collections::BTreeSet<_>>();
-    let stage_of = |fragment| -> Result<u32> {
-        let index = fragments
-            .iter()
-            .position(|candidate| *candidate == fragment)
-            .context("original join fragment has no stage candidate")?;
-        Ok(u32::try_from(index + 1)?)
-    };
-    let stream = |receiver: &ExplainedReceiver| -> Result<[u32; 3]> {
-        Ok([
-            stage_of(receiver.source_fragment)?,
-            stage_of(receiver.destination_fragment)?,
-            u32::try_from(receiver.node)?,
-        ])
-    };
-    let candidates = [stream(&build)?, stream(&probe)?];
-    retain(
-        context,
-        "join-stream-candidates.json",
-        &json!({"build":build, "probe":probe, "candidates":candidates}),
-    )?;
-    Ok(candidates)
+    let edges = [build, probe];
+    retain(context, "join-stream-candidates.json", &edges)?;
+    Ok(edges)
 }
 
 fn capture(

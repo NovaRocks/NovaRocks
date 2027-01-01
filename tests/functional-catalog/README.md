@@ -198,6 +198,7 @@ Catalog and schema enumeration, metadata visibility, and inspection
 
 - `system-scenario:auth-g3/view-access` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:connector/rest-table-handoff` · [definition](../system-test-runner/src/scenarios/rest_handoff.rs)
 - `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:oauth/rest-user-sessions` · [definition](../system-test-runner/src/scenarios/oauth/rest_user_sessions.rs)
@@ -224,10 +225,10 @@ Connector metadata planning, admission, and scan preparation
 
 **System primary**
 
-- `system-scenario:catalog-planning/direct-and-proxied-connector-rows` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
-- `system-scenario:catalog-planning/independent-progress-during-held-read` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
-- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
-- `system-scenario:catalog/connector-read-queued-progress` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/direct-and-proxied-connector-rows` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/independent-progress-during-held-read` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog/connector-read-queued-progress` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 
 **System secondary**
 
@@ -528,6 +529,7 @@ Predicate evaluation, coercion, and SQL three-valued filtering
 
 - `sql-case:complex-type/complex_binary_comparison`
 - `sql-case:complex-type/complex_in_predicate`
+- `sql-case:filter/between_symmetric`
 - `sql-case:filter/filter_basic_comparison`
 - `sql-case:filter/filter_binary_pred_child_type_coercion`
 - `sql-case:filter/filter_boolean_truth_tests`
@@ -556,6 +558,15 @@ Predicate evaluation, coercion, and SQL three-valued filtering
 - `system-scenario:auth-g4/policy-errors` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-rewrite` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
+### `hive.hms-interop`
+
+Hive Metastore protocol interoperability across service versions
+
+**System primary**
+
+- `system-scenario:connector/hive-hms-failover` · [definition](../system-test-runner/src/scenarios/hive_hms_failover.rs)
+- `system-scenario:connector/hive-hms-protocol` · [definition](../system-test-runner/src/scenarios/hive_hms_protocol.rs)
+
 ### `iceberg.ddl`
 
 Iceberg namespace and table definition and property management
@@ -573,6 +584,7 @@ Iceberg namespace and table definition and property management
 - `sql-case:iceberg-ddl/iceberg_rest_table_ddl`
 - `sql-case:iceberg-ddl/pkfk_property`
 - `sql-case:iceberg-ddl/table_properties_combined_reject`
+- `sql-case:iceberg-ddl/table_properties_raw_keys`
 - `sql-case:iceberg-ddl/table_properties_reject_document_prefix`
 - `sql-case:iceberg-ddl/table_properties_reject_reserved`
 - `sql-case:iceberg-ddl/table_properties_set_unset`
@@ -589,6 +601,7 @@ Iceberg namespace and table definition and property management
 
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:connector/rest-table-handoff` · [definition](../system-test-runner/src/scenarios/rest_handoff.rs)
 - `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
 ### `iceberg.defaults`
@@ -751,6 +764,7 @@ Iceberg insert, update, merge, and write-side value adaptation
 - `system-scenario:connector/distributed-writer-row-level` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/distributed-writer-row-level-small-slots` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
+- `system-scenario:connector/rest-table-handoff` · [definition](../system-test-runner/src/scenarios/rest_handoff.rs)
 - `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
 ### `iceberg.interop`
@@ -1013,6 +1027,8 @@ Iceberg REST catalog integration and request behavior
 
 - `system-scenario:auth-g1/connector-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:connector/rest-sigv4` · [definition](../system-test-runner/src/scenarios/rest_sigv4.rs)
+- `system-scenario:connector/rest-sigv4-vended` · [definition](../system-test-runner/src/scenarios/rest_sigv4_vended.rs)
+- `system-scenario:connector/rest-table-handoff` · [definition](../system-test-runner/src/scenarios/rest_handoff.rs)
 - `system-scenario:connector/role-local-rest-identity` · [definition](../system-test-runner/src/scenarios/role_local_rest_identity.rs)
 - `system-scenario:connector/vended-credential-late-close` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/vended-credential-read-write` · [definition](../system-test-runner/src/scenarios/connector.rs)
@@ -1404,6 +1420,7 @@ Materialized view refresh strategies and incremental result maintenance
 - `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_string`
 - `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_timestamp`
 - `sql-case:iceberg-ivm/iceberg_ivm_aggregate_nested_join`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_quoted_names`
 - `sql-case:iceberg-ivm/iceberg_ivm_base_delete_row_lineage`
 - `sql-case:iceberg-ivm/iceberg_ivm_branch_union_aggregate`
 - `sql-case:iceberg-ivm/iceberg_ivm_content_apply_bag`
@@ -1634,6 +1651,7 @@ Object-store access and object read, write, and delete behavior
 
 - `system-scenario:connector/access-domain-cache-isolation` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/aws-storage-identity` · [definition](../system-test-runner/src/scenarios/aws_storage.rs)
+- `system-scenario:connector/hive-storage-roles` · [definition](../system-test-runner/src/scenarios/hive_storage_roles.rs)
 - `system-scenario:connector/managed-output-storage-conformance` · [definition](../system-test-runner/src/scenarios/managed_output_storage.rs)
 - `system-scenario:connector/static-credential-generation` · [definition](../system-test-runner/src/scenarios/connector.rs)
 
@@ -1815,21 +1833,25 @@ Paimon catalog admission and query behavior
 
 **SQL primary**
 
-- `sql-case:paimon/append_and_types` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `sql-case:paimon/deduplicate_current_snapshot` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `sql-case:paimon/filter_limit` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `sql-case:paimon/iceberg_paimon_read` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `sql-case:paimon/schema_evolution` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `sql-case:paimon/unsupported_capabilities` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/append_and_types`
+- `sql-case:paimon/append_pushdown`
+- `sql-case:paimon/deduplicate_current_snapshot`
+- `sql-case:paimon/filter_limit`
+- `sql-case:paimon/iceberg_paimon_read`
+- `sql-case:paimon/schema_evolution`
+- `sql-case:paimon/unsupported_capabilities`
 
 **System primary**
 
-- `system-scenario:connector/iceberg-paimon-read` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-merge-filter-correctness` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-read-data` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-snapshot-and-schema` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-unsupported-and-binding` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/iceberg-paimon-read` · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-cancel-and-budget` · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-catalog-discovery` · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-merge-filter-correctness` · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-pushdown` · [definition](../system-test-runner/src/scenarios/paimon/pushdown.rs)
+- `system-scenario:connector/paimon-read-data` · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-read-faults` · [definition](../system-test-runner/src/scenarios/paimon/read_faults.rs)
+- `system-scenario:connector/paimon-snapshot-and-schema` · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-unsupported-and-binding` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 
 ### `plan.capacity`
 
@@ -1910,8 +1932,8 @@ Query cancellation and cleanup of canceled execution
 - `system-scenario:connector/distributed-reader-cancel` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/distributed-reader-kill-connection` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
-- `system-scenario:query-cancel/held-iceberg-read` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
-- `system-scenario:query-cancel/held-scan-producer` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
+- `system-scenario:query-cancel/held-iceberg-read` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:query-cancel/held-scan-producer` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
 - `system-scenario:query-cancel/unreachable-peer-local-exit` · [definition](../system-test-runner/src/scenarios/query_lifecycle/unreachable_peer.rs)
 - `system-scenario:result-delivery/unread-body-cancel` · [definition](../system-test-runner/src/scenarios/result_delivery_closing.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
@@ -1921,7 +1943,7 @@ Query cancellation and cleanup of canceled execution
 
 - `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 - `system-scenario:catalog/sdk-listing-cancellation` · [definition](../system-test-runner/src/scenarios/listing.rs)
-- `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-cancel-and-budget` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:exchange/merging-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:exchange/merging-cancel-held-head` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:join/nearest-distributed` · [definition](../system-test-runner/src/scenarios/nearest_join.rs)
@@ -1955,7 +1977,7 @@ Runtime query memory attribution and retention
 
 **System secondary**
 
-- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 - `system-scenario:exchange/merging-query-limit` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:exchange/merging-restricted-input` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:execution-failure/window-retention` · [definition](../system-test-runner/src/scenarios/execution_failure/window.rs)
@@ -2209,6 +2231,8 @@ Runtime filter generation, delivery, and safe application
 - `sql-case:runtime-filter/runtime_filter_semi_join_exists`
 - `sql-case:runtime-filter/runtime_filter_three_table_chain`
 - `sql-case:runtime-filter/runtime_filter_topn_planner_generated`
+- `sql-case:runtime-filter/runtime_filter_typed_keys`
+- `sql-case:runtime-filter/scan_waits`
 
 **System primary**
 
@@ -2218,6 +2242,7 @@ Runtime filter generation, delivery, and safe application
 - `system-scenario:runtime-filter/feedback-unavailable` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 - `system-scenario:runtime-filter/final-node-execution-diagnostics` · [definition](../system-test-runner/src/scenarios/runtime_filter/final_node_execution.rs)
 - `system-scenario:runtime-filter/foreign-attempt-rejection` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:runtime-filter/late-filter` · [definition](../system-test-runner/src/scenarios/runtime_filter/late_filter.rs)
 - `system-scenario:runtime-filter/partitioned-feedback-pruning` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 
 **System secondary**
@@ -2286,6 +2311,7 @@ String matching, pattern functions, and character operations
 - `sql-case:function/function_regex`
 - `sql-case:function/function_substr`
 - `sql-case:function/function_translate`
+- `sql-case:function/function_trim_overlay`
 - `sql-case:function/trc12_format`
 - `sql-case:project/project_locate_semantics`
 - `sql-case:project/project_string_edge_semantics`
@@ -2318,6 +2344,7 @@ Data-split placement and scan producer execution across pipelines
 
 **System primary**
 
+- `system-scenario:scan/build-before-probe` · [definition](../system-test-runner/src/scenarios/scan_order.rs)
 - `system-scenario:scan/iceberg-cache-affinity` · [definition](../system-test-runner/src/scenarios/iceberg_large_read.rs)
 - `system-scenario:scan/iceberg-cache-catalog-eligibility` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:scan/iceberg-cache-preference-off` · [definition](../system-test-runner/src/scenarios/connector.rs)
@@ -2326,7 +2353,7 @@ Data-split placement and scan producer execution across pipelines
 - `system-scenario:scan/iceberg-cache-zero-ttl-off` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:scan/iceberg-cache-zero-ttl-on` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:scan/multi-split-dop` · [definition](../system-test-runner/src/scenarios/connector.rs)
-- `system-scenario:scan/producer-readiness` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
+- `system-scenario:scan/producer-readiness` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
 
 ### `set-operation`
 
@@ -2433,6 +2460,7 @@ SQL session configuration and property semantics
 **SQL primary**
 
 - `sql-case:iceberg/partition_filter_required`
+- `sql-case:session/execution_policy`
 - `sql-case:session/iceberg_read_block_session_properties`
 - `sql-case:session/join_distribution_session_properties`
 - `sql-case:session/join_reordering_session_properties`
@@ -2520,6 +2548,7 @@ Statistics collection, publication, visibility, and cardinality estimation
 - `sql-case:statistics/collect_on_write_spark_parent`
 - `sql-case:statistics/iceberg_statistics_puffin_read_by_spark`
 - `sql-case:statistics/insert_updates_only_columns_with_ndv`
+- `sql-case:statistics/ndv_after_type_widening`
 - `sql-case:statistics/ndv_merges_from_separate_snapshots`
 - `sql-case:statistics/ndv_restarts_after_truncate`
 - `sql-case:statistics/ndv_survives_row_level_dml`
@@ -2573,6 +2602,7 @@ Subquery evaluation, cardinality checks, and correlated results
 - `sql-case:subquery/pivot_subqueries`
 - `sql-case:subquery/quantified_comparison`
 - `sql-case:subquery/scalar_subquery_multi_row_error`
+- `sql-case:subquery/unread_subquery_not_executed`
 
 **SQL secondary**
 
@@ -2741,6 +2771,10 @@ SQL client session, statement completion, and query control
 
 Compatibility with Trino clients and independent Trino oracles
 
+**SQL primary**
+
+- `sql-case:hive/hive_reference_orders` (paused: Establish the Trino 484 reference before NovaRocks supports Hive reads.)
+
 **System primary**
 
 - `system-scenario:oauth/migration-edge-ui` · [definition](../system-test-runner/src/scenarios/oauth/migration_edge_ui.rs)
@@ -2891,6 +2925,12 @@ Window partitions, frames, offsets, and ranking results
 - `sql-case:analytic/topn_rank_partition_filter_tie_expand`
 - `sql-case:analytic/trino_offset_window`
 - `sql-case:analytic/window_result_domain_handoff`
+
+**SQL secondary**
+
+- `sql-case:aggregate/agg_test_count_if`
+- `sql-case:aggregate/agg_test_min_max_n`
+- `sql-case:complex-type/complex_any_value`
 
 **System primary**
 

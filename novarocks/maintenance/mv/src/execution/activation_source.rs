@@ -365,7 +365,10 @@ impl MvWritePreparationCustody {
         let facts = self.facts.take();
         let access = self.access.take();
         self.install_phase(MvWriteActivationRequest::Finish(MvWriteFinishInput {
-            capacity: self.capacity.clone(),
+            statement: novarocks_query::preparation::physical_encoding::StatementEncoding::new(
+                self.capacity.clone(),
+                self.execution.execution_policy(),
+            ),
             continuation: Some(needs.continuation),
             facts,
             access,

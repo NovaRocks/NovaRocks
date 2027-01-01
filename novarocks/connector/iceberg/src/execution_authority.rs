@@ -22,10 +22,9 @@
 //! exchanges that identity for storage credentials, instead of waiting for a
 //! coordinator to push material it cannot renew.
 //!
-//! The node never opens a catalog session of its own (D15): it sends exactly
-//! the request the coordinator froze into the routing context, with only its
-//! own `Authorization` added. The acquisition budget, retry shape and failure
-//! classification are deliberately *not* duplicated: they belong to
+//! The node never rediscovers the catalog. It uses the frozen route and policy,
+//! constructing the required session and signature locally. The acquisition
+//! budget, retry shape and failure classification belong to
 //! [`crate::authority_source`], which wraps this refresher.
 
 use std::collections::HashMap;
@@ -86,13 +85,18 @@ impl IcebergExecutionRestAuthority {
             uri.clone(),
         )]))
         .map_err(invalid)?;
-        let http = RestHttpClient::new()
+        let http = RestHttpClient::configured(access.client)
             .map_err(|error| ConnectorError::new(ConnectorErrorKind::Internal, error))?;
+        // A USER exchange on the worker needs the same catalog name as the
+        // coordinator's JWT. It comes from the installed handle, not the URL.
+        let access = access
+            .clone()
+            .with_catalog_name(handle.catalog_name().as_str());
         let owner =
-            RestAuthOwner::for_deployment(access, persistent, http, None).map_err(invalid)?;
+            RestAuthOwner::for_deployment(&access, persistent, http, None).map_err(invalid)?;
         Ok(Some(Arc::new(Self {
             handle,
-            access: Arc::new(access.clone()),
+            access: Arc::new(access),
             owner,
         })))
     }
@@ -108,9 +112,11 @@ impl IcebergExecutionRestAuthority {
         let url = url::Url::parse(routing.url())
             .map_err(|_| invalid("the REST routing address is not a valid URL"))?;
         require_deployment_credential_origin(&self.access, &url)?;
-        match (routing.session_policy(), self.access.oauth2()) {
-            (None, None) => Ok(()),
-            (Some(policy), Some(_)) => {
+        // SigV4 also carries a session policy, even without a configured
+        // OAuth service credential. The worker must install it before USER.
+        match (routing.session_policy(), self.owner.has_deployed_oauth()) {
+            (None, false) => Ok(()),
+            (Some(policy), true) => {
                 let uri = policy
                     .catalog_uri_override
                     .as_deref()

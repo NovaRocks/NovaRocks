@@ -128,14 +128,14 @@ impl AliyunEcsRamRoleConfig {
                         "ECS credentials require object-store locations",
                     ));
                 }
-                let value = format!(
+                // The deployment prefix is normalized at installation. The
+                // object name can contain spaces and literal percent escapes.
+                // Match its exact bytes here and again at signing.
+                Ok(format!(
                     "s3://{}{}",
-                    location.authority().unwrap_or_default(),
+                    location.authority().expect("object bucket"),
                     location.path()
-                );
-                StorageCredentialScopePrefix::try_from_normalized(&value)
-                    .map_err(|error| FileError::invalid(error.to_string()))?;
-                Ok(value)
+                ))
             })
             .collect::<FileResult<Vec<_>>>()?;
         if canonical.is_empty() {
@@ -182,6 +182,9 @@ impl EcsMaterialSource {
         request: Option<ConnectorRequestContext>,
     ) -> Result<AuthorityMaterial, AcquisitionFailure> {
         let client = reqwest::Client::builder()
+            .use_rustls_tls()
+            .no_gzip()
+            .no_deflate()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -486,6 +489,11 @@ mod tests {
         assert!(
             config
                 .scope_for_locations(&["s3a://bucket/allowed/data".into()])
+                .is_ok()
+        );
+        assert!(
+            config
+                .scope_for_locations(&["s3://bucket/allowed//%2F data ".into()])
                 .is_ok()
         );
         for path in [

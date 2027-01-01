@@ -20,7 +20,7 @@ use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 pub const MAX_PAIMON_DECIMAL_PRECISION: u8 = 38;
 pub const MAX_PAIMON_TIMESTAMP_PRECISION: u8 = 6;
 
-/// Exact supported PAI-1 scalar type. Paimon logical types outside this enum
+/// Exact supported scalar type. Paimon logical types outside this enum
 /// are rejected while the schema is frozen.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum PaimonDataType {
@@ -40,6 +40,55 @@ pub enum PaimonDataType {
 }
 
 impl PaimonDataType {
+    pub(crate) fn from_sdk(ty: &paimon::spec::DataType) -> Result<Self, ConnectorError> {
+        use paimon::spec::DataType as S;
+        let unsupported = crate::read_layout::unsupported;
+        Ok(match ty {
+            S::Boolean(_) => Self::Boolean,
+            S::TinyInt(_) => Self::Int8,
+            S::SmallInt(_) => Self::Int16,
+            S::Int(_) => Self::Int32,
+            S::BigInt(_) => Self::Int64,
+            S::Float(_) => Self::Float32,
+            S::Double(_) => Self::Float64,
+            S::Char(_) | S::VarChar(_) => Self::Utf8,
+            S::Binary(_) | S::VarBinary(_) => Self::Binary,
+            S::Date(_) => Self::Date32,
+            S::Decimal(d) => Self::decimal(
+                d.precision().try_into().map_err(|_| unsupported())?,
+                d.scale().try_into().map_err(|_| unsupported())?,
+            )?,
+            S::Timestamp(t) if matches!(t.precision(), 3 | 6) => {
+                Self::timestamp(t.precision() as u8)?
+            }
+            _ => return Err(unsupported()),
+        })
+    }
+
+    pub(crate) fn accepts(self, physical: &arrow::datatypes::DataType) -> bool {
+        use arrow::datatypes::{DataType as A, TimeUnit};
+        match (self, physical) {
+            (Self::Boolean, A::Boolean)
+            | (Self::Int8, A::Int8)
+            | (Self::Int16, A::Int16)
+            | (Self::Int32, A::Int32)
+            | (Self::Int64, A::Int64)
+            | (Self::Float32, A::Float32)
+            | (Self::Float64, A::Float64)
+            | (Self::Utf8, A::Utf8 | A::Utf8View)
+            | (Self::Binary, A::Binary | A::BinaryView)
+            | (Self::Date32, A::Date32)
+            | (Self::TimestampMillis { precision: 3 }, A::Timestamp(TimeUnit::Millisecond, None))
+            | (Self::TimestampMicros { precision: 6 }, A::Timestamp(TimeUnit::Microsecond, None)) => {
+                true
+            }
+            (Self::Decimal128 { precision, scale }, A::Decimal128(p, s)) => {
+                precision == *p && i8::try_from(scale) == Ok(*s)
+            }
+            _ => false,
+        }
+    }
+
     pub fn decimal(precision: u8, scale: u8) -> Result<Self, ConnectorError> {
         if precision == 0 || precision > MAX_PAIMON_DECIMAL_PRECISION || scale > precision {
             return Err(invalid("Paimon decimal precision or scale is unsupported"));
@@ -80,8 +129,7 @@ fn invalid(message: &'static str) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::Unsupported, message)
 }
 
-// Retained while Paimon-specific tests are suspended.
-#[cfg(all(test, any()))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -41,6 +41,7 @@ mod runtime_filter_binding;
 mod runtime_filter_wait;
 mod set_operation;
 mod sink;
+mod split_order;
 mod structure_input;
 mod table_writer;
 

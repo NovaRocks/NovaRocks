@@ -17,6 +17,7 @@
 
 //! Place measured splits and retain the originals until a send encodes them.
 mod handle;
+pub mod observation;
 mod scheduler;
 mod scheduling;
 mod update;

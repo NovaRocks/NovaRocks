@@ -175,6 +175,56 @@ fn bound_complex_type_corpus_preserves_original_step_and_error_ordinals() -> Res
 }
 
 #[test]
+fn hive_reference_keeps_the_prepared_schema_and_typed_expectations() -> Result<()> {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let meta = Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$")?;
+    let markers = Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$")?;
+    let suites = build_suite_configs(&workspace)?;
+    let suite = &suites["hive"];
+    let path = suite.sql_dir.join("hive_reference_orders.sql");
+    let sources = BTreeMap::from([("hive".to_owned(), vec![path.clone()])]);
+    let names = RunNames::prepare(crate::fixture_context::TEST_RUN_ID, &sources)?;
+    let mut config = RunnerConfig {
+        fixture_names: Some(Arc::new(names)),
+        ..RunnerConfig::default()
+    };
+    let input = crate::hive_input::tests::prepared();
+    input.bind_schema(&mut config);
+    let vars = crate::config::placeholder_variables(&config, "hive")?;
+    let case =
+        load_sql_case_from_file(&path, &meta, &markers, &vars)?.context("missing Hive case")?;
+    assert!(case.case_dbs.is_empty());
+    let result =
+        crate::results::case_result_path(suite.result_dir.as_ref().unwrap(), &case.case_id);
+    let expected = crate::load_case_expectation(&result, &case)?;
+    assert_eq!(case.steps.len(), 10);
+    assert_eq!(expected.len(), case.steps.len());
+    for step in &case.steps {
+        let alias = if step.query_number <= 5 {
+            "hive"
+        } else {
+            "hive_named"
+        };
+        assert!(
+            step.sql
+                .contains(&format!("{alias}.{}.", input.receipt.schema))
+        );
+        let statements = split_trino_step_sql(&step.sql, None)?;
+        assert_eq!(statements.len(), 1);
+        assert!(matches!(
+            parse_statement(&statements[0]),
+            Ok(TrinoStatement::Query(_))
+        ));
+        let golden = expected[&step.query_number].golden.as_ref().unwrap();
+        assert!(matches!(
+            golden.expanded.blocks.as_slice(),
+            [crate::golden::Block::Typed { .. }]
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn mysql_corpus_binds_private_names_and_checks_only_engine_row_sections() -> Result<()> {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
     let meta = Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$")?;

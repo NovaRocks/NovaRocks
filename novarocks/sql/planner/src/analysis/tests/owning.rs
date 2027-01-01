@@ -583,6 +583,7 @@ fn wrap_query(slot: usize, inner: ResolvedQuery) -> ResolvedQuery {
         0 => select.from = Some(subquery(inner)),
         1 => {
             return query(QueryBody::SetOperation(ResolvedSetOp {
+                corresponding: false,
                 right_recursion_probe_depth: None,
                 kind: SetOpKind::Except,
                 all: false,
@@ -592,6 +593,7 @@ fn wrap_query(slot: usize, inner: ResolvedQuery) -> ResolvedQuery {
         }
         2 => {
             return query(QueryBody::SetOperation(ResolvedSetOp {
+                corresponding: false,
                 right_recursion_probe_depth: None,
                 kind: SetOpKind::Intersect,
                 all: true,

@@ -24,6 +24,7 @@ use super::{
     exchange_flow::{ExplainedPlan, ExplainedReceiver, explain_with_settings, retain},
     join_observation::{self, Observed, Task, WITNESS_BACKENDS, backend_logs},
     mv_uea7::{ManagedMvRestFixture, require_preconfigured_catalog},
+    native_stages::NativeStages,
     observation_records::{num, records},
     query_lifecycle::{await_resource_convergence, resource_snapshot},
     query_output::{
@@ -723,6 +724,7 @@ fn verify_distribution(
     plan: &ExplainedPlan,
     routing: &Routing,
     observed: &Observed,
+    stages: &NativeStages,
     files: &Inventory,
     splits: &[Value],
 ) -> Result<()> {
@@ -738,14 +740,14 @@ fn verify_distribution(
             if file.table.starts_with("trades") {
                 if case.input != Input::Range {
                     ensure!(
-                        num(split, "fragment")? == u64::from(routing.uuid_fragment),
+                        stages.public(task.stage)? == routing.uuid_fragment,
                         "trade scan was gathered for UUID assignment"
                     );
                 }
                 trade_workers.insert(task.backend);
             } else if file.table == "inner_quotes" {
                 ensure!(
-                    num(split, "fragment")? == u64::from(routing.join_fragment),
+                    stages.public(task.stage)? == routing.join_fragment,
                     "quote probe changed fragments"
                 );
                 quote_tasks.insert(task);
@@ -1064,7 +1066,9 @@ fn complete(
         );
         let observed = Observed::from_logs(&backend_logs(context)?, &terminal)?;
         let splits = placements(context, selected, &observed)?;
-        let detail = await_settled_detail(context, &client.bind_query_details(&pages[0])?)?;
+        let query = client.bind_query_details(&pages[0])?;
+        let stages = NativeStages::read(context, &query)?;
+        let detail = await_settled_detail(context, &query)?;
         let measurements = counters(&detail, &observed, routing);
         retain(
             context,
@@ -1073,7 +1077,7 @@ fn complete(
             "output":output,"splits":splits,"routing":routing,"observed":observed,
             "measurements":measurements,"detail":detail}),
         )?;
-        verify_distribution(case, plan, routing, &observed, files, &splits)
+        verify_distribution(case, plan, routing, &observed, &stages, files, &splits)
     })();
     with_cleanup(
         result,
@@ -1108,7 +1112,6 @@ fn rank_activity(
                 && record["execution_id"] == id
                 && record["destination"] == binding.worker_process_id
                 && num(&record, "edge")? == u64::from(rank.edge)
-                && num(&record, "source_fragment")? == u64::from(rank.source_fragment)
                 && num(&record, "node_id")? == u64::try_from(rank.node)?
                 && num(&record, "rows")? > 0
             {

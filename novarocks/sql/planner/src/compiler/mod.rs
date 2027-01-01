@@ -25,7 +25,7 @@
 
 pub use crate::explain::distributed_json::{
     DisplayChild, DisplayChildRole, DisplayFragment, DisplayIndex, DisplayNode, DisplayNodeKind,
-    DisplaySource, DisplayTree, DistributedJson, PlanDisplay, PlanDisplayDraft,
+    DisplaySource, DisplayTree, DistributedJson, FragmentNumbers, PlanDisplay, PlanDisplayDraft,
 };
 pub use crate::explain::visibility::PlanNames;
 use std::fmt;
@@ -2453,9 +2453,10 @@ impl std::error::Error for SqlCompileError {
 pub struct SqlCompiler;
 
 pub use crate::explain::completed::{
-    ExplainRenderBudget, SqlCompletedExplainProfile, SqlExplainFragmentMetrics,
-    SqlExplainLaneInput, SqlExplainMergeTask, SqlExplainNodeKey, SqlExplainObservation,
-    SqlExplainOperatorMetrics, SqlExplainUnavailableReason, render_completed_plan,
+    ExplainRenderBudget, SqlCompletedExplainProfile, SqlExplainFilterApplication,
+    SqlExplainFragmentMetrics, SqlExplainLaneInput, SqlExplainMergeTask, SqlExplainNodeKey,
+    SqlExplainObservation, SqlExplainOperatorMetrics, SqlExplainScanFilter, SqlExplainScanSupply,
+    SqlExplainScanWait, SqlExplainUnavailableReason, render_completed_plan,
 };
 pub use crate::explain::completed_tree::{
     render_completed_plan_tree, render_completed_plan_tree_with_display,

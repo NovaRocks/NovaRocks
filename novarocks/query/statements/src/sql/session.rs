@@ -322,6 +322,39 @@ impl ExplainDetail {
 
 pub use novarocks_coordination::memory::ClusterMemoryLimits;
 
+/// The order in which one execution assigns the splits of its scans.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ExecutionPolicy {
+    /// The probe scans of a join wait until its build scans are assigned.
+    #[default]
+    Phased,
+    AllAtOnce,
+}
+
+impl ExecutionPolicy {
+    pub const DEFAULT_NAME: &'static str = "phased";
+
+    /// Names match exactly. A session may hold any text until a query uses it.
+    pub fn named(name: &str) -> Result<Self, UnknownExecutionPolicy> {
+        match name {
+            Self::DEFAULT_NAME => Ok(Self::Phased),
+            "all-at-once" => Ok(Self::AllAtOnce),
+            _ => Err(UnknownExecutionPolicy(name.into())),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnknownExecutionPolicy(Arc<str>);
+
+impl fmt::Display for UnknownExecutionPolicy {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "No execution policy {}", self.0)
+    }
+}
+
+impl std::error::Error for UnknownExecutionPolicy {}
+
 /// Connection-local settings that SQL admission has validated.
 ///
 /// This type deliberately contains no protocol DTO. MySQL and role
@@ -338,8 +371,7 @@ pub struct SessionExecutionSettings {
     task_concurrency: Option<i32>,
     max_drivers_per_task: Option<i32>,
     coordinator_task_concurrency: Option<i32>,
-    runtime_filter_scan_wait_time_ms: Option<i64>,
-    runtime_filter_wait_timeout_ms: Option<i32>,
+    execution_policy: Option<Arc<str>>,
 }
 
 impl SessionExecutionSettings {
@@ -395,34 +427,11 @@ impl SessionExecutionSettings {
         self.coordinator_task_concurrency
     }
 
-    pub const fn runtime_filter_scan_wait_time_ms(&self) -> Option<i64> {
-        self.runtime_filter_scan_wait_time_ms
-    }
-
-    pub fn set_runtime_filter_scan_wait_time_ms(
-        &mut self,
-        value: i64,
-    ) -> Result<(), SessionSettingError> {
-        if value < 0 {
-            return Err(SessionSettingError::NegativeRuntimeFilterScanWaitTime);
-        }
-        self.runtime_filter_scan_wait_time_ms = Some(value);
-        Ok(())
-    }
-
-    pub const fn runtime_filter_wait_timeout_ms(&self) -> Option<i32> {
-        self.runtime_filter_wait_timeout_ms
-    }
-
-    pub fn set_runtime_filter_wait_timeout_ms(
-        &mut self,
-        value: i32,
-    ) -> Result<(), SessionSettingError> {
-        if value < 0 {
-            return Err(SessionSettingError::NegativeRuntimeFilterWaitTimeout);
-        }
-        self.runtime_filter_wait_timeout_ms = Some(value);
-        Ok(())
+    /// Called where a query execution is created, not where a session is set.
+    pub fn execution_policy(&self) -> Result<ExecutionPolicy, UnknownExecutionPolicy> {
+        self.execution_policy
+            .as_deref()
+            .map_or_else(|| Ok(ExecutionPolicy::default()), ExecutionPolicy::named)
     }
 }
 
@@ -430,8 +439,6 @@ impl SessionExecutionSettings {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionSettingError {
     NegativeQueryMemoryLimit,
-    NegativeRuntimeFilterScanWaitTime,
-    NegativeRuntimeFilterWaitTimeout,
 }
 
 impl fmt::Display for SessionSettingError {
@@ -439,12 +446,6 @@ impl fmt::Display for SessionSettingError {
         match self {
             Self::NegativeQueryMemoryLimit => {
                 formatter.write_str("query_max_memory_per_node must be non-negative")
-            }
-            Self::NegativeRuntimeFilterScanWaitTime => {
-                formatter.write_str("runtime_filter_scan_wait_time must be non-negative")
-            }
-            Self::NegativeRuntimeFilterWaitTimeout => {
-                formatter.write_str("global_runtime_filter_wait_timeout must be non-negative")
             }
         }
     }
@@ -454,7 +455,7 @@ impl std::error::Error for SessionSettingError {}
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionExecutionSettings, SessionSettingError, SessionSqlState};
+    use super::{SessionExecutionSettings, SessionSqlState};
     use novarocks_catalog_types::naming::DEFAULT_DATABASE;
     use std::time::Duration;
     #[test]
@@ -475,26 +476,9 @@ mod tests {
         settings.set_query_max_run_time(Duration::from_secs(17));
         settings.task_concurrency = Some(4);
         settings.max_drivers_per_task = Some(3);
-        settings
-            .set_runtime_filter_scan_wait_time_ms(0)
-            .expect("zero is valid");
 
         assert_eq!(settings.query_max_run_time(), Some(Duration::from_secs(17)));
         assert_eq!(settings.task_concurrency(), Some(4));
         assert_eq!(settings.max_drivers_per_task(), Some(3));
-        assert_eq!(settings.runtime_filter_scan_wait_time_ms(), Some(0));
-    }
-
-    #[test]
-    fn rejects_negative_runtime_filter_settings() {
-        let mut settings = SessionExecutionSettings::default();
-        assert_eq!(
-            settings.set_runtime_filter_scan_wait_time_ms(-1),
-            Err(SessionSettingError::NegativeRuntimeFilterScanWaitTime)
-        );
-        assert_eq!(
-            settings.set_runtime_filter_wait_timeout_ms(-1),
-            Err(SessionSettingError::NegativeRuntimeFilterWaitTimeout)
-        );
     }
 }

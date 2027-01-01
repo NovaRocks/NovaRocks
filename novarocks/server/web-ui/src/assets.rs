@@ -18,6 +18,7 @@
 //! The installed static package, read once before the listeners start. Requests
 //! look up public paths in memory and never reach the file system.
 
+use crate::compression;
 use axum::http::HeaderValue;
 use bytes::Bytes;
 use std::{
@@ -119,6 +120,8 @@ fn directory(path: &Path) -> Result<(), InstallationError> {
 #[derive(Clone, Debug)]
 pub struct Asset {
     pub body: Bytes,
+    /// Present when it is smaller than the body.
+    pub gzip: Option<Bytes>,
     pub media_type: HeaderValue,
 }
 
@@ -178,8 +181,10 @@ fn public_path(root: &Path, file: &Path) -> Result<String, InstallationError> {
 fn read(path: &Path) -> Result<Asset, InstallationError> {
     let failed = |e: io::Error| InstallationError::new(path, e);
     let media_type = mime_guess::from_path(path).first_or_octet_stream();
+    let body = fs::read(path).map_err(failed)?;
     Ok(Asset {
-        body: fs::read(path).map_err(failed)?.into(),
+        gzip: compression::smaller(&body).map_err(failed)?,
+        body: body.into(),
         media_type: HeaderValue::from_str(media_type.as_ref())
             .map_err(|e| failed(io::Error::other(e)))?,
     })

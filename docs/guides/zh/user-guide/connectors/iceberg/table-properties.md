@@ -171,7 +171,7 @@ SHOW TABLES LIKE 't';
 
 ## 数据文件的写出布局
 
-以下四个 Parquet 写出属性可用于普通表的 CREATE、CTAS 和 ALTER，只影响后续写出的文件。物化视图的[存储属性](materialized-views.md)、[过程参数](procedures.md)有各自的适用范围。隐藏入口 `extra_properties` 接受特定原始键值，见[扩展属性](schema-evolution.md)。保存一对字符串不能证明引擎会执行对应策略，已声明的原始键也不能靠这个入口绕过检查。
+以下四个 Parquet 写出属性可用于普通表的 CREATE、CTAS 和 ALTER，只影响后续写出的文件。物化视图的[存储属性](materialized-views.md)、[过程参数](procedures.md)有各自的适用范围。隐藏入口 `extra_properties` 接受原始键值，见[扩展属性](schema-evolution.md#扩展属性可写的键)。保存一对字符串不能证明引擎会执行对应策略。已有 SQL 属性的设置通常不能再用原始键写，普通表的重试次数、数据位置、元数据历史、对象存储布局、Bloom 过滤器和压缩编码例外。
 
 ```sql
 CREATE TABLE lake.sales.orders_layout (

@@ -2931,7 +2931,7 @@ fn distributed_json_preserves_each_fragment_root_children_and_exchange() {
         let doc: Value = serde_json::from_str(&json.encode().unwrap()).unwrap();
         assert_eq!(doc.as_object().unwrap().len(), plan.fragments().len());
         for (&id, fragment) in plan.fragments() {
-            let tree = &doc[id.get().to_string()];
+            let tree = &doc[json.index().numbers()[id].to_string()];
             assert_eq!(
                 *tree,
                 serde_json::from_str::<Value>(&json.fragment(id).unwrap()).unwrap()
@@ -2968,7 +2968,7 @@ fn distributed_json_preserves_each_fragment_root_children_and_exchange() {
                     }
                     assert_eq!(
                         rendered["descriptor"]["sourceFragmentIds"],
-                        format!("[{}]", source.get())
+                        format!("[{}]", json.index().numbers()[source])
                     );
                 }
             }
@@ -3132,7 +3132,7 @@ fn assert_structure_only(display: &crate::compiler::PlanDisplay, stage_base: u32
                 expected.insert("table".into(), table.as_str().into());
             }
             if let [source] = node.remote_sources.as_slice() {
-                let ids = format!("[{}]", source.get() + stage_base);
+                let ids = format!("[{}]", source + stage_base);
                 expected.insert("sourceFragmentIds".into(), ids.into());
             }
             assert_eq!(json["descriptor"], serde_json::Value::Object(expected));
@@ -3184,7 +3184,7 @@ fn an_executed_plan_is_described_like_explain_once_its_names_are_visible() {
         let moved = fragment.render(3).unwrap();
         for source in fragment.nodes().iter().flat_map(|n| &n.remote_sources) {
             remote += 1;
-            assert!(moved.contains(&format!("\"sourceFragmentIds\":\"[{}]\"", source.get() + 3)));
+            assert!(moved.contains(&format!("\"sourceFragmentIds\":\"[{}]\"", source + 3)));
         }
     }
     assert!(remote > 0);

@@ -877,11 +877,15 @@ impl Preparer for WriteStatisticsPreparer {
         view: &StagedView<'_>,
         intent: &OperationIntent,
     ) -> crate::iceberg::Result<PreparedChange> {
-        // Partition replacements collect statistics over only the recomputed slice.
-        if self.drafts.is_empty() || intent.protocol().is_partition_replace() {
+        // CTAS and existing writes share this stage. Use the actual target of
+        // this attempt even if the original plan already collected sketches.
+        let metadata = view.metadata();
+        if self.drafts.is_empty()
+            || intent.protocol().is_partition_replace()
+            || crate::catalog_control::statistics::is_s3_tables_location(metadata.location())
+        {
             return Ok(PreparedChange::default());
         }
-        let metadata = view.metadata();
         let snapshot = metadata
             .snapshot_for_ref(view.target_ref())
             .ok_or_else(|| {

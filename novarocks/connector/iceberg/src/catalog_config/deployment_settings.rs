@@ -21,8 +21,9 @@ use crate::catalog::publication::{EVIDENCE_TIMEOUT, parse_publication_budget};
 
 use super::{
     ADD_FILES_ENABLED, COMPRESSION_CODEC, ConnectorMaintenanceDuration,
-    EXPIRE_SNAPSHOTS_MIN_RETENTION, EXTENDED_STATISTICS_COLLECT_ON_WRITE,
-    INCREMENTAL_REFRESH_ENABLED, INCREMENTAL_REFRESH_SESSION_PROPERTY, IcebergCatalogConfiguration,
+    DYNAMIC_FILTERING_WAIT_TIMEOUT, EXPIRE_SNAPSHOTS_MIN_RETENTION,
+    EXTENDED_STATISTICS_COLLECT_ON_WRITE, INCREMENTAL_REFRESH_ENABLED,
+    INCREMENTAL_REFRESH_SESSION_PROPERTY, IcebergCatalogConfiguration,
     IcebergCatalogMaintenanceConfig, IcebergCatalogManifestReadConfig, IcebergCatalogReadConfig,
     IcebergCatalogWriteConfig, IcebergDeploymentText, MAX_PARTITIONS_PER_WRITER,
     PARQUET_MAX_READ_BLOCK_ROW_COUNT, PARQUET_MAX_READ_BLOCK_SIZE, PLANNING_THREADS,
@@ -31,8 +32,8 @@ use super::{
     REMOVE_ORPHAN_FILES_MIN_RETENTION, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
     REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, SORTED_WRITING_ENABLED, SPLIT_MANAGER_THREADS,
     TABLE_STATISTICS_ENABLED, TARGET_MAX_FILE_SIZE, parse_catalog_parquet_read_rows,
-    parse_file_size, parse_max_partitions_per_writer, parse_parquet_read_block_size,
-    parse_refresh_max, parse_refresh_retention, parse_thread_count,
+    parse_dynamic_filtering_wait_timeout, parse_file_size, parse_max_partitions_per_writer,
+    parse_parquet_read_block_size, parse_refresh_max, parse_refresh_retention, parse_thread_count,
 };
 
 /// Canonical property text consumed by this deployment role.
@@ -59,6 +60,7 @@ pub struct IcebergCatalogDeploymentSettings<'a> {
     pub query_partition_filter_required_schemas: Option<&'a str>,
     pub collect_extended_statistics_on_write: Option<&'a str>,
     pub incremental_refresh_enabled: Option<IcebergDeploymentText<'a>>,
+    pub dynamic_filtering_wait_timeout: Option<&'a str>,
     pub private_session_defaults: &'a [(&'static str, &'static str)],
     pub publication_evidence_timeout: Option<&'a str>,
     pub rest_view_endpoints_enabled: Option<&'a str>,
@@ -223,6 +225,12 @@ impl IcebergCatalogConfiguration {
             session.incremental_refresh_enabled,
             |value| novarocks_config_value::parse_boolean(value).ok(),
         )?;
+        session.dynamic_filtering_wait_timeout = apply(
+            DYNAMIC_FILTERING_WAIT_TIMEOUT,
+            settings.dynamic_filtering_wait_timeout,
+            session.dynamic_filtering_wait_timeout,
+            parse_dynamic_filtering_wait_timeout,
+        )?;
         session.private_defaults.extend(
             settings
                 .private_session_defaults
@@ -314,6 +322,10 @@ impl IcebergCatalogConfiguration {
                 settings.collect_extended_statistics_on_write,
             ),
             (
+                DYNAMIC_FILTERING_WAIT_TIMEOUT,
+                settings.dynamic_filtering_wait_timeout,
+            ),
+            (
                 REFRESH_SNAPSHOT_RETENTION,
                 settings.refresh_snapshot_retention,
             ),
@@ -375,173 +387,4 @@ fn apply<T>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::catalog_config::{IcebergDeploymentText, prepare_rest_deployment_configuration};
-
-    fn catalog() -> IcebergCatalogConfiguration {
-        prepare_rest_deployment_configuration(
-            IcebergDeploymentText {
-                value: "https://lake.example",
-                sensitive: false,
-            },
-            None,
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn partition_filter_defaults_follow_the_catalog_and_preserve_private_schema_lists() {
-        use novarocks_connector_api::connector::{
-            ConnectorSessionDefault as D, ConnectorSessionDefaultValue as V,
-        };
-        let mut config = catalog();
-        let defaults = config.session_defaults();
-        assert_eq!(
-            defaults["query_partition_filter_required"],
-            D::Public(V::Boolean(false))
-        );
-        assert_eq!(
-            defaults["query_partition_filter_required_schemas"],
-            D::Public(V::SchemaNames(vec![]))
-        );
-        config
-            .apply_deployment_settings(IcebergCatalogDeploymentSettings {
-                query_partition_filter_required: Some("true"),
-                query_partition_filter_required_schemas: Some(" Sales, sales ,Core"),
-                private_session_defaults: &[(
-                    QUERY_PARTITION_FILTER_REQUIRED_SCHEMAS,
-                    "query_partition_filter_required_schemas",
-                )],
-                ..Default::default()
-            })
-            .unwrap();
-        let defaults = config.session_defaults();
-        assert_eq!(
-            defaults["query_partition_filter_required"],
-            D::Public(V::Boolean(true))
-        );
-        assert_eq!(
-            defaults["query_partition_filter_required_schemas"],
-            D::Private(V::SchemaNames(vec!["core".into(), "sales".into()]))
-        );
-    }
-
-    #[test]
-    fn statistics_defaults_are_independent_and_scoped_to_this_catalog() {
-        use novarocks_connector_api::connector::{
-            ConnectorSessionDefault as D, ConnectorSessionDefaultValue as V,
-        };
-        let mut config = catalog();
-        assert!(
-            config.session.statistics_enabled
-                && config.session.collect_extended_statistics_on_write
-        );
-        config
-            .apply_deployment_settings(IcebergCatalogDeploymentSettings {
-                statistics_enabled: Some("false"),
-                collect_extended_statistics_on_write: Some("true"),
-                private_session_defaults: &[(TABLE_STATISTICS_ENABLED, "statistics_enabled")],
-                ..Default::default()
-            })
-            .unwrap();
-        let defaults = config.session_defaults();
-        assert_eq!(
-            defaults["statistics_enabled"],
-            D::Private(V::Boolean(false))
-        );
-        assert_eq!(
-            defaults["collect_extended_statistics_on_write"],
-            D::Public(V::Boolean(true))
-        );
-        assert!(
-            !config
-                .properties
-                .iter()
-                .any(|(name, _)| name == TABLE_STATISTICS_ENABLED)
-        );
-        assert!(catalog().session.statistics_enabled);
-    }
-
-    #[test]
-    fn deployment_settings_update_the_original_catalog_properties_and_typed_values() {
-        let mut config = catalog();
-        config
-            .apply_deployment_settings(IcebergCatalogDeploymentSettings {
-                max_partitions_per_writer: Some("16385"),
-                target_max_file_size: Some("64MB"),
-                planning_threads: Some("7"),
-                unique_table_location: Some("false"),
-                metadata_parallelism: Some("1"),
-                split_manager_threads: Some("0"),
-                add_files_enabled: Some("true"),
-                expire_snapshots_min_retention: Some("9d"),
-                remove_orphan_files_min_retention: Some("3h"),
-                parquet_max_read_block_row_count: Some("128"),
-                parquet_max_read_block_size: Some("0B"),
-                publication_evidence_timeout: Some("500"),
-                ..Default::default()
-            })
-            .unwrap();
-        assert_eq!(
-            crate::catalog::publication::CatalogEvidencePolicy::from_properties(&config.properties)
-                .unwrap()
-                .evidence,
-            std::time::Duration::from_millis(500),
-        );
-        assert_eq!(config.write.max_partitions_per_writer(), 16_385);
-        assert_eq!(config.write.target_file_size_bytes, 64 << 20);
-        assert_eq!(config.manifest_reads.planning, 7);
-        assert!(
-            config
-                .properties
-                .iter()
-                .any(|(k, v)| k == "iceberg.unique-table-location" && v == "false")
-        );
-        assert_eq!(config.manifest_reads.split_manager, 0);
-        assert!(config.add_files_enabled);
-        assert_eq!(config.read.max_read_rows, 128);
-        assert_eq!(config.read.max_read_bytes, 0);
-        assert_eq!(
-            IcebergCatalogReadConfig::session_defaults(&config.properties).unwrap(),
-            (128, "0B".to_owned())
-        );
-        assert_eq!(
-            IcebergCatalogMaintenanceConfig::from_properties(&config.properties).unwrap(),
-            config.maintenance,
-        );
-        assert_eq!(
-            config.maintenance.remove_orphan_files_min_retention,
-            ConnectorMaintenanceDuration::parse("3h").unwrap()
-        );
-        config
-            .apply_deployment_settings(IcebergCatalogDeploymentSettings {
-                parquet_max_read_block_row_count: Some("65536"),
-                ..Default::default()
-            })
-            .unwrap();
-        assert_eq!(config.read.max_read_rows, 65_536);
-        assert_eq!(config.read.max_read_bytes, 0);
-        assert_eq!(config.write.max_partitions_per_writer(), 16_385);
-    }
-
-    #[test]
-    fn rejected_deployment_settings_leave_the_batch_intact_and_redact_its_value() {
-        let mut config = catalog();
-        let original = config.clone();
-        let error = config
-            .apply_deployment_settings(IcebergCatalogDeploymentSettings {
-                max_partitions_per_writer: Some("17"),
-                remove_orphan_files_min_retention: Some("60m"),
-                add_files_enabled: Some("private-invalid-boolean"),
-                ..Default::default()
-            })
-            .unwrap_err();
-        assert_eq!(error.property_key(), ADD_FILES_ENABLED);
-        assert!(!error.to_string().contains("private-invalid-boolean"));
-        assert_eq!(config.properties, original.properties);
-        assert_eq!(config.write, original.write);
-        assert_eq!(config.maintenance, original.maintenance);
-        assert_eq!(config.add_files_enabled, original.add_files_enabled);
-    }
-}
+mod tests;

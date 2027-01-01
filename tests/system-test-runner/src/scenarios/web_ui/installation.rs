@@ -70,6 +70,17 @@ impl Scenario for Installation {
         ensure!(preview(cx)? == "true", "preview missed the installed UI");
         verify_files(&browser, &official)?;
         verify_policies(&browser)?;
+        let (script, body) = official
+            .iter()
+            .filter(|(path, _)| path.ends_with(".js"))
+            .max_by_key(|(_, body)| body.len())
+            .context("the package has no script")?;
+        let (served, sent) = browser.compressed(&format!("/ui/{script}"))?;
+        ensure!(
+            served == *body && sent < body.len() / 2,
+            "{script} needed {sent} bytes for {}",
+            body.len()
+        );
         let viewer = browser.logged_in("viewer")?;
         let gone = viewer.expect(&format!("/ui/api/query/{absent}"), 410)?;
         ensure!(gone.header("cache-control") == "no-store");

@@ -23,6 +23,12 @@ under the License.
 
 先选择可写的 Iceberg REST Catalog，记录目标表身份、版本、分支、策略和快照，在独占 Schema 内试验。每项先确认语句形式，再查 Connector 限制，最后核对实际提交和数据。能解析、EXPLAIN 成功或客户端返回 HTTP 200 都不足以确认写入。
 
+## 接管已有文件
+
+已有 Iceberg 表且需要保留快照、分支和 TAG 时，核对原元数据文件，使用[整表登记](../connectors/iceberg/procedures.md#登记与注销-iceberg-基表)。只有外部 Parquet 要追加到现有表时，使用 [`add_files`](../connectors/iceberg/dml.md#登记已有-parquet-文件)。两个过程分别启用。
+
+文件登记只追加原路径。先停下原生产方和旧目录对这批对象的回收，等在途删除结束，复查源文件。确认新表完成接管后，由新表管理这些文件。若表缺少名称映射，先核对存量无 ID 文件在当前列名下的读值，包括保留快照和 TAG。即使首批全部带 ID 或只包含目录标记，安装映射也可能让历史文件中原先未命中的值可见。登记不会为旧文件补建历史别名。
+
 ## 创建空表还是复制数据
 
 源端参考 [CREATE TABLE](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/create-table.md) 和 [CREATE TABLE AS](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/create-table-as.md)。Trino 对替换建表的支持也取决于 Connector。
@@ -37,9 +43,11 @@ under the License.
 
 按[先复制定义，再复制行](cutover.md#先复制定义再复制行)演练。预期复制定义后 0 行，写入后两行，其中一笔金额为 NULL。保留 INSERT 前的状态作为中途失败对照。若第二步失败，已建的空表仍可见。不要按表存在判断复制完成。
 
+在签名 REST 目录演练首份文件授权被拒和写入中途到期。服务选址后先查 UUID、位置、快照和业务行，避免把已创建当作已装载。表桶写入失败还要到服务端核对对象残留，参见[恢复步骤](../connectors/iceberg/lifecycle.md#rest-建表与删除)。
+
 ## 改表、改视图与注释
 
-- [ALTER TABLE](../sql-statements/alter-table.md#选择动作) 支持列操作的表级条件、增列的 IF NOT EXISTS 以及改名、删列的 IF EXISTS。表改名 `RENAME TO` 仅适用于[原生 Glue 基表](../connectors/iceberg/lifecycle.md#交接-glue-基表)。重放前按实际表 UUID 和字段 ID 核实。
+- [ALTER TABLE](../sql-statements/alter-table.md#选择动作) 支持列操作的表级条件、增列的 IF NOT EXISTS 以及改名、删列的 IF EXISTS。表改名 `RENAME TO` 可在同一 [REST Catalog](../connectors/iceberg/lifecycle.md#交接-rest-基表) 内执行，也可用于[原生 Glue 基表](../connectors/iceberg/lifecycle.md#交接-glue-基表)。重放前按实际表 UUID 和字段 ID 核实。
 - Trino [ALTER VIEW](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/alter-view.md) 的 RENAME TO、REFRESH 在目标不可用。普通视图支持的[转让所有者](../sql-statements/alter-view.md)不会重命名或刷新定义。不能换成 REFRESH MATERIALIZED VIEW。重建定义会涉及所有者、受托权限与消费者，需逐一确认。
 - [COMMENT ON](../sql-statements/comment-on.md) 拒绝普通 VIEW。普通表和列可写文本，不能用 IS NULL 清除。物化视图及其输出列可清除。分别读回公开定义和注释。
 

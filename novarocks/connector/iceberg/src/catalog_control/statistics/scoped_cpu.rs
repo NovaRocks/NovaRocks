@@ -572,11 +572,11 @@ impl IcebergMetadataCpuOriginal {
                             physical,
                             Some(cpu.clone()),
                         )
-                        .and_then(|(table, version, ordinal, required, session)| {
+                        .and_then(|(table, version, read_version, required, session)| {
                             AsyncStatisticsCollectionStart::try_new_async(
                                 table,
                                 version,
-                                ordinal,
+                                read_version,
                                 required,
                                 Box::new(session),
                             )

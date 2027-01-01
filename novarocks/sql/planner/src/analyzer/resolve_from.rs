@@ -1607,13 +1607,10 @@ impl<'a> super::AnalyzerContext<'a> {
         span: novarocks_sql_parser::Span,
         alias: Option<RelationAlias<'_>>,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
-        let names = name
-            .parts
-            .iter()
-            .map(|part| part.value.to_ascii_lowercase())
-            .collect::<Vec<_>>();
-        match names.as_slice() {
-            [only] if only == "__nr_ivm_delta" => {
+        let function =
+            super::function_name::builtin_part(name).map(|part| part.value.to_ascii_lowercase());
+        match function.as_deref() {
+            Some("__nr_ivm_delta") if name.parts.len() == 1 => {
                 if arguments.iter().any(|argument| argument.name.is_some()) {
                     return Err(AnalyzeError::invalid_argument(
                         "__nr_ivm_delta requires positional arguments",
@@ -1626,15 +1623,8 @@ impl<'a> super::AnalyzerContext<'a> {
                     .collect::<Vec<_>>();
                 return self.analyze_iceberg_delta_table_function(&expressions, span, alias);
             }
-            [only] if only == "sequence" => {}
-            [catalog, schema, function]
-                if catalog == "system" && schema == "builtin" && function == "sequence" => {}
-            _ => {
-                return Err(AnalyzeError::unknown_function(
-                    format!("Table function '{}' not registered", names.join(".")),
-                    name.span,
-                ));
-            }
+            Some("sequence") => {}
+            _ => return Err(crate::compiler::table_changes::function_not_found(name)),
         }
 
         let named = arguments

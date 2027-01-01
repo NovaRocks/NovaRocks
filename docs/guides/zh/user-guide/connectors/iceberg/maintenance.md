@@ -58,7 +58,7 @@ Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写
 | 数据文件合适，清单过多 | optimize_manifests，无业务筛选条件 | 比较清单数量与实际重写条目。不要据此宣称压缩了数据 |
 | 历史快照过多 | expire_snapshots，检查时长、最少快照数和标签、分支 | 先保存所需 ID 并实际读回。失去最后引用后可能无法恢复 |
 | 目录有疑似残留 | remove_orphan_files，独立的时长下限 | 必须能列举整个表根、读取所有引用并有删除权限。有共享前缀、长写入或提交未决时停止 |
-| 已封存 Parquet 需要加入表 | [add_files](dml.md#登记已有-parquet-文件)，指定路径、格式和递归行为 | 先核候选路径、字段 ID 与所有权。登记后文件进入表的生命周期，切勿把源文件当成副本清理 |
+| 已封存 Parquet 需要加入表 | [add_files](dml.md#登记已有-parquet-文件)，指定路径、格式和递归行为 | 先核候选路径、字段 ID 或名称映射与所有权。等待旧目录和原生产方清理同一前缀的在途任务结束，复查对象后再登记。登记后文件进入表的生命周期，切勿把源文件当成副本清理 |
 
 ### 用五笔订单核对一次维护
 
@@ -201,7 +201,7 @@ TRUNCATE TABLE orders;
 
 | 操作 | 结果表 | 聚合状态表 |
 |---|---|---|
-| 新建 | `extra_properties` 中显式的 `write.metadata.delete-after-commit.enabled` 和 `write.metadata.previous-versions-max` 分别生效，缺省开启清理并沿用 Iceberg 默认上限 100。 | 开启清理，独立采用默认上限。 |
+| 新建 | 显式的 `delete_after_commit_enabled` 和 `max_previous_versions` 分别生效，缺省开启清理并沿用 Iceberg 默认上限 100。 | 开启清理，独立采用默认上限。 |
 | 替换视图并复用物理表 | 只覆盖本句显式指定的键，原先未设置的仍保持未设置。 | 复用时保持原样，实际替换布局才开启清理，保留自身上限。 |
 | 修改视图属性或刷新 | ALTER 只改指定键。普通刷新、覆盖和内部重置保持原值。 | 不继承结果表的属性，按自身布局是否替换处理。 |
 
@@ -251,7 +251,7 @@ ALTER TABLE orders EXECUTE expire_snapshots(retention_threshold => '14d', clean_
 
 确认提交后，原语句会继续核对当前快照、历史快照和统计文件的引用，再删除独占文件。第一次清理积压可能较久。可用 [`query_max_run_time`](../../configuration/session-usage.md#query_max_run_time) 限制整条语句的运行时间。取消或到期后停止派发新删除，已发出的请求仍可能生效。中途停止后不会自动续删。
 
-**错开回收和旧文件登记。** 例如，FE A 读完当前引用后认定文件 F 可删，FE B 随后用 [`add_files`](dml.md#登记已有-parquet-文件) 把 F 重新登记，A 仍可能删除 F。即使两个 FE 分别使用 `s3://bucket/F` 和 `s3a://bucket/F`，也可能访问同一对象。请在所有 FE 和外部写者之间安排互不重叠的操作时间。删除结果未知时，把要登记的数据写到新的唯一地址。
+**错开回收和旧文件登记。** 例如，FE A 读完当前引用后认定文件 F 可删，FE B 随后用 [`add_files`](dml.md#登记已有-parquet-文件) 把 F 重新登记，A 仍可能删除 F。即使两个 FE 分别使用 `s3://bucket/F` 和 `s3a://bucket/F`，也可能访问同一对象。请在所有 FE 和外部写者之间安排互不重叠的操作时间。删除结果未知时，把要登记的数据写到新的唯一地址。跨目录接管时，先停止并等候旧目录中覆盖相同前缀的回收任务结束。注销表无法撤回已发出的删除请求。确认源文件仍在且内容未变，待新目录确认登记成功后再恢复清理。
 
 若日志出现 `committed metadata maintenance retains incomplete cleanup`，按表和操作定位 `Iceberg expiration reclamation exited`，查看失败阶段、类别、批次及未处理数。一次批量删除可能只成功了一部分。先核实对象是否存在以及当前所有快照和统计是否仍在使用它，再决定如何处理。不要按失败数直接补删。
 

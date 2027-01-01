@@ -56,7 +56,7 @@ CTAS 在首次创建 Glue 条目时就指向完整快照，空结果也有一个
 | 操作 | 提交时验证 |
 |---|---|
 | 普通 INSERT（VALUES / SELECT） | 核对同一目标表及写出所用的默认分区规范，可在新 head 上重新准备 |
-| `add_files` | 候选路径未在准确 `main` 快照存活。快照变化时复核候选，依赖名称映射时同时保护整版 metadata |
+| `add_files` | 候选路径未在准确 `main` 快照存活。快照变化时复核候选，每轮核对字段解释。REST 提交条件无法比较名称映射属性 |
 | 行级 DELETE / UPDATE / MERGE | 按原隔离级别与连续快照窗口核对 |
 | 主分支元数据 DELETE | 每轮核对原字段身份，按当前文件证明整文件匹配 |
 | 显式分支上无策略、无 WHERE 的整分支 DELETE | 目标 ref 与源读取基线相同 |
@@ -70,7 +70,7 @@ CTAS 在首次创建 Glue 条目时就指向完整快照，空结果也有一个
 
 ## 登记已有 Parquet 文件
 
-在协调节点的目标 Catalog 文件（例如 `catalog/lake.properties`）中设置 `iceberg.add-files-procedure.enabled=true`。缺省关闭。目标在规划时须为 v1/v2，执行时须用非分区 spec，操作追加到 `main`。HMS 保持只读，MV 存储表保留原守卫。目录或单文件都可作为 `location`，`format` 须显式给出 `PARQUET`。
+在协调节点的目标 Catalog 文件（例如 `catalog/lake.properties`）中设置 `iceberg.add-files-procedure.enabled=true`。缺省关闭。目标在规划时须为 v1/v2，执行时须用非分区 spec，操作追加到 `main`。HMS 保持只读，MV 存储表保留原守卫。调用者需要执行表过程、对目标表执行空列集 SELECT 和 INSERT 的权限。存储身份还要能列举并读取源文件。目录或单文件都可作为 `location`，`format` 须显式给出 `PARQUET`。
 
 ```sql
 ALTER TABLE lake.sales.orders EXECUTE add_files(
@@ -86,9 +86,35 @@ ALTER TABLE lake.sales.orders EXECUTE add_files(
 | `'false'` | 跳过子目录，只登记顶层文件 |
 | `'fail'`（缺省） | 遇到可见子目录文件即失败 |
 
-目录中的隐藏条目及目录标记跳过，末尾斜杠不改变这个规则。候选按路径处理，读取时检查实际 Parquet footer。对象存储前缀完全不存在时返回 `NOT_FOUND`。存在的目录或前缀若只有 `_SUCCESS` 等跳过项，仍提交一次空 append。成功返回 `metric_name varchar` 和 `metric_value bigint`，一行 `('added_data_files', N)`。Trino update type 为 `ALTER TABLE EXECUTE`。
+目录中的隐藏条目及目录标记跳过，末尾斜杠不改变这个规则。Trino 484 在路径带末尾斜杠时可能尝试读取顶层 `_SUCCESS`。候选按路径处理，读取时检查实际 Parquet footer。对象存储前缀完全不存在时返回 `NOT_FOUND`。存在的目录或前缀若只有 `_SUCCESS` 等跳过项，仍提交一次空 append。成功返回 `metric_name varchar` 和 `metric_value bigint`，一行 `('added_data_files', N)`。Trino update type 为 `ALTER TABLE EXECUTE`。
 
-登记要求 Parquet 带嵌入式 field ID。文件缺少 ID 时在准备阶段返回 `NOT_SUPPORTED`，目录没有收到提交请求。已有 `schema.name-mapping.default` 的表仍可按该映射读取原文件。
+### 按文件确定字段
+
+| 单份 Parquet 的字段 ID | 登记行为 |
+| --- | --- |
+| 全部字段都有 | 按 ID 绑定，文件列顺序和列名可以不同 |
+| 全部字段都没有 | 逐段将文件名和映射别名转成小写匹配。父字段、列表元素和 MAP 两侧分别解析 |
+| 只有部分字段有 | 返回 `NOT_SUPPORTED`，整批不追加，也不安装映射 |
+
+前两类文件可混在同一个目录。两个物理列不能指向同一个 ID，别名发生歧义时整批失败。未匹配的额外列会被忽略。如果文件或映射为额外列指定了表将来可能分配的 ID，登记会失败，避免以后加列时意外读出旧值。如果文件中出现当前列名，但现有映射缺少该别名，登记返回 `NOT_SUPPORTED`。例如当前列是 `b`，映射只有 `a → 1`，可以登记旧名 `a=7`，登记 `b=8` 前须先核对表定义和映射。
+
+### 第一次登记和改名续写
+
+表缺少 `schema.name-mapping.default` 时，第一次成功登记按提交时的 Schema 安装映射，和追加快照一起生效。首批全部带 ID，或目录只有 `_SUCCESS`、返回 `added_data_files = 0` 时也一样。表已有映射就沿用原文，登记不会把源文件的拼写添加到别名中。
+
+下面假设已有非分区 V2 表 `lake.sales.t(a BIGINT)`，两个路径分别存放一份无 ID 的 Parquet，物理列分别为 `A=7` 和 `b=8`。请换成独占路径。
+
+```sql
+ALTER TABLE lake.sales.t EXECUTE add_files(location => 's3://bucket/import/first.parquet', format => 'PARQUET');
+SELECT a FROM lake.sales.t WHERE a = 7;
+ALTER TABLE lake.sales.t RENAME COLUMN a TO b;
+ALTER TABLE lake.sales.t EXECUTE add_files(location => 's3://bucket/import/second.parquet', format => 'PARQUET');
+SELECT b FROM lake.sales.t ORDER BY b;
+```
+
+第一次查询得到 7，第二次得到 7、8。改名会为字段 1 保留旧别名 `a` 并加入 `b`，之后仍可用独占路径登记旧名文件。首批也可以换成带字段 ID 1 的文件。
+
+**接管存量表前**，核对已有无 ID 文件、旧快照和 TAG。首次安装不会回扫历史文件，可能使原来未命中的值可见。后续[更改现有映射](schema-evolution.md)时会检查保留数据。已有映射中的 `{"names":["unused"]}` 缺省编号表示忽略。NovaRocks 保留这类条目。Trino 484 改列时可能成功更新 Schema 却没有写入新别名，续写前请核对实际属性和新旧列名的读值。
 
 文件带有 ID 时，还会检查表上未出现的字段编号。若表只分配到 #1，文件额外带有 #2，未来新增的列可能误读 #2 中的值。此时整批登记被拒绝，源文件保留。请按目标字段 ID 重新生成文件，去掉冲突字段。曾经分配并已删除的编号不会再分给新列，仍可按原规则忽略。
 

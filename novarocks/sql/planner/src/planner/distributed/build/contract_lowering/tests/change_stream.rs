@@ -619,6 +619,28 @@ fn change_stream_lowers_router_routes_to_exact_writers_and_one_finish() {
                 .count(),
             1
         );
+        // From the finish through the writers it reads. The first writer brings
+        // the router along, whose summary is read last and has a number by then.
+        let numbers = crate::compiler::FragmentNumbers::new(
+            &plan,
+            &crate::compiler::SqlCompileControl::unbounded(),
+        )
+        .unwrap();
+        let writers = plan
+            .edges()
+            .values()
+            .filter(|edge| edge.role == novarocks_physical_plan::OutputRole::WriterResults)
+            .map(|edge| edge.source.fragment)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            numbers.fragments(),
+            [
+                summary_edge.destination.fragment,
+                writers[0],
+                router_fragment.id(),
+                writers[1],
+            ]
+        );
         let explain = crate::explain::completed_tree::render_completed_plan_tree(
             &plan,
             crate::explain::ExplainLevel::Verbose,

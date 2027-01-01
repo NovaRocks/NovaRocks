@@ -147,7 +147,8 @@ message RuntimeFilterProducerDeployment {
 
 message RuntimeFilterConsumerDeployment {
   uint32 binding_id = 1;
-  novarocks.plan.RuntimeFilterConsumerActivation activation = 2;
+  reserved 2;
+  reserved "activation";
   repeated novarocks.plan.RuntimeFilterArtifactCapability capabilities = 3;
   RuntimeFilterConsumerArtifactProfile artifact_profile = 4;
   repeated uint32 route_edge_ids = 5;

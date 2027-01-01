@@ -113,6 +113,8 @@ curl -fsS -H 'X-Trino-User: root' "$FE/v1/query/$QID"
 
 转发时保留 `GET`、`POST`、`PUT` 方法和 Cookie。终止查询使用 `PUT`。
 
+浏览器声明支持 gzip 时，FE 压缩 `/ui` 下的文件和数据，代理不必再压缩一次。代理需要读取正文时，去掉请求的 `Accept-Encoding`，FE 就返回原文。
+
 ## 读懂数字
 
 - **调度时间不等于 CPU 时间。** 它包含扫描等待当前这批数据读完的时间。慢存储会让调度时间远大于 CPU 时间。旧版本不含这段等待，升级前后不能直接比较。
@@ -163,9 +165,46 @@ ORDER BY k
 3. 点开 `Q.2.1.0`，看它在读数据、等上游还是等下游。
 4. 查询结束后，在 Stage performance 选择阶段 2，核对扫描和发送两部分的行数与耗时。
 
+### 查询一直没有读数据
+
+打开查询详情的 JSON 标签，找到 `scans`。每个扫描一项，查询运行时也能看，每次刷新都按当前时刻计算已经等了多久。
+
+| 字段 | 含义 |
+|---|---|
+| `stageId`、`planNodeId` | 哪个阶段的哪个计划节点，编号与 [EXPLAIN ANALYZE](../sql-statements/explain-analyze.md) 相同 |
+| `buildWait`、`waitingFor` | 等构建侧扫描分派数据等了多久，还差哪几个扫描 |
+| `dynamicFilterWait`、`dynamicFilters` | 等动态过滤等了多久，每个过滤各是什么状态 |
+| `requiredScope` | 只在扫描可能无须读取时出现。`PENDING` 表示还不知道有没有数据要读 |
+| `source` | 数据来源在做什么。`UNOPENED` 还没打开，`FETCHING` 正在取下一批，`NOT_READY` 在等存储，`CLOSED` 已读完或已关闭 |
+| `hasUnplacedSplits` | 已经找到数据，但各 Task 的队列都满了 |
+| `allSplitsEnumerated`、`unsealedTasks` | 全部数据都已找到，还有几个 Task 没确认收完 |
+
+`waitingFor` 长时间不变，先看它指向的那个扫描。例如探测侧在等阶段 3，而阶段 3 的扫描 `hasUnplacedSplits` 为 true，说明构建侧的 Task 消费得慢。打开那个阶段的 Task 继续查。
+
+等待长不等于卡死，`scans` 只说明在等什么。这里没有过滤的取值、条件正文和文件路径。
+
 ### 编号
 
-`Q.2.1.0` 依次是查询 `Q`、阶段 2、分区 1、尝试 0。分区从 0 开始，是这个阶段的第几份工作，不是节点序号。每个 Task 只运行一次，尝试总是 0。阶段号等于计划片段号，根阶段是 0，命令行进度和错误信息用同一个号。
+`Q.2.1.0` 依次是查询 `Q`、阶段 2、分区 1、尝试 0。分区从 0 开始，是这个阶段的第几份工作，不是节点序号。每个 Task 只运行一次，尝试总是 0。
+
+阶段从结果往数据源编号。交付结果的根阶段是 0，点击 ORIGIN 就回到它。例如下面这条查询分成四段。
+
+```sql
+SELECT c.region, sum(o.amount) AS n
+FROM orders o JOIN customers c ON o.customer_id = c.id
+GROUP BY 1 ORDER BY n DESC LIMIT 3
+```
+
+| 阶段 | 这一段的工作 |
+|---:|---|
+| 0 | 合并各节点的结果，取 3 行 |
+| 1 | 最终聚合，各节点先取自己的前 3 行 |
+| 2 | 扫描 orders，连接并预聚合 |
+| 3 | 扫描 customers |
+
+命令行进度、错误信息、[EXPLAIN](../sql-statements/explain.md) 和 [EXPLAIN ANALYZE](../sql-statements/explain-analyze.md) 用同一个号。计划变了，号码也会变。日志使用另一套内部编号，换算方法见[阶段编号和算子统计](queries.md#阶段编号和算子统计)。
+
+OPTIMIZE 分组执行时，后一组接着前一组编号。第一组是 0 到 2，第二组就是 3 到 5。页面只显示当前这一组，它的根是 3。
 
 ### 打开一个 Task
 
@@ -180,6 +219,14 @@ ORDER BY k
 | `blockedWall` | 等上游数据或等下游腾出空间的时间 |
 
 弹窗比阶段卡新，两处的数字可能不同。
+
+### 缓冲的数据
+
+Overview 的 Buffers 是 BE 已经算好、还没有被取走的数据。
+
+- **根阶段的 Buffers 一直很大，说明客户端取得慢。** 根 Task 要等数据交给 FE 才能结束。结果有几百万行而客户端停住时，这里会停在几十 MB。
+- **小结果看不出客户端是否取完。** FE 会先全部取走，根 Task 随即结束，Buffers 变成 0，即使客户端只读了第一页。
+- **Task 结束后总是 0。** 查询成功、失败或取消后，全部阶段都是 0。
 
 Task 结束后，明细保留 [`task.info.max-age`](../configuration/query-keys.md#taskinfomax-age) 规定的时间，默认 5 分钟。到期后点击得到 404，查询详情里的阶段和统计仍在。设为 `0s` 时，Task 一结束就点不开，查询详情依然完整。
 
@@ -226,7 +273,7 @@ Task 结束后，明细保留 [`task.info.max-age`](../configuration/query-keys.
 | 节点详情的 Capture Snapshot | 提示 501。NovaRocks 没有 Java 线程 |
 | 节点详情的查询列表 | 只列有权查看的查询 |
 | 相同的引用对象 | 只列一次 |
-| JSON 标签 | 不含行过滤、列掩码和视图正文 |
+| JSON 标签 | 不含行过滤、列掩码和视图正文。多出 `scans`，见[查询一直没有读数据](#查询一直没有读数据) |
 
 ### 流水线为什么分列
 

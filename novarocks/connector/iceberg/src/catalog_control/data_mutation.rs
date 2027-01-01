@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-use crate::iceberg::{NamespaceIdent, TableIdent};
+use crate::iceberg::TableIdent;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -998,7 +998,7 @@ fn anchor_committed_write(
         .to_string();
     let ident = table.identifier();
     let name = crate::catalog::CatalogTableName::new(
-        ident.namespace().to_url_string(),
+        ident.namespace.to_string(),
         ident.name().to_string(),
     );
     let catalog = Arc::clone(runtime.novarocks_catalog());

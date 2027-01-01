@@ -445,7 +445,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         source.validate_owner(&owner)?;
         let observed =
             source.value::<IcebergObservedSourceReadFacts>(owner.catalog_name.as_str())?;
-        let identifier = observed.access.identifier();
+        let identifier = observed.access.sql_name();
         if identifier.namespace().to_url_string() != table.identity.namespace.as_ref()
             || identifier.name() != table.identity.table.as_ref()
         {

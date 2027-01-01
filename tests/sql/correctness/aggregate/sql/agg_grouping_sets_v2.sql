@@ -21,7 +21,8 @@
 -- 2. Validate grouping masks and the declared result widths.
 -- 3. Cover NULL handling in grouping key columns.
 -- 4. Combine grouping elements, count their sets, and give each empty set one row.
--- 5. Cover CTE + JOIN + multi_distinct_count / count(distinct) with grouping sets.
+-- 5. Cover the widest masks, with and without input rows.
+-- 6. Cover CTE + JOIN + multi_distinct_count / count(distinct) with grouping sets.
 
 -- query 1
 -- Setup: enable union-all rewrite; create and populate tables
@@ -329,3 +330,29 @@ SELECT a, count(*) FROM ${case_db}.t_sets GROUP BY AUTO, ROLLUP (b);
 -- query 45
 -- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
 SELECT grouping(a) FROM ${case_db}.t_sets GROUP BY ();
+
+-- query 46
+-- Every bit of an empty set is one. 63 of them are the largest BIGINT.
+SELECT GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a) AS g31, typeof(GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a)) AS t31,
+       GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a) AS g32, typeof(GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a)) AS t32,
+       GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a) AS g62, typeof(GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a)) AS t62,
+       GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a) AS g63, typeof(GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a)) AS t63
+FROM (VALUES 1) t(a) GROUP BY GROUPING SETS ((a), ());
+
+-- query 47
+SELECT GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a) AS g31, typeof(GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a)) AS t31,
+       GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a) AS g32, typeof(GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a)) AS t32,
+       GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a) AS g62, typeof(GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a)) AS t62,
+       GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a) AS g63, typeof(GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a)) AS t63
+FROM (SELECT x AS a FROM (VALUES 1) t(x) WHERE x > 1) s GROUP BY GROUPING SETS ((a), ());
+
+-- query 48
+SELECT a, GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a) AS g FROM (VALUES 1, 2) t(a) GROUP BY ROLLUP (a);
+
+-- query 49
+SELECT a, GROUPING(a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a) AS g FROM (VALUES 1, 2) t(a) GROUP BY CUBE (a);
+
+-- query 50
+-- @order_sensitive=true
+SELECT a, count(*) AS n FROM (VALUES 1) t(a) GROUP BY GROUPING SETS ((a), ())
+ORDER BY GROUPING(t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a, t.a) DESC;

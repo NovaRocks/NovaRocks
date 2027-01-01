@@ -48,7 +48,6 @@ fn plan(source: ScriptedSource, data: &CoordinatorDataRuntime) -> RoundSplitAssi
     RoundSplitAssignmentPlan::new(
         Default::default(),
         vec![source],
-        Duration::ZERO,
         data.connector_blocking_io().clone(),
     )
 }
@@ -97,6 +96,7 @@ async fn release_awaits_dormant_split_before_dropping_captures_and_waits_for_nod
         Default::default(),
         Default::default(),
         &data,
+        None,
         None,
     );
     let credentials = QueryCredentialLeases::empty().into_storage();
@@ -181,6 +181,7 @@ fn declining_detail_retention_preserves_the_original_usage_binding() {
     let inputs = ManifestAttemptInputs {
         plan: PlanSeal::Version(PlanVersionId::try_new([192; 16]).unwrap()),
         graph,
+        fragment_numbers: crate::task_execution::tests::chain_numbers(),
         transport: novarocks_coordinator_rpc::pricing::transport_limits(
             novarocks_rpc_codec::TransportBudget::DEFAULT,
         ),

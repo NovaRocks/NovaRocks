@@ -183,7 +183,7 @@
 | `iceberg.delete-after-commit-enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Default cleanup of old metadata after commit |
 | `iceberg.delete-schema-locations-fallback` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.domain-compaction-threshold` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `iceberg.dynamic-filtering.wait-timeout` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `iceberg.dynamic-filtering.wait-timeout` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Duration to wait for completion of dynamic filters during split generation |
 | `iceberg.encryption.kms-type` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.encryption.plaintext-files-allowed-for-encrypted-tables` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.equality-deletes-blocks-hash-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
@@ -224,16 +224,16 @@
 | `iceberg.register-table-procedure.enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Enable the register_table procedure |
 | `iceberg.remove-orphan-files.min-retention` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Minimum orphan file retention |
 | `iceberg.remove_orphan_files.min-retention` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `iceberg.rest-catalog.case-insensitive-name-matching` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `iceberg.rest-catalog.case-insensitive-name-matching.cache-max-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `iceberg.rest-catalog.case-insensitive-name-matching.cache-ttl` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.max-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `iceberg.rest-catalog.connection-timeout` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
+| `iceberg.rest-catalog.case-insensitive-name-matching` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Resolve visible namespace and table names without regard to case |
+| `iceberg.rest-catalog.case-insensitive-name-matching.cache-max-size` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Maximum number of cached name mappings |
+| `iceberg.rest-catalog.case-insensitive-name-matching.cache-ttl` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Keep resolved names for this long after insertion |
+| `iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Reuse visible namespace and table listings for name resolution |
+| `iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.max-size` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Maximum combined weight of cached listings |
+| `iceberg.rest-catalog.connection-timeout` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Maximum time to establish a REST connection |
 | `iceberg.rest-catalog.http-headers` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Initial REST request headers |
 | `iceberg.rest-catalog.max-retries` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Maximum REST retries after the first attempt |
 | `iceberg.rest-catalog.metrics-reporting-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `iceberg.rest-catalog.nested-namespace-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
+| `iceberg.rest-catalog.nested-namespace-enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Enable multi-level Iceberg namespaces |
 | `iceberg.rest-catalog.oauth2.credential` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Role-local REST OAuth2 client credential |
 | `iceberg.rest-catalog.oauth2.scope` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Role-local REST OAuth2 scope |
 | `iceberg.rest-catalog.oauth2.server-uri` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | REST OAuth2 token endpoint |
@@ -249,7 +249,7 @@
 | `iceberg.rest-catalog.signing-name` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | AWS signing service for the REST catalog |
 | `iceberg.rest-catalog.sigv4-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `iceberg.rest-catalog.snapshot-loading-mode` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `iceberg.rest-catalog.socket-timeout` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
+| `iceberg.rest-catalog.socket-timeout` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Maximum wait between REST response reads |
 | `iceberg.rest-catalog.uri` | `catalog/*.properties` | coordinator, worker | required |  | novarocks-iceberg | REST endpoint for catalog control or credential vending |
 | `iceberg.rest-catalog.vended-credentials-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Acquire short-lived storage credentials from the REST catalog |
 | `iceberg.rest-catalog.view-endpoints-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Default REST view endpoint capability |
@@ -1263,7 +1263,7 @@
 | `query.client.timeout` | `config.properties` | coordinator | supported |  | novarocks-server-process | Idle Trino statement client timeout |
 | `query.determine-partition-count-for-write-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `query.dispatcher-query-pool-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `query.execution-policy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `query.execution-policy` | `config.properties` | coordinator | supported |  | novarocks-server-process | Default order in which queries assign the splits of their scans |
 | `query.executor-pool-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `query.hash-partition-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `query.info-url-template` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
@@ -1586,7 +1586,6 @@
 | `novarocks.runtime.catalog-prune-interval-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Milliseconds |
 | `novarocks.runtime.catalog-prune-max-inflight` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Count |
 | `novarocks.runtime.catalog-prune-rpc-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Milliseconds |
-| `novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Milliseconds |
 | `novarocks.runtime.coordination-runtime-worker-threads` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-process | Coordination threads for this role. Zero selects available parallelism. |
 | `novarocks.runtime.coordinator-workload.logical-rows-delivery-capacity` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Count |
 | `novarocks.runtime.data-runtime-max-blocking-threads` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-process | Count |
@@ -1617,8 +1616,6 @@
 | `novarocks.runtime.query-control-task-update-retry-initial-backoff-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Milliseconds |
 | `novarocks.runtime.query-control-task-update-retry-max-backoff-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Milliseconds |
 | `novarocks.runtime.query-control-task-update-rpc-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Milliseconds |
-| `novarocks.runtime.runtime-filter-scan-wait-time-ms-override` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Milliseconds |
-| `novarocks.runtime.runtime-filter-wait-timeout-ms-override` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Milliseconds |
 | `novarocks.runtime.scan-io-max-blocking-threads` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Count |
 | `novarocks.runtime.scan-io-worker-threads` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Count |
 | `novarocks.runtime.scan-range-process-window` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Count |
@@ -1672,14 +1669,14 @@
 | `mysql.auto-reconnect` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | No automatic retry |
 | `mysql.connection-timeout` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Connection establishment timeout |
 | `mysql.jdbc.use-information-schema` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Read information schema |
-| `paimon.catalog.type` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204) |
+| `paimon.catalog.type` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads after verifying authorized paimon-rust I/O and distributed reads (ADR-0483) |
 | `password-credential-name` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Extra credential key for the MySQL password |
 | `query.comment-format` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Remote query comment template |
 | `statistics.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Read current table estimates |
 | `topn-pushdown.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Allow TopN pushdown |
 | `unsupported-type-handling` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Unsupported column policy |
 | `user-credential-name` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Extra credential key for the MySQL login |
-| `warehouse` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204) |
+| `warehouse` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads after verifying authorized paimon-rust I/O and distributed reads (ADR-0483) |
 | `write.batch-size` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Maximum number of rows in a write batch |
 | `write.parallelism` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Maximum number of parallel write tasks |
 | `access-control.name` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | System access control implementation |

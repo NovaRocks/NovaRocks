@@ -188,6 +188,7 @@ pub(crate) struct OperatorInstanceMeasurement {
     key: OperatorKey,
     /// The label the requested profile files this operator under.
     profile_label: SafeDetail,
+    local_handoff: bool,
     input: Volume,
     output: Volume,
     add_input: CallTime,
@@ -248,6 +249,7 @@ impl OperatorInstanceMeasurement {
             });
         OperatorTotals {
             profile_label: self.profile_label.clone(),
+            local_handoff: self.local_handoff,
             instances: 1,
             input: self.input.get(),
             output: self.output.get(),
@@ -266,6 +268,7 @@ impl OperatorInstanceMeasurement {
 #[derive(Clone)]
 pub(super) struct OperatorTotals {
     pub(super) profile_label: SafeDetail,
+    local_handoff: bool,
     instances: u64,
     input: VolumeTotal,
     output: VolumeTotal,
@@ -277,6 +280,7 @@ impl OperatorTotals {
     fn plus(self, other: Self) -> Self {
         Self {
             profile_label: self.profile_label,
+            local_handoff: self.local_handoff,
             instances: self.instances + other.instances,
             input: self.input.plus(other.input),
             output: self.output.plus(other.output),
@@ -289,6 +293,7 @@ impl OperatorTotals {
     pub(super) fn row(&self, key: &OperatorKey) -> OperatorStats {
         let mut row = OperatorStats::new(key.node, key.label.clone())
             .with_position(key.position)
+            .with_local_handoff(self.local_handoff)
             .with_instances(self.instances)
             .with_times(self.times);
         if let Some(rows) = self.input.rows {
@@ -364,14 +369,15 @@ impl DriverMeasurement {
     }
 
     /// `index` is the place of the factory in its pipeline, whether or not
-    /// the factories before it are measured.
+    /// the factories before it are measured. `local_handoff` marks the end of
+    /// a pipeline that only feeds another pipeline of this Task.
     pub(crate) fn add_operator(
         &self,
         index: usize,
         node: i32,
         name: &str,
         profile_name: &str,
-        has_output: bool,
+        local_handoff: bool,
     ) -> Option<Arc<OperatorInstanceMeasurement>> {
         let label = SafeDetail::truncating(name);
         let instance = Arc::new(OperatorInstanceMeasurement {
@@ -384,6 +390,7 @@ impl DriverMeasurement {
                 },
             },
             profile_label: SafeDetail::truncating(profile_name),
+            local_handoff,
             input: Volume::default(),
             output: Volume::default(),
             add_input: CallTime::default(),
@@ -393,10 +400,7 @@ impl DriverMeasurement {
             memory: Mutex::default(),
         });
         instance.input.enable();
-        if has_output {
-            // A sink has nobody to hand an output to.
-            instance.output.enable();
-        }
+        instance.output.enable();
         self.operators
             .lock()
             .expect("driver operators")
@@ -693,7 +697,7 @@ impl TaskExecutionMeasurements {
     ) -> Arc<OperatorInstanceMeasurement> {
         let id = i32::try_from(self.drivers.lock().unwrap().registered.len()).unwrap();
         self.register_driver(id, 0)
-            .add_operator(0, node, name, name, true)
+            .add_operator(0, node, name, name, false)
             .unwrap()
     }
 }

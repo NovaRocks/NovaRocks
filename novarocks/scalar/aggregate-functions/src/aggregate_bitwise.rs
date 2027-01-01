@@ -22,6 +22,7 @@ use arrow_array::{
     builder::{BinaryBuilder, Int64Builder},
 };
 use arrow_schema::DataType;
+use novarocks_functions::aggregate_distinct_key::{Bound, DistinctKeys, prepare as prepare_key};
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
 use novarocks_functions::aggregate_scalar::ScalarWork;
 use novarocks_functions::aggregate_values::ChecksumHash;
@@ -35,7 +36,6 @@ use std::sync::Arc;
 
 #[cfg(test)]
 mod tests;
-use super::aggregate_distinct_key::{Bound, DistinctKeys, prepare as prepare_key};
 use super::aggregate_fold_window::{FoldWindow, observed};
 use allocator_api2::boxed::Box as HostBox;
 

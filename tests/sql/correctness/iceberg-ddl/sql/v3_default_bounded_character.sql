@@ -57,5 +57,31 @@ SELECT id, v, concat('<', c, '>') AS c, empty_v, null_v,
 FROM ${case_db}.bounded_defaults ORDER BY id;
 
 -- query 8
+-- @expect_trino_error=INVALID_DEFAULT_COLUMN_VALUE,USER_ERROR
+ALTER TABLE ${case_db}.bounded_defaults ADD COLUMN rejected VARCHAR(20) DEFAULT DATE '2024-01-01';
+
+-- query 9
+-- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
+CREATE TABLE ${case_db}.wrong_kind (v VARCHAR DEFAULT 1) WITH (format_version = 3);
+
+-- query 10
+-- @non_trino=Trino refuses this with ICEBERG_COMMIT_ERROR.
+-- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
+ALTER TABLE ${case_db}.bounded_defaults ADD COLUMN rejected VARCHAR DEFAULT DATE '2024-01-01';
+
+-- query 11
+-- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
+CREATE TABLE ${case_db}.wrong_kind (c CHAR(5) DEFAULT TRUE) WITH (format_version = 3);
+
+-- query 12
+-- @non_trino=Trino refuses this with ICEBERG_COMMIT_ERROR.
+-- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
+ALTER TABLE ${case_db}.bounded_defaults ADD COLUMN rejected CHAR(5) DEFAULT X'61';
+
+-- query 13
+-- @expect_trino_error=INVALID_DEFAULT_COLUMN_VALUE,USER_ERROR
+CREATE TABLE ${case_db}.wrong_kind (v VARCHAR DEFAULT DATE 'bad') WITH (format_version = 3);
+
+-- query 14
 -- @skip_result_check=true
 DROP TABLE ${case_db}.bounded_defaults;

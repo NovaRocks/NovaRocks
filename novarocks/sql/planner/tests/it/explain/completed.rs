@@ -211,31 +211,50 @@ fn completed_renderer_preserves_hash_join_shape_tokens() {
     assert!(rendered.contains("change-stream-writer=none"), "{rendered}");
     assert!(rendered.contains("writer-result=none"), "{rendered}");
     assert!(rendered.contains("SINK stream edge=edge"), "{rendered}");
-    assert!(!completed.plan().runtime_filters().is_empty(), "{rendered}");
-    assert!(rendered.contains("RUNTIME FILTER GRAPH"), "{rendered}");
-    assert!(
-        rendered.contains("producer binding fragment="),
-        "{rendered}"
-    );
-    assert!(
-        rendered.contains("consumer binding fragment="),
-        "{rendered}"
-    );
+    // Neither side reads a table, so no scan could take a filter.
+    assert!(completed.plan().runtime_filters().is_empty(), "{rendered}");
+}
 
-    let tree = novarocks_sql::compiler::render_completed_plan_tree(
-        completed.plan(),
+#[test]
+fn a_filter_shows_its_channel_and_both_ends() {
+    let compiled =
+        compile_table_source("SELECT t.x FROM t JOIN TABLE(sequence(1, 10)) AS u(y) ON t.x = u.y");
+    let plan = compiled.plan();
+    let control = SqlCompileControl::unbounded();
+    let rendered = novarocks_sql::compiler::render_completed_plan(
+        plan,
+        &[],
         ExplainLevel::Verbose,
-        &SqlCompileControl::unbounded(),
+        None,
+        ExplainRenderBudget::default(),
+        &control,
     )
-    .expect("operator tree");
-    for filter in completed.plan().runtime_filters().values() {
-        assert!(tree.contains(&format!("  dynamic filter channel {}", filter.id.get())));
-        assert!(tree.iter().any(|line| {
-            line.starts_with(&format!("    producer binding {},", filter.id.get()))
-        }));
-        assert!(tree.iter().any(|line| {
-            line.starts_with(&format!("    consumer binding {},", filter.id.get()))
-        }));
+    .expect("completed explain")
+    .join("\n");
+    assert_eq!(plan.runtime_filters().len(), 1, "{rendered}");
+    for text in [
+        "RUNTIME FILTER GRAPH",
+        "producer binding fragment=",
+        "consumer binding fragment=",
+    ] {
+        assert!(rendered.contains(text), "{rendered}");
+    }
+
+    let tree =
+        novarocks_sql::compiler::render_completed_plan_tree(plan, ExplainLevel::Verbose, &control)
+            .expect("operator tree");
+    for filter in plan.runtime_filters().values() {
+        let id = filter.id.get();
+        for start in [
+            format!("  dynamic filter channel {id}"),
+            format!("    producer binding {id},"),
+            format!("    consumer binding {id},"),
+        ] {
+            assert!(
+                tree.iter().any(|line| line.starts_with(&start)),
+                "{start}: {tree:?}"
+            );
+        }
     }
 }
 
@@ -573,7 +592,7 @@ fn analyze_profile_preserves_unavailable_and_legacy_metric_dimensions() {
     for (peak, expected) in [(Some(0), "peak-mem=0B,"), (None, "peak-mem=unavailable,")] {
         let profile = exact_profile(
             &completed,
-            SqlExplainOperatorMetrics::new(11, 12, peak).into(),
+            SqlExplainOperatorMetrics::new(Some(11), 12, peak).into(),
             SqlExplainFragmentMetrics::new(27, 28).into(),
         );
         let rendered = completed
@@ -583,7 +602,7 @@ fn analyze_profile_preserves_unavailable_and_legacy_metric_dimensions() {
         assert!(rendered.contains(expected), "{rendered}");
     }
 
-    let metrics = SqlExplainOperatorMetrics::new(11, 12, Some(13))
+    let metrics = SqlExplainOperatorMetrics::new(Some(11), 12, Some(13))
         .with_cpu_time(6)
         .with_time_range(14, 15)
         .with_hash_join_times(16, 17, 18, 19)
@@ -682,7 +701,8 @@ fn scan_bytes_are_scoped_to_verbose_analyze_scan_nodes() {
         .unwrap()
         .join("\n")
     };
-    let metrics = SqlExplainOperatorMetrics::new(11, 12, None).with_scan_bytes(Some(0), Some(4096));
+    let metrics =
+        SqlExplainOperatorMetrics::new(Some(11), 12, None).with_scan_bytes(Some(0), Some(4096));
     let ordinary = render(false, metrics.clone().into());
     assert!(!ordinary.contains("bytesRead"), "{ordinary}");
     let verbose = render(true, metrics.into());
@@ -692,7 +712,7 @@ fn scan_bytes_are_scoped_to_verbose_analyze_scan_nodes() {
         "{verbose}"
     );
     assert!(verbose.contains("bytesReadFromCache=0B, bytesReadExternally=4096B"));
-    let partial = SqlExplainOperatorMetrics::new(1, 2, None).with_scan_bytes(None, Some(7));
+    let partial = SqlExplainOperatorMetrics::new(Some(1), 2, None).with_scan_bytes(None, Some(7));
     let partial = render(true, partial.into());
     assert!(partial.contains("bytesReadFromCache=unavailable, bytesReadExternally=7B"));
     let missing = render(
@@ -700,6 +720,77 @@ fn scan_bytes_are_scoped_to_verbose_analyze_scan_nodes() {
         SqlExplainObservation::Unavailable(SqlExplainUnavailableReason::RuntimeDidNotReport),
     );
     assert!(missing.contains("bytesReadFromCache=unavailable, bytesReadExternally=unavailable"));
+}
+
+#[test]
+fn a_scan_shows_what_held_its_splits_back_even_without_worker_statistics() {
+    use novarocks_sql::compiler::{
+        SqlCompletedExplainProfile, SqlExplainFilterApplication, SqlExplainNodeKey,
+        SqlExplainScanFilter, SqlExplainScanSupply, SqlExplainScanWait, render_completed_plan,
+    };
+    use std::time::Duration;
+
+    let compiled = compile_table_source("SELECT x FROM t LIMIT 5");
+    let plan = compiled.plan();
+    let missing = SqlExplainUnavailableReason::RuntimeDidNotReport;
+    let mut operators = Vec::new();
+    let mut fragments = Vec::new();
+    let mut scans = Vec::new();
+    let wait = |state, millis| SqlExplainScanWait {
+        state,
+        duration: Some(Duration::from_millis(millis)),
+    };
+    let filter = |id, applied| SqlExplainScanFilter {
+        id,
+        usage: "awaited",
+        wait: wait("timed out", 1_000),
+        at_first_wait: "pending",
+        latest: "exact",
+        applied,
+    };
+    for (id, fragment) in plan.fragments() {
+        fragments.push((*id, SqlExplainObservation::Unavailable(missing)));
+        for (node, physical) in fragment.nodes() {
+            let key = SqlExplainNodeKey::new(*id, *node);
+            operators.push((key, SqlExplainObservation::Unavailable(missing)));
+            if matches!(physical.kind, NodeKind::Scan { .. }) {
+                let applied = SqlExplainFilterApplication {
+                    tasks: 4,
+                    applied_tasks: 3,
+                    input_rows: 100,
+                    output_rows: 10,
+                };
+                let supply = SqlExplainScanSupply {
+                    build_wait: wait("finished", 600),
+                    filter_wait: wait("timed out", 1_000),
+                    filters: vec![filter(3, Some(applied)), filter(4, None)],
+                };
+                scans.push((key, supply));
+            }
+        }
+    }
+    let profile = SqlCompletedExplainProfile::try_new(plan.version(), operators, fragments)
+        .expect("exact profile")
+        .with_scan_supply(scans);
+    for verbose in [false, true] {
+        let text = render_completed_plan(
+            plan,
+            &[],
+            ExplainLevel::Analyze { verbose },
+            Some(&profile),
+            ExplainRenderBudget::default(),
+            &SqlCompileControl::unbounded(),
+        )
+        .unwrap()
+        .join("\n");
+        for expected in [
+            "splitWait={builds=600.000ms (finished), dynamicFilters=1000.000ms (timed out)}",
+            "dynamicFilter 3: awaited, wait=1000.000ms (timed out), atFirstWait=pending, final=exact, appliedTasks=3/4, rows=100->10",
+            "dynamicFilter 4: awaited, wait=1000.000ms (timed out), atFirstWait=pending, final=exact, applied=unavailable",
+        ] {
+            assert_eq!(text.matches(expected).count(), 1, "{text}");
+        }
+    }
 }
 
 /// Every node's kind and frozen `Estimates` text, inputs before the nodes that

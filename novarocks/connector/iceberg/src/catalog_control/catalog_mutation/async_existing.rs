@@ -19,6 +19,8 @@
 
 #[path = "handoff.rs"]
 mod handoff;
+#[path = "rest_handoff.rs"]
+mod rest_handoff;
 
 use super::*;
 use crate::catalog::publication_send::PreparationFailure;
@@ -95,7 +97,11 @@ pub(super) fn execute_async<'a>(
             ConnectorCatalogMutationOperation::RegisterTable { .. }
             | ConnectorCatalogMutationOperation::UnregisterTable { .. }
             | ConnectorCatalogMutationOperation::RenameTable { .. } => {
-                handoff::execute(&original, receiving).await
+                if is_rest(&original.connector) {
+                    rest_handoff::execute(&original, receiving).await
+                } else {
+                    handoff::execute(&original, receiving).await
+                }
             }
             ConnectorCatalogMutationOperation::DropTable { .. } => {
                 drop_table(&original, receiving).await
@@ -270,7 +276,7 @@ async fn namespace_publication(
     receiving: &ConnectorCatalogMutationReceiving,
 ) -> Result<Outcome, ConnectorError> {
     let (frozen, external, seed) =
-        match prepare_namespace_publication(&original.connector, &original.request) {
+        match prepare_namespace_publication(&original.connector, &original.request).await {
             Ok(prepared) => prepared,
             Err(error) => return Ok(known_uncommitted(error)),
         };
@@ -708,10 +714,22 @@ async fn drop_table(
             async {
                 ensure_owner(connector, &table.catalog_name)?;
                 request.context.check_active()?;
-                // SQL names have already been resolved by the caller. CASCADE
-                // also supplies raw inventory names, which must never be folded.
-                let target =
-                    CatalogTableName::discovery(table.namespace.clone(), table.table.clone());
+                let unregister = matches!(
+                    request.operation,
+                    ConnectorCatalogMutationOperation::UnregisterTable { .. }
+                );
+                if unregister {
+                    rest_handoff::require_namespace(original, table).await?;
+                }
+                // Managed names are exact. Ordinary REST names may need discovery.
+                let target = if is_rest(connector) && managed.is_none() {
+                    rest_handoff::resolve(original, table).await?
+                } else {
+                    CatalogTableName::discovery(table.namespace.clone(), table.table.clone())
+                };
+                if unregister {
+                    rest_handoff::ordinary(&target)?;
+                }
                 let canonical = target.canonical();
                 let source = connector
                     .runtime()
@@ -737,6 +755,9 @@ async fn drop_table(
                     if !exists {
                         if *policy == DropPolicy::NoOpIfMissing {
                             return Ok(None);
+                        }
+                        if unregister {
+                            return Err(rest_handoff::missing(&target).into());
                         }
                         return Err(not_found("Iceberg table does not exist").into());
                     }

@@ -50,7 +50,9 @@ s3.region=us-east-1
 
 - 已发布表无独立端点时，按原表重取并核对 UUID。独立 `client.refresh-credentials-endpoint` 使用另外的 GET。OAuth2 下目录、表和前缀属性逐键覆盖，合并后的 `token` 优先于非空 `credential`。不把客户端额外凭据当作该 GET 的属性。关闭 `client.refresh-credentials-enabled`（默认 `true`）仍需首次取权。
 - 区分三种失败。BE 必须拿到客户端私密材料或其私密派生物才可取权时，该组合不支持。仅 FE 持有必需的表令牌时，先调整角色部署。实际 GET 被拒时查端点权限。未选中的合法键不影响其他路径。长作业须能续得原范围授权，禁止改用更宽的服务账号。
-- `s3://` 与 `s3a://` 按原文分别匹配。去掉末尾斜杠比较，按原前缀 UTF-16 长度取最长，等长取先出现者。无匹配才用表根。484 可用的 `s3n://` 文件访问在 NovaRocks 被拒，单有未命中的该前缀不妨碍其他文件。启用委派时普通空表 CREATE 不支持，暂存 CTAS 需要独立端点。
+- `s3://` 与 `s3a://` 按原文分别匹配。去掉末尾斜杠比较，按原前缀 UTF-16 长度取最长，等长取先出现者。无匹配才用表根。484 可用的 `s3n://` 文件访问在 NovaRocks 被拒，单有未命中的该前缀不妨碍其他文件。启用委派后，普通空表 CREATE 要求 SIGV4，暂存 CTAS 需要 BE 可用的独立端点。
+
+迁移到 [Glue REST](../connectors/iceberg/catalog.md#使用-sigv4-访问-glue-rest) 时，分别以账号 ID 和已集成的表桶目录标识测试。检查 FE、BE 的目录签名和每张表的文件访问身份。撤销一个角色的文件授权后，该角色应停止相应读写。表桶还要核对[统计和维护限制](../connectors/iceberg/procedures.md#s3-tables-的限制)。
 
 ### 单独复核写入
 
@@ -85,8 +87,8 @@ SELECT order_id, region, amount FROM lake.sales.orders ORDER BY order_id;
 |---|---|---|
 | `sorted_by` | 普通表支持[文件内排序](../connectors/iceberg/table-properties.md#sorted_by)，optimize 可临时换序 | 检查文件的排序 ID 和实际物理行序。临时排序不会修改表定义 |
 | `iceberg.query-partition-filter-required`、`iceberg.query-partition-filter-required-schemas` | 支持部署键和[会话项](../configuration/session-usage.md#query_partition_filter_required) | 默认关闭。开启后用[双表连接](../connectors/iceberg/partitioning.md#要求分区过滤)分别核对两侧扫描 |
-| `system.register_table`、`system.unregister_table`、`system.migrate` | 原生 Glue 支持[注册和注销](../connectors/iceberg/procedures.md#登记与注销-glue-基表)，不支持 `migrate` | 暂停所有写入和清理，核对最后提交的文件名。不要用 DROP TABLE 替代注销 |
-| `add_files`、`add_files_from_table` | 只有[按位置登记](../connectors/iceberg/dml.md#登记已有-parquet-文件)。须显式启用，限 main、非分区 V1/V2、带字段 ID 的 Parquet。没有按来源表登记入口 | 若原表仍会清理这些文件，先解决所有权，不能让两表分别清理同一批文件 |
+| `system.register_table`、`system.unregister_table`、`system.migrate` | REST 和原生 Glue 支持[注册和注销](../connectors/iceberg/procedures.md#登记与注销-iceberg-基表)，不支持 `migrate` | 暂停所有写入和清理，核对最后提交的文件名。不要用 DROP TABLE 替代注销 |
+| `add_files`、`add_files_from_table` | 只有[按位置登记](../connectors/iceberg/dml.md#登记已有-parquet-文件)。须显式启用，限 main、非分区 V1/V2、单文件字段 ID 全有或全无的 Parquet。首装映射前核对旧文件和 TAG。没有按来源表登记入口 | 若原表仍会清理这些文件，先解决所有权，不能让两表分别清理同一批文件 |
 | `ALTER TABLE … EXECUTE optimize … WHERE` | 支持[整文件选择](../sql-statements/alter-table.md#execute-表过程) | 仍需逐行判断时拒绝执行，不能直接删掉 WHERE |
 | `drop_extended_stats` | REST 表支持[解除扩展统计](../connectors/iceberg/procedures.md#drop_extended_stats) | 按成功轮列出的表统计计数。物理清理和重新 ANALYZE 分别安排 |
 | `rollback_to_snapshot` | REST 表支持表过程和目录 CALL，均可[切回保留中的根](../connectors/iceberg/recovery.md#在原表切换快照) | 核对两种入口的授权。表定义和格式版本保持当前值 |

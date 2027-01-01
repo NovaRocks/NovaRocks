@@ -81,9 +81,10 @@ impl PreparedQueryCompletion {
 fn render_profile_result(
     formatter: PreparedProfileFormatter,
     output_rows: u64,
-    profiles: crate::completion::profile::ProfileTerminalBuilder,
+    mut profiles: crate::completion::profile::ProfileTerminalBuilder,
     diagnostics: Vec<String>,
 ) -> Result<Vec<String>, String> {
+    let scans = std::mem::take(&mut profiles.scans);
     let (profiles, node_inputs) = profiles.finish_analysis();
     let fragment_profiles = profiles.into_profiles();
     let ProfilePlan::Completed {
@@ -97,6 +98,7 @@ fn render_profile_result(
         annotations,
         &fragment_profiles,
         &node_inputs,
+        scans,
         &formatter.control,
     )?;
     let reported_runtime = fragment_profiles
@@ -189,11 +191,11 @@ impl PreparedQueryCompletion {
                         .iter()
                         .map(|(task, _)| *task)
                         .eq(ready.expected_tasks().iter().copied())
-                    || snapshot.fragments.len() != snapshot.tasks.len()
+                    || snapshot.origins.len() != snapshot.tasks.len()
                     || !snapshot
-                        .fragments
+                        .origins
                         .iter()
-                        .map(|(task, _)| *task)
+                        .map(|origin| origin.task)
                         .eq(snapshot.tasks.iter().map(|(task, _)| *task))
                 {
                     return Err(
@@ -207,17 +209,25 @@ impl PreparedQueryCompletion {
                         snapshot.closure
                     ));
                 }
-                for ((task, fact), (_, fragment)) in
-                    snapshot.tasks.iter().zip(snapshot.fragments.iter())
-                {
-                    let fragment = novarocks_physical_plan::FragmentId::new(*fragment);
-                    if !plan.fragments().contains_key(&fragment) {
-                        return Err(
-                            "EXPLAIN ANALYZE diagnostic Task names an absent plan fragment"
-                                .to_string(),
-                        );
-                    }
-                    apply_profile_task(*task, fragment, fact, &mut profiles, &mut diagnostics)?;
+                let numbers =
+                    novarocks_sql::compiler::FragmentNumbers::new(plan, &formatter.control)
+                        .map_err(|error| error.to_string())?;
+                for ((_, fact), origin) in snapshot.tasks.iter().zip(snapshot.origins.iter()) {
+                    let fragment = novarocks_physical_plan::FragmentId::new(origin.fragment);
+                    let name = crate::completion::profile::PublicTask {
+                        stage: numbers.get(fragment).ok_or(
+                            "EXPLAIN ANALYZE diagnostic Task names an absent plan fragment",
+                        )?,
+                        instance: origin.instance,
+                    };
+                    apply_profile_task(
+                        origin.task,
+                        fragment,
+                        name,
+                        fact,
+                        &mut profiles,
+                        &mut diagnostics,
+                    )?;
                 }
                 if !snapshot.runtime_filters.is_complete() {
                     diagnostics.push("RuntimeFilter diagnostics unavailable: node execution contributions incomplete".to_string());
@@ -234,6 +244,7 @@ impl PreparedQueryCompletion {
                         )
                         .map_err(|error| error.to_string())?;
                 }
+                profiles.scans = scan_supply::collect(snapshot)?;
                 match snapshot.split {
                     novarocks_coordination::diagnostics::profile::ProfileSplitDiagnostic::Available(profile) => profiles.apply_split_assignment_profile(profile),
                     novarocks_coordination::diagnostics::profile::ProfileSplitDiagnostic::Missing(reason) => diagnostics.push(format!("CoordinatorSplitAssignment diagnostics unavailable: {reason:?}")),
@@ -253,6 +264,7 @@ impl PreparedQueryCompletion {
 fn apply_profile_task(
     task: novarocks_execution_types::TaskIdentity,
     fragment: novarocks_physical_plan::FragmentId,
+    name: crate::completion::profile::PublicTask,
     fact: &novarocks_coordination::diagnostics::profile::ProfileTaskDiagnostic,
     profiles: &mut crate::completion::profile::ProfileTerminalBuilder,
     diagnostics: &mut Vec<String>,
@@ -264,23 +276,15 @@ fn apply_profile_task(
                 return Err("EXPLAIN ANALYZE final info has a foreign Task identity".to_string());
             }
             profiles
-                .apply_task_operator_stats(info, fragment)
+                .apply_task_operator_stats(info, fragment, name)
                 .map_err(|error| error.to_string())?;
             if info.operator_stats_truncated() {
-                diagnostics.push(format!(
-                    "Operator statistics truncated: stage={} task={}",
-                    task.stage_id(),
-                    task.task_id()
-                ));
+                diagnostics.push(format!("Operator statistics truncated: {name}"));
             }
         }
         ProfileTaskDiagnostic::Missing(reason) => {
-            profiles.apply_missing_task_information(task, fragment);
-            diagnostics.push(format!(
-                "Diagnostics missing: stage={} task={}; reason={reason:?}",
-                task.stage_id(),
-                task.task_id()
-            ));
+            profiles.apply_missing_task_information(fragment, name);
+            diagnostics.push(format!("Diagnostics missing: {name}; reason={reason:?}"));
         }
     }
     Ok(())
@@ -292,6 +296,7 @@ fn render_completed_profile(
     annotations: &[novarocks_sql::compiler::SqlDisplayAnnotation],
     profiles: &[crate::completion::profile::FragmentProfileTree],
     node_inputs: &crate::completion::profile::InputsByNode,
+    scans: scan_supply::ScanSupplies,
     control: &novarocks_sql::compiler::SqlCompileControl,
 ) -> Result<Vec<String>, String> {
     use novarocks_sql::compiler::{
@@ -418,7 +423,8 @@ fn render_completed_profile(
         })
         .collect::<Vec<_>>();
     let profile = SqlCompletedExplainProfile::try_new(plan.version(), operators, fragments)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())?
+        .with_scan_supply(scans);
     novarocks_sql::compiler::render_completed_plan(
         plan,
         annotations,
@@ -539,6 +545,10 @@ mod tests {
             apply_profile_task(
                 task,
                 fragment,
+                crate::completion::profile::PublicTask {
+                    stage: 3,
+                    instance: id as usize,
+                },
                 &ProfileTaskDiagnostic::Available(Arc::new(info)),
                 &mut profiles,
                 &mut diagnostics,
@@ -559,11 +569,11 @@ mod tests {
             .unwrap()
             .join("\n");
         assert!(
-            text.contains("Operator statistics truncated: stage=7 task=5"),
+            text.contains("Operator statistics truncated: Task 3.5.0"),
             "{text}"
         );
         assert!(
-            !text.contains("Operator statistics truncated: stage=7 task=4"),
+            !text.contains("Operator statistics truncated: Task 3.4.0"),
             "{text}"
         );
         assert!(!text.contains("Diagnostics missing"), "{text}");
@@ -597,3 +607,4 @@ mod tests {
 
 mod outcome;
 mod profile;
+mod scan_supply;

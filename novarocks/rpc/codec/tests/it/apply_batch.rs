@@ -803,9 +803,13 @@ fn final_task_info_lane_inputs_use_bounded_wide_moments_and_explicit_loss() {
         .with_rows(u64::MAX, u64::MAX)
         .with_times(widest_times())
         .with_peak_memory_bytes(u64::MAX)
+        .with_local_handoff(true)
         .with_counters_truncated();
     let mut rows = vec![row.clone().with_lane_inputs(wide); 4_100];
-    rows[1] = row.clone().with_lane_inputs(overflow);
+    rows[1] = row
+        .clone()
+        .with_local_handoff(false)
+        .with_lane_inputs(overflow);
     rows[2] = row.clone().with_lane_inputs(LaneInputStats::single(0));
     rows[3] = row;
     let info = FinalTaskInfo::new(key, rows, true);

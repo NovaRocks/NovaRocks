@@ -121,11 +121,11 @@ CREATE TABLE ${case_db}.t3 (
 
 -- Insert t2: small value interval (idx % N for bounded values)
 INSERT INTO ${case_db}.t2
-SELECT idx, ((idx % 2) = 0), ((idx % 2) = 0), (idx % 128), (idx % 128), (idx % 32768), (idx % 32768), (idx % 2147483648), (idx % 2147483648), idx, idx, CAST(date_add('day', idx, DATE '2023-01-01') AS date), CAST(date_add('day', idx, DATE '2023-01-01') AS date), idx, idx, concat('str-abc-', CAST(idx AS VARCHAR)), concat('str-abc-', CAST(idx AS VARCHAR)), concat('str-abc-', CAST(idx % 256 AS VARCHAR)), concat('str-abc-', CAST(idx % 256 AS VARCHAR)), CAST(date_add('second', idx, TIMESTAMP '2023-01-01 00:00:00.000000') AS TIMESTAMP), CAST(date_add('second', idx, TIMESTAMP '2023-01-01 00:00:00.000000') AS TIMESTAMP) FROM ${case_db}.row_util ORDER BY idx ASC LIMIT 500;
+SELECT idx, ((idx % 2) = 0), ((idx % 2) = 0), (idx % 128), (idx % 128), (idx % 32768), (idx % 32768), (idx % 2147483648), (idx % 2147483648), idx, idx, CAST(date_add('day', idx, DATE '2023-01-01') AS date), CAST(date_add('day', idx, DATE '2023-01-01') AS date), idx, idx, concat('str-abc-', CAST(idx AS VARCHAR)), concat('str-abc-', CAST(idx AS VARCHAR)), concat('str-abc-', CAST(idx % 256 AS VARCHAR)), concat('str-abc-', CAST(idx % 256 AS VARCHAR)), CAST(date_add('second', idx, TIMESTAMP '2023-01-01 00:00:00.000000') AS TIMESTAMP), CAST(date_add('second', idx, TIMESTAMP '2023-01-01 00:00:00.000000') AS TIMESTAMP) FROM ${case_db}.row_util ORDER BY 1 ASC LIMIT 500;
 
 -- Insert t2 rows with some NULLs
 INSERT INTO ${case_db}.t2
-SELECT idx, NULL, ((idx % 2) = 0), NULL, (idx % 128), NULL, (idx % 32768), NULL, (idx % 2147483648), NULL, idx, NULL, CAST(date_add('day', idx, DATE '2023-01-01') AS date), NULL, idx, NULL, concat('str-abc-', CAST(idx AS VARCHAR)), NULL, concat('str-abc-', CAST(idx % 256 AS VARCHAR)), NULL, CAST(date_add('second', idx, TIMESTAMP '2023-01-01 00:00:00.000000') AS TIMESTAMP) FROM ${case_db}.row_util ORDER BY idx ASC OFFSET 500 ROWS LIMIT 50;
+SELECT idx, NULL, ((idx % 2) = 0), NULL, (idx % 128), NULL, (idx % 32768), NULL, (idx % 2147483648), NULL, idx, NULL, CAST(date_add('day', idx, DATE '2023-01-01') AS date), NULL, idx, NULL, concat('str-abc-', CAST(idx AS VARCHAR)), NULL, concat('str-abc-', CAST(idx % 256 AS VARCHAR)), NULL, CAST(date_add('second', idx, TIMESTAMP '2023-01-01 00:00:00.000000') AS TIMESTAMP) FROM ${case_db}.row_util ORDER BY 1 ASC OFFSET 500 ROWS LIMIT 50;
 
 -- Insert t3: large value interval (idx * 370 for spread values)
 INSERT INTO ${case_db}.t3
@@ -141,7 +141,7 @@ SELECT idx, ((idx % 2) = 0), ((idx % 2) = 0), (idx % 128), (idx % 128), (idx % 3
 
 -- Insert t1 rows with some NULLs
 INSERT INTO ${case_db}.t1
-SELECT idx, NULL, ((idx % 2) = 0), NULL, (idx % 128), NULL, (idx % 32768), NULL, (idx % 2147483648), NULL, idx, NULL, CAST(date_add('day', idx, DATE '2023-01-01') AS date), NULL, idx, NULL, concat('str-abc-', CAST(idx AS VARCHAR)), NULL, concat('str-abc-', CAST(idx % 256 AS VARCHAR)), NULL, CAST(date_add('second', idx, TIMESTAMP '2023-01-01 00:00:00.000000') AS TIMESTAMP) FROM ${case_db}.row_util ORDER BY idx ASC OFFSET 5000 ROWS LIMIT 500;
+SELECT idx, NULL, ((idx % 2) = 0), NULL, (idx % 128), NULL, (idx % 32768), NULL, (idx % 2147483648), NULL, idx, NULL, CAST(date_add('day', idx, DATE '2023-01-01') AS date), NULL, idx, NULL, concat('str-abc-', CAST(idx AS VARCHAR)), NULL, concat('str-abc-', CAST(idx % 256 AS VARCHAR)), NULL, CAST(date_add('second', idx, TIMESTAMP '2023-01-01 00:00:00.000000') AS TIMESTAMP) FROM ${case_db}.row_util ORDER BY 1 ASC OFFSET 5000 ROWS LIMIT 500;
 
 -- ===========================================================================
 -- Section 1: type coverage - broadcast join with small build side (limit 10)

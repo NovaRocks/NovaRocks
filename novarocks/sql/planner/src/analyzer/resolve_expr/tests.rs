@@ -29,7 +29,7 @@ use arrow::datatypes::DataType;
 use novarocks_sql_parser::ast;
 use std::num::{NonZeroU32, NonZeroU64};
 
-use crate::testkit::{EmptyCatalog, unavailable_message};
+use crate::testkit::EmptyCatalog;
 
 struct BigintOffsetCatalog;
 
@@ -113,7 +113,7 @@ fn logical_context<'a>(
 }
 
 #[test]
-fn dedicated_trim_profiles_keep_original_binding_and_name_unavailable_overloads() {
+fn dedicated_trim_syntax_selects_the_overload_of_the_ordinary_call() {
     let control = crate::compiler::SqlCompileControl::unbounded();
     let ctx = logical_context(sql_catalog![Text, Temporal, Value], &control);
     let scope = ctx.new_scope();
@@ -122,47 +122,36 @@ fn dedicated_trim_profiles_keep_original_binding_and_name_unavailable_overloads(
         (ast::TrimSpecification::Leading, "ltrim"),
         (ast::TrimSpecification::Trailing, "rtrim"),
     ] {
-        let node = ast::Trim {
-            specification,
-            trim_source: string_literal_expr("  x  ".into(), novarocks_sql_parser::SYNTHETIC),
-            trim_character: None,
-            span: novarocks_sql_parser::SYNTHETIC,
-        };
-        let actual = ctx
-            .analyze_expr(&ast::Expr::Trim(ast::AstBox::new(node.clone())), &scope)
-            .unwrap();
-        let expected = analyze_projection_expr(
-            sql_catalog![Text, Temporal, Value],
-            &format!("SELECT {name}('  x  ')"),
-        )
-        .unwrap();
-        assert_eq!(actual.value_type, expected.value_type);
-        let (
-            ExprKind::FunctionCall {
-                binding: actual, ..
-            },
-            ExprKind::FunctionCall {
-                binding: expected, ..
-            },
-        ) = (&actual.kind, &expected.kind)
-        else {
-            panic!("real selected scalar binding")
-        };
-        assert_eq!(actual.selected.overload, expected.selected.overload);
-        let mut node = node;
-        node.trim_character = Some(string_literal_expr("x".into(), node.span));
-        let error = ctx
-            .analyze_expr(&ast::Expr::Trim(ast::AstBox::new(node)), &scope)
-            .unwrap_err();
-        assert_eq!(
-            error.kind(),
-            crate::analyze_error::AnalyzeErrorKind::UnavailableImplementation
-        );
-        use novarocks_scalar_types::ValueKind;
-        assert_eq!(
-            error.message(),
-            unavailable_message(name, &[ValueKind::String, ValueKind::String])
-        );
+        for (characters, call) in [
+            (None, format!("SELECT {name}('  x  ')")),
+            (Some("x"), format!("SELECT {name}('  x  ', 'x')")),
+        ] {
+            let span = novarocks_sql_parser::SYNTHETIC;
+            let node = ast::Trim {
+                specification,
+                trim_source: string_literal_expr("  x  ".into(), span),
+                trim_character: characters.map(|text| string_literal_expr(text.into(), span)),
+                span,
+            };
+            let actual = ctx
+                .analyze_expr(&ast::Expr::Trim(ast::AstBox::new(node)), &scope)
+                .unwrap();
+            let expected =
+                analyze_projection_expr(sql_catalog![Text, Temporal, Value], &call).unwrap();
+            assert_eq!(actual.value_type, expected.value_type);
+            let (
+                ExprKind::FunctionCall {
+                    binding: actual, ..
+                },
+                ExprKind::FunctionCall {
+                    binding: expected, ..
+                },
+            ) = (&actual.kind, &expected.kind)
+            else {
+                panic!("real selected scalar binding")
+            };
+            assert_eq!(actual.selected.overload, expected.selected.overload);
+        }
     }
     let leaf = ast::Expr::CurrentTimestamp(ast::CurrentTimestamp {
         precision: Some(-17),
@@ -1208,6 +1197,97 @@ fn canonical_position_and_normalize_share_the_ordinary_catalogue_binding() {
     }
 }
 
+#[test]
+fn a_function_name_ignores_quotes_case_and_the_builtin_schema() {
+    let selected = |source: &str| {
+        let sql = format!("SELECT {source}");
+        let typed = analyze_projection_expr(sql_catalog![Aggregate, Numeric, Window], &sql)
+            .unwrap_or_else(|error| panic!("{sql}: {error}"));
+        match typed.kind {
+            ExprKind::FunctionCall { binding, .. } | ExprKind::WindowCall { binding, .. } => {
+                binding
+            }
+            ExprKind::AggregateCall { resolved, .. } => resolved,
+            other => panic!("{sql}: {other:?}"),
+        }
+    };
+    for (name, call) in [
+        ("abs", "(-1)"),
+        ("sum", "(1)"),
+        ("sum", "(DISTINCT 1) FILTER (WHERE true)"),
+        ("array_agg", "(1 ORDER BY 1)"),
+        ("count", "(*)"),
+        ("every", "(true)"),
+        ("rank", "() OVER (ORDER BY 1)"),
+        ("sum", "(1) OVER (ORDER BY 1)"),
+    ] {
+        let expected = selected(&format!("{name}{call}"));
+        let upper = name.to_ascii_uppercase();
+        for spelling in [
+            format!("\"{name}\""),
+            format!("\"{upper}\""),
+            format!("system.builtin.{name}"),
+            format!("\"System\".\"Builtin\".\"{upper}\""),
+        ] {
+            let actual = selected(&format!("{spelling}{call}"));
+            assert_eq!(actual.function_id, expected.function_id, "{spelling}{call}");
+            assert_eq!(actual.selected, expected.selected, "{spelling}{call}");
+        }
+    }
+}
+
+/// Kinds observed in Trino 484, except that Trino can call its `$` names.
+#[test]
+fn a_name_outside_the_builtin_functions_is_reported_as_written() {
+    use crate::analyze_error::AnalyzeErrorKind;
+
+    let rejection = |source: &str| {
+        let query = novarocks_sql_parser::parser::parse_query(source).unwrap();
+        analyze(
+            sql_catalog![Aggregate, Collection, Json, Numeric, Value],
+            &query,
+            &EmptyCatalog,
+            "default",
+        )
+        .unwrap_err()
+    };
+    for (name, arguments) in [
+        ("\"row\"", "(1, 2)"),
+        ("\"grouping\"", "(1)"),
+        ("\"extract\"", "(1)"),
+        ("\"system.builtin.abs\"", "(-1)"),
+        ("builtin.abs", "(-1)"),
+        ("nope.builtin.abs", "(-1)"),
+        ("system.nope.abs", "(-1)"),
+        ("system.builtin.if", "(true, 1, 2)"),
+        ("system.builtin.nullif", "(1, 2)"),
+        ("system.builtin.coalesce", "(1, 2)"),
+        ("system.builtin.try", "(1)"),
+        ("system.builtin.\"format\"", "('%s', 1)"),
+        ("\"$not\"", "(true)"),
+    ] {
+        let error = rejection(&format!("SELECT {name}{arguments}"));
+        assert_eq!(error.kind(), AnalyzeErrorKind::UnknownFunction, "{error}");
+        assert_eq!(error.message(), format!("Unknown function: {name}"));
+    }
+    for source in [
+        "SELECT \"json_exists\"('{}', 'lax $')",
+        "SELECT \"json_query\"('{}', 'lax $')",
+        "SELECT \"grouping\"(k) FROM (VALUES 1) t(k) GROUP BY ROLLUP (k)",
+        "SELECT transform(ARRAY[1], v -> \"grouping\"(v))",
+    ] {
+        let error = rejection(source);
+        assert_eq!(
+            error.kind(),
+            AnalyzeErrorKind::UnknownFunction,
+            "{source}: {error}"
+        );
+    }
+    // An argument is analyzed before the name is refused.
+    let error = rejection("SELECT nope.builtin.abs(missing)");
+    assert_eq!(error.kind(), AnalyzeErrorKind::UnknownColumn, "{error}");
+}
+
 use crate::compiler::SqlFunctionCatalog;
 use novarocks_functions::{
     FunctionArgument, FunctionBindingError, FunctionResolutionError, FunctionVolatility,
@@ -1954,14 +2034,20 @@ fn approximate_aggregate_sql_selects_exact_supported_and_declared_overloads() {
     }
     let functions = (installation.metadata() as &dyn crate::compiler::SqlFunctionCatalog)
         .snapshot_with_execution(installation.clone());
-    let error = analyze_projection_expr_with_function_catalog(
+    let distinct = analyze_projection_expr_with_function_catalog(
         "SELECT approx_most_frequent(DISTINCT 2, 'a', 100001)",
         functions.as_ref(),
     )
-    .unwrap_err();
+    .unwrap();
+    let ExprKind::AggregateCall { resolved, .. } = distinct.kind else {
+        panic!("expected typed aggregate");
+    };
     assert!(
-        error.contains("(i64,varchar,i64)->map<varchar,i64>"),
-        "{error}"
+        resolved
+            .selected
+            .overload
+            .as_str()
+            .ends_with("(i64,varchar,i64)->map<varchar,i64>")
     );
 }
 

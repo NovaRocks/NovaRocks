@@ -21,6 +21,7 @@
 // Design: ADR-0465 (docs/adr/ADR-0465-describe-client-queries-from-facts-fixed-on-the-original-statement.md)
 use super::{
     MonitorReaders,
+    scans::{self, Scan},
     stage::{self, Stages},
 };
 use axum::{
@@ -171,7 +172,13 @@ async fn detail(
         None => None,
     };
     let mut body = Vec::new();
-    encode(&QueryDetail::new(&query, &origin.base, stages), &mut body)?;
+    let scans = output
+        .as_ref()
+        .and_then(|output| scans::project(&query, output));
+    encode(
+        &QueryDetail::new(&query, &origin.base, stages, scans),
+        &mut body,
+    )?;
     Ok(json(Body::from(body)))
 }
 
@@ -215,17 +222,6 @@ pub(super) fn timestamp(time: SystemTime) -> String {
 
 pub(super) fn duration(time: Duration) -> String {
     DurationValue::succinct(time).canonical_text()
-}
-
-/// The page subtracts two readings of these. Rounding to two decimals of the
-/// largest unit would hide what happened in between.
-fn exact_millis(nanos: u64) -> String {
-    let (millis, rest) = (nanos / 1_000_000, nanos % 1_000_000);
-    if rest == 0 {
-        return format!("{millis}ms");
-    }
-    let fraction = format!("{rest:06}");
-    format!("{millis}.{}ms", fraction.trim_end_matches('0'))
 }
 
 /// Airlift's JSON form, which keeps the exact count.
@@ -601,12 +597,20 @@ struct QueryDetail<'a> {
     failure_info: Option<FailureInfo<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stages: Option<Stages<'a>>,
+    /// Not a field of Trino. The JSON view of the page shows it as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scans: Option<Vec<Scan>>,
     pruned: bool,
     final_query_info: bool,
 }
 
 impl<'a> QueryDetail<'a> {
-    fn new(query: &'a ClientQueryDescription, base: &str, stages: Option<Stages<'a>>) -> Self {
+    fn new(
+        query: &'a ClientQueryDescription,
+        base: &str,
+        stages: Option<Stages<'a>>,
+        scans: Option<Vec<Scan>>,
+    ) -> Self {
         let row = &query.observation;
         let usage = &row.usage;
         let references = query.facts.references();
@@ -620,9 +624,11 @@ impl<'a> QueryDetail<'a> {
                 execution_start_time: row.started.map(timestamp),
                 last_heartbeat: row.last_heartbeat.map(timestamp),
                 planning_cpu_time: duration(Duration::from_nanos(usage.query.planning_cpu_nanos)),
-                total_cpu_time: exact_millis(usage.work.cpu_time_nanos),
-                total_scheduled_time: exact_millis(usage.query.scheduled_nanos),
-                physical_input_read_time: exact_millis(usage.query.physical_input_read_nanos),
+                total_cpu_time: duration(Duration::from_nanos(usage.work.cpu_time_nanos)),
+                total_scheduled_time: duration(Duration::from_nanos(usage.query.scheduled_nanos)),
+                physical_input_read_time: duration(Duration::from_nanos(
+                    usage.query.physical_input_read_nanos,
+                )),
                 physical_input_positions: usage.query.physical_input_rows,
                 internal_network_input_positions: usage.query.network_input_rows,
                 processed_input_data_size: Bytes64(usage.query.scanned_bytes),
@@ -677,6 +683,7 @@ impl<'a> QueryDetail<'a> {
                 suppressed: [],
             }),
             stages,
+            scans,
             pruned: query.pruned,
             final_query_info: query.finalized,
         }

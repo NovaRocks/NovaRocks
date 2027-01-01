@@ -20,8 +20,60 @@ id	seq	value
 1	11	seq-11
 3	1	seq-1
 4	7	equal-second
+5	10	early-higher
 
 -- query 4
 -- legacy
 row_count
 0
+
+-- query 5
+-- legacy
+id	value
+1	new
+2	dv2
+
+-- query 6
+-- legacy
+id	metric
+1	3
+
+-- query 7
+-- legacy
+id	value
+1	first
+2	second
+
+-- query 8
+-- legacy
+id	a	b
+1	11	22
+
+-- query 9
+-- legacy
+id	seq
+1	32767
+
+-- query 10
+-- legacy
+id	seq1	seq2	value
+1	1	1	multi-sequence
+
+-- query 11
+-- legacy
+n
+0
+
+-- query 12
+-- legacy
+region	account_id	sub_id	balance	note
+east	1	1	99.75	e-1-1-new
+west	2	1	20.50	w-2-1
+west	2	2	22.25	w-2-2
+
+-- query 13
+-- legacy
+business_date	amount	id	value
+2024-02-29	10.25	1	leap-new
+2024-03-01	-20.50	2	march
+2024-03-02	30.75	3	weekend

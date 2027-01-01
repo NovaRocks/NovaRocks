@@ -318,7 +318,7 @@ fn field_rule(message: MessageKind, field: u32) -> Option<FieldRule> {
         (M::WriterHandle, 6) => Some(singular(F::Message(M::EqualityRecipe))),
         (M::WriterHandle, 7) => Some(singular(F::Message(M::MutationReadRecipe))),
         (M::WriterHandle, 8) => Some(singular(F::Message(M::CreationScope))),
-        (M::WriterHandle, 9) => Some(singular(F::Bytes)),
+        (M::WriterHandle, 9 | 11) => Some(singular(F::Bytes)),
         (M::CreationScope, 1..=3) => Some(singular(F::Bytes)),
         (M::MutationReadRecipe, 1 | 2) => Some(singular(F::Text)),
         (M::MutationReadRecipe, 3) => Some(singular(F::Message(M::MutationSnapshot))),
@@ -2412,6 +2412,23 @@ mod compile_control_tests {
         keys[4096].field_id = keys[0].field_id;
         for handle in &handles[..2] {
             run_writer(&handle.encode_to_vec(), &Control::default()).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn writer_recipes_carry_one_table_credential_reference() {
+        let set = novarocks_connector_types::CredentialSetId::new();
+        for mut writer in handles() {
+            writer.credential_set_id = Some(set.as_bytes().to_vec());
+            let mut bytes = writer.encode_to_vec();
+            let decoded = run_writer(&bytes, &Control::default()).unwrap();
+            assert_eq!(decoded.credential_set_id, writer.credential_set_id);
+
+            // Duplicate the reference only, leaving the rest of the recipe intact.
+            bytes.extend_from_slice(&[0x5a, 16]);
+            bytes.extend_from_slice(set.as_bytes());
+            let error = run_writer(&bytes, &Control::default()).unwrap_err();
+            assert_eq!(error.kind(), &ConnectorCodecErrorKind::DuplicateField);
         }
     }
 

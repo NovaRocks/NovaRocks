@@ -16,26 +16,26 @@
 // under the License.
 
 use anyhow::Result;
-use novarocks_iceberg::catalog_config::{
-    IcebergS3Deployment, IcebergS3DeploymentInput, prepare_s3_deployment,
-};
+use novarocks_storage_deployment::{S3Deployment, S3DeploymentInput, prepare_s3_deployment};
 
 use super::IcebergRoleInputs;
 
 impl IcebergRoleInputs {
     /// Prepare only the active local filesystem. A different role may have
     /// selected a different filesystem through a shared template.
-    pub fn prepare_storage(&self) -> Result<Option<IcebergS3Deployment>> {
+    pub fn prepare_storage(&self) -> Result<Option<S3Deployment>> {
         if !self.s3_enabled {
             return Ok(None);
         }
-        prepare_s3_deployment(IcebergS3DeploymentInput {
+        prepare_s3_deployment(S3DeploymentInput {
             role: self.role,
             enabled: self.s3_enabled,
             vended: self.vended,
+            rest_signing: self.security == super::super::RestSecurity::SigV4,
             endpoint: self.value("s3.endpoint"),
             region: self.value("s3.region"),
             protocol: self.value("s3.storage-protocol"),
+            cross_region_access: None,
             path_style_access: self.optional_boolean("s3.path-style-access")?,
             auth_type: self.value("s3.auth-type"),
             iam_role: self.value("s3.iam-role"),
@@ -60,11 +60,51 @@ mod tests {
 
     use novarocks_cluster_types::ClusterRole;
     use novarocks_connector_types::CatalogName;
-    use novarocks_iceberg::catalog_config::IcebergS3DeploymentAuthority;
+    use novarocks_storage_deployment::S3DeploymentAuthority;
 
     use crate::deployment_config::{
         CatalogFiles, DeclarationRegistry, prepare_iceberg_catalog_definition,
     };
+
+    #[test]
+    fn signed_vending_keeps_the_catalog_key_out_of_both_file_clients() {
+        let root = tempfile::tempdir().unwrap();
+        let properties = root.path().join("lake.properties");
+        fs::write(
+            &properties,
+            concat!(
+                "connector.name=iceberg\n",
+                "iceberg.catalog.type=REST\n",
+                "iceberg.rest-catalog.uri=https://rest.example\n",
+                "iceberg.rest-catalog.security=SIGV4\n",
+                "iceberg.rest-catalog.signing-name=glue\n",
+                "iceberg.rest-catalog.vended-credentials-enabled=true\n",
+                "fs.s3.enabled=true\ns3.region=us-east-1\n",
+                "s3.aws-access-key=catalog-key\ns3.aws-secret-key=catalog-secret\n",
+            ),
+        )
+        .unwrap();
+        let registry = DeclarationRegistry::trino_484().unwrap();
+        let declaration = prepare_iceberg_catalog_definition(
+            registry,
+            CatalogName::try_from_canonical("lake").unwrap(),
+            &CatalogFiles::Trino {
+                properties,
+                extension: None,
+            },
+        )
+        .unwrap();
+        for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+            let local = declaration
+                .resolve_role_inputs(registry, role, None, |_| unreachable!())
+                .unwrap();
+            let rest = local.prepare_rest().unwrap().unwrap();
+            assert!(rest.access.vended_credentials_enabled());
+            let storage = local.prepare_storage().unwrap().unwrap();
+            assert!(matches!(storage.authority(), S3DeploymentAuthority::Vended));
+            assert_eq!(storage.region(), Some("us-east-1"));
+        }
+    }
 
     #[test]
     fn passes_the_frozen_scopes_to_each_local_connector() {
@@ -116,7 +156,7 @@ mod tests {
                 })
                 .unwrap();
             let storage = local.prepare_storage().unwrap().unwrap();
-            let IcebergS3DeploymentAuthority::Ecs(role) = storage.authority() else {
+            let S3DeploymentAuthority::Ecs(role) = storage.authority() else {
                 panic!("expected the role-local ECS authority");
             };
             assert_eq!(role.scope_prefixes()[0].as_str(), prefix);

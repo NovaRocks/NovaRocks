@@ -345,7 +345,7 @@ fn managed_writer_io(
 ) -> Result<(crate::iceberg::io::FileIO, StagedPathJournal), ConnectorError> {
     let location = handle.table().data_location();
     if let Some(scope) = handle.creation_scope() {
-        let journal = StagedPathJournal::managed();
+        let journal = StagedPathJournal::managed().for_table(handle.table().table_location());
         let file_io = crate::fs_io::build_managed_file_io(
             location,
             binding.clone(),
@@ -363,7 +363,7 @@ fn managed_writer_io(
             format!("resolve Iceberg staged output {location}: {cause}"),
         )
     })?;
-    let journal = StagedPathJournal::default();
+    let journal = StagedPathJournal::default().for_table(handle.table().table_location());
     let tracked = (handle.branch() == IcebergWriteBranch::Data).then(|| journal.clone());
     let file_io = crate::fs_io::build_task_writer_file_io(binding.clone(), tracked, written_bytes);
     Ok((file_io, journal))

@@ -126,6 +126,8 @@ pub(crate) enum MutationEndpoint {
     DropNamespace,
     DropView,
     RenameView,
+    RegisterTable,
+    RenameTable,
 }
 
 /// The minimal view a success response of an endpoint decodes to.
@@ -137,7 +139,7 @@ pub(crate) enum ResponseShape {
 }
 
 impl MutationEndpoint {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::TableCommit,
         Self::CtasFinalCommit,
         Self::CreateTable,
@@ -149,6 +151,8 @@ impl MutationEndpoint {
         Self::DropNamespace,
         Self::DropView,
         Self::RenameView,
+        Self::RegisterTable,
+        Self::RenameTable,
     ];
 
     /// The primary success status of this endpoint: 204 for drops, 200
@@ -158,7 +162,11 @@ impl MutationEndpoint {
     /// say -- stays unknown.
     pub(crate) fn success_status(self) -> u16 {
         match self {
-            Self::DropTable | Self::DropNamespace | Self::DropView | Self::RenameView => 204,
+            Self::DropTable
+            | Self::DropNamespace
+            | Self::DropView
+            | Self::RenameView
+            | Self::RenameTable => 204,
             _ => 200,
         }
     }
@@ -166,7 +174,11 @@ impl MutationEndpoint {
     pub(crate) fn is_drop(self) -> bool {
         matches!(
             self,
-            Self::DropTable | Self::DropNamespace | Self::DropView | Self::RenameView
+            Self::DropTable
+                | Self::DropNamespace
+                | Self::DropView
+                | Self::RenameView
+                | Self::RenameTable
         )
     }
 
@@ -185,6 +197,8 @@ impl MutationEndpoint {
                 | Self::StageCreate
                 | Self::CreateNamespace
                 | Self::CreateView
+                | Self::RegisterTable
+                | Self::RenameTable
         )
     }
 
@@ -192,12 +206,18 @@ impl MutationEndpoint {
     /// has no body.
     pub(crate) fn response_shape(self) -> Option<ResponseShape> {
         match self {
-            Self::TableCommit | Self::CtasFinalCommit | Self::CreateTable | Self::StageCreate => {
-                Some(ResponseShape::Table)
-            }
+            Self::TableCommit
+            | Self::CtasFinalCommit
+            | Self::CreateTable
+            | Self::RegisterTable
+            | Self::StageCreate => Some(ResponseShape::Table),
             Self::CreateNamespace => Some(ResponseShape::Namespace),
             Self::CreateView | Self::ReplaceView => Some(ResponseShape::View),
-            Self::DropTable | Self::DropNamespace | Self::DropView | Self::RenameView => None,
+            Self::DropTable
+            | Self::DropNamespace
+            | Self::DropView
+            | Self::RenameView
+            | Self::RenameTable => None,
         }
     }
 
@@ -214,6 +234,8 @@ impl MutationEndpoint {
             Self::DropNamespace => "drop namespace",
             Self::DropView => "drop view",
             Self::RenameView => "rename view",
+            Self::RenameTable => "rename table",
+            Self::RegisterTable => "register table",
         }
     }
 }
@@ -285,6 +307,7 @@ pub(crate) struct AttributionExpectation {
     properties: Vec<(String, String)>,
     final_table_location: Option<Arc<str>>,
     final_metadata_path: Option<StagedMetadataPath>,
+    registration_pointer: Option<Arc<str>>,
     /// What the table-response scan must retain; `Some` for table shapes.
     view_request: Option<TableViewRequest>,
     retention: Option<RetentionExpectation>,
@@ -322,6 +345,7 @@ impl AttributionExpectation {
             view_request,
             final_table_location: None,
             final_metadata_path: None,
+            registration_pointer: None,
             retention: None,
         })
     }
@@ -338,6 +362,7 @@ impl AttributionExpectation {
             view_request,
             final_table_location: None,
             final_metadata_path: None,
+            registration_pointer: None,
             retention: None,
         }
     }
@@ -479,6 +504,17 @@ impl AttributionExpectation {
         Self::infallible(MutationEndpoint::DropView, ExpectedIdentity::Unknown)
     }
 
+    pub(crate) fn rename_table() -> Self {
+        Self::infallible(MutationEndpoint::RenameTable, ExpectedIdentity::Unknown)
+    }
+    pub(crate) fn register_table(uuid: Uuid, pointer: &str) -> Self {
+        let mut expected = Self::infallible(
+            MutationEndpoint::RegisterTable,
+            ExpectedIdentity::Uuid(uuid),
+        );
+        expected.registration_pointer = Some(Arc::from(pointer));
+        expected
+    }
     pub(crate) fn rename_view() -> Self {
         Self::infallible(MutationEndpoint::RenameView, ExpectedIdentity::Unknown)
     }
@@ -921,6 +957,11 @@ fn attribute_table(
     } else if view.metadata_location.non_empty().is_none() {
         return Err(anomaly(AnomalyCause::MissingMetadataLocation));
     }
+    if let Some(pointer) = expect.registration_pointer.as_deref()
+        && view.metadata_location.non_empty() != Some(pointer)
+    {
+        return Err(anomaly(AnomalyCause::UnexpectedMetadataLocation));
+    }
     let uuid = parse_uuid(view.table_uuid.as_deref()).map_err(anomaly)?;
     // Item 4: identity.
     if expect
@@ -1349,6 +1390,11 @@ mod tests {
             E::DropNamespace => AttributionExpectation::drop_namespace(),
             E::DropView => AttributionExpectation::drop_view(),
             E::RenameView => AttributionExpectation::rename_view(),
+            E::RenameTable => AttributionExpectation::rename_table(),
+            E::RegisterTable => AttributionExpectation::register_table(
+                uuid(OTHER_UUID),
+                "s3://b/t/metadata/00002.json",
+            ),
         }
     }
 
@@ -1380,7 +1426,7 @@ mod tests {
             E::TableCommit | E::CtasFinalCommit => {
                 Some(table_body(located, TABLE_UUID, &[5, S], Some(S)))
             }
-            E::CreateTable => Some(table_body(located, OTHER_UUID, &[], None)),
+            E::CreateTable | E::RegisterTable => Some(table_body(located, OTHER_UUID, &[], None)),
             E::StageCreate => Some(table_body("", OTHER_UUID, &[], None)),
             E::CreateNamespace => {
                 Some(r#"{"namespace":["db","inner"],"properties":{}}"#.to_owned())
@@ -1388,7 +1434,7 @@ mod tests {
             E::CreateView | E::ReplaceView => Some(format!(
                 r#"{{"metadata-location":"s3://v/m.json","metadata":{{"view-uuid":"{TABLE_UUID}"}}}}"#
             )),
-            E::DropTable | E::DropNamespace | E::DropView | E::RenameView => None,
+            E::DropTable | E::DropNamespace | E::DropView | E::RenameView | E::RenameTable => None,
         }
     }
 
@@ -1464,7 +1510,9 @@ mod tests {
     fn success_statuses_follow_the_endpoint_table() {
         for endpoint in E::ALL {
             let expected = match endpoint {
-                E::DropTable | E::DropNamespace | E::DropView | E::RenameView => 204,
+                E::DropTable | E::DropNamespace | E::DropView | E::RenameView | E::RenameTable => {
+                    204
+                }
                 _ => 200,
             };
             assert_eq!(endpoint.success_status(), expected, "{endpoint:?}");
@@ -1527,6 +1575,8 @@ mod tests {
                     | E::StageCreate
                     | E::CreateNamespace
                     | E::CreateView
+                    | E::RegisterTable
+                    | E::RenameTable
             ) {
                 Kind::AlreadyExists
             } else {
@@ -1671,7 +1721,9 @@ mod tests {
                     assert_eq!(receipt.ref_relation, RefRelation::AtExpectedSnapshot);
                     assert!(receipt.metadata_location.is_some());
                 }
-                E::CreateTable => assert_eq!(receipt.uuid, Some(uuid(OTHER_UUID))),
+                E::CreateTable | E::RegisterTable => {
+                    assert_eq!(receipt.uuid, Some(uuid(OTHER_UUID)))
+                }
                 E::StageCreate => {
                     assert_eq!(receipt.uuid, Some(uuid(OTHER_UUID)));
                     assert_eq!(receipt.metadata_location, None);

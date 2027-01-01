@@ -40,8 +40,8 @@ use novarocks_local_compiler::{
     FragmentCompileError, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{
-    BindingRequirement, FilterConsumerActivation, FilterNullSemantics, FilterProducerKind,
-    LocalProgram, ProgramNodeId, ProgramNodeKind, StaticFilterContract,
+    BindingRequirement, FilterNullSemantics, FilterProducerKind, LocalProgram, ProgramNodeId,
+    ProgramNodeKind, StaticFilterContract,
 };
 use novarocks_physical_plan::{FragmentPackage, NodeId, *};
 use novarocks_scalar_types::{
@@ -166,22 +166,9 @@ fn assert_producer(program: &LocalProgram, binding: u32, null_semantics: FilterN
     assert_eq!(unit.roots().len(), 2);
 }
 
-/// The scan's one blocking membership consumer: binding `binding`, channel
+/// The scan's one membership consumer: binding `binding`, channel
 /// FILTER, keyed by its `RuntimeFilter { binding: 0 }` slot read of output 0.
 fn assert_consumer(program: &LocalProgram, binding: u32, null_semantics: FilterNullSemantics) {
-    assert_consumer_activation(
-        program,
-        binding,
-        null_semantics,
-        FilterConsumerActivation::BlockingSnapshot,
-    );
-}
-fn assert_consumer_activation(
-    program: &LocalProgram,
-    binding: u32,
-    null_semantics: FilterNullSemantics,
-    activation: FilterConsumerActivation,
-) {
     let scan = node_of(program, |kind| matches!(kind, ProgramNodeKind::Scan { .. }));
     let node = &program.graph().nodes()[scan.index()];
     let ProgramNodeKind::Scan {
@@ -197,7 +184,6 @@ fn assert_consumer_activation(
     };
     assert_eq!(consumer.consumer.binding_id(), binding);
     assert_eq!(consumer.consumer.channel_id(), FILTER.get());
-    assert_eq!(consumer.consumer.activation(), activation);
     assert!(matches!(
         consumer.consumer.contract(),
         StaticFilterContract::Membership { .. }
@@ -229,7 +215,7 @@ fn assert_consumer_activation(
 
 #[test]
 fn broadcast_join_produces_the_filter_its_probe_scan_consumes_in_one_fragment() {
-    let package = broadcast(Rf::blocking());
+    let package = broadcast(Rf::ordinary());
     let filter = &package.cuts().runtime_filters[0];
     assert_eq!(filter.id, FILTER);
     assert_eq!(filter.producer.as_ref().unwrap().binding_id.get(), 1);
@@ -246,14 +232,7 @@ fn broadcast_join_produces_the_filter_its_probe_scan_consumes_in_one_fragment() 
 // A null-safe key equality fixes the NULL semantics of both sites' contract.
 #[test]
 fn a_null_safe_key_lowers_null_safe_membership_sites() {
-    let program = compile(
-        &broadcast(Rf {
-            null_safe: true,
-            ..Rf::blocking()
-        }),
-        None,
-    )
-    .unwrap();
+    let program = compile(&broadcast(Rf { null_safe: true }), None).unwrap();
     assert_producer(&program, 1, FilterNullSemantics::NullSafeEqual);
     assert_consumer(&program, 2, FilterNullSemantics::NullSafeEqual);
 }
@@ -292,21 +271,13 @@ fn partitioned_producer_and_consumer_compile_in_their_own_fragments() {
 
 #[test]
 fn the_second_equality_key_binds_its_own_columns() {
-    let program = compile(
-        &broadcast_on_second_key(Rf {
-            consumer: Consumer::ProbeKey,
-            ..Rf::blocking()
-        }),
-        None,
-    )
-    .unwrap();
+    let program = compile(&broadcast_on_second_key(Rf::ordinary()), None).unwrap();
     let join = node_of(&program, |kind| {
         matches!(kind, ProgramNodeKind::Join { .. })
     });
     let ProgramNodeKind::Join {
         condition,
         runtime_filters,
-        runtime_filter_consumers,
         ..
     } = program.graph().nodes()[join.index()].kind()
     else {
@@ -316,153 +287,56 @@ fn the_second_equality_key_binds_its_own_columns() {
     let [producer] = runtime_filters.as_slice() else {
         panic!("one producer: {runtime_filters:?}");
     };
-    let [consumer] = runtime_filter_consumers.as_slice() else {
-        panic!("one probe consumer: {runtime_filter_consumers:?}");
-    };
-    assert_eq!((producer.key_ordinal, consumer.key_ordinal), (1, 1));
+    assert_eq!(producer.key_ordinal, 1);
     assert_eq!(producer.expr_id, condition.keys()[1].build);
-    assert_eq!(consumer.expr_id, condition.keys()[1].probe);
 
-    // The scan in another fragment reads the column of the same key.
+    // The scan reads the column of the same key, in the join's own fragment
+    // or in another one.
     let probe = partitioned_packages_on_second_key().remove(&PROBE).unwrap();
-    let program = compile(&probe, None).unwrap();
-    let scan = node_of(&program, |kind| {
-        matches!(kind, ProgramNodeKind::Scan { .. })
-    });
-    let ProgramNodeKind::Scan {
-        runtime_filters, ..
-    } = program.graph().nodes()[scan.index()].kind()
-    else {
-        unreachable!()
-    };
-    let [consumer] = runtime_filters.as_slice() else {
-        panic!("one scan consumer: {runtime_filters:?}");
-    };
-    let (unit, root) = crate::units::compiled_root(&program, consumer.expr_id);
-    assert_eq!(unit.input(root.use_id).unwrap().ordinal, 1);
+    for program in [program, compile(&probe, None).unwrap()] {
+        let scan = node_of(&program, |kind| {
+            matches!(kind, ProgramNodeKind::Scan { .. })
+        });
+        let ProgramNodeKind::Scan {
+            runtime_filters, ..
+        } = program.graph().nodes()[scan.index()].kind()
+        else {
+            unreachable!()
+        };
+        let [consumer] = runtime_filters.as_slice() else {
+            panic!("one scan consumer: {runtime_filters:?}");
+        };
+        let (unit, root) = crate::units::compiled_root(&program, consumer.expr_id);
+        assert_eq!(unit.input(root.use_id).unwrap().ordinal, 1);
+    }
 }
 
 // Admitting, keying and rooting runtime-filter sites is observed work: a
 // refusal at any callback is the compile's one primary cause.
 #[test]
 fn every_runtime_filter_compile_callback_keeps_the_original_control_cause() {
-    for consumer in [
-        Consumer::BlockingScan,
-        Consumer::StartUnfilteredScan,
-        Consumer::StartUnfilteredProbe,
-    ] {
-        let package = broadcast(Rf {
-            consumer,
-            ..Rf::blocking()
-        });
-        let baseline = Trace::new(None);
-        compile_with(&package, None, &baseline).unwrap();
-        let expected = baseline.events.lock().unwrap().clone();
-        for at in 0..expected.len() {
-            for cause in [
-                CompileControlError::Cancelled,
-                CompileControlError::DeadlineExceeded,
-                CompileControlError::ResourceExhausted,
-            ] {
-                let control = Trace::new(Some((at, cause.clone())));
-                assert!(matches!(
-                    compile_with(&package, None, &control),
-                    Err(FragmentCompileError::Control(actual)) if actual == cause
-                ));
-                assert_eq!(*control.events.lock().unwrap(), expected[..=at]);
-            }
+    let package = broadcast(Rf::ordinary());
+    let baseline = Trace::new(None);
+    compile_with(&package, None, &baseline).unwrap();
+    let expected = baseline.events.lock().unwrap().clone();
+    for at in 0..expected.len() {
+        for cause in [
+            CompileControlError::Cancelled,
+            CompileControlError::DeadlineExceeded,
+            CompileControlError::ResourceExhausted,
+        ] {
+            let control = Trace::new(Some((at, cause.clone())));
+            assert!(matches!(
+                compile_with(&package, None, &control),
+                Err(FragmentCompileError::Control(actual)) if actual == cause
+            ));
+            assert_eq!(*control.events.lock().unwrap(), expected[..=at]);
         }
     }
 }
 
 #[test]
-fn runtime_filter_shapes_outside_m1_are_refused_by_name() {
-    for (consumer, feature) in [
-        (
-            Consumer::LiveScan,
-            "non-blocking live runtime-filter consumer activation",
-        ),
-        (
-            Consumer::RowStartUnfilteredScan,
-            "start-unfiltered runtime-filter consumer activation",
-        ),
-    ] {
-        refused(
-            &broadcast(Rf {
-                consumer,
-                ..Rf::blocking()
-            }),
-            None,
-            SCAN,
-            feature,
-        );
-    }
-    // A checked blocking probe-key endpoint stays on its actual Join owner.
-    // It reuses the key definition but has an independent invocation source.
-    let program = compile(
-        &broadcast(Rf {
-            consumer: Consumer::ProbeKey,
-            ..Rf::blocking()
-        }),
-        None,
-    )
-    .expect("the exact membership probe-key contract is executable");
-    let join = node_of(&program, |kind| {
-        matches!(kind, ProgramNodeKind::Join { .. })
-    });
-    let ProgramNodeKind::Join {
-        condition,
-        runtime_filter_consumers,
-        ..
-    } = program.graph().nodes()[join.index()].kind()
-    else {
-        unreachable!()
-    };
-    let [consumer] = runtime_filter_consumers.as_slice() else {
-        panic!("one join-owned consumer: {runtime_filter_consumers:?}");
-    };
-    assert_eq!(consumer.expr_id, condition.keys()[0].probe);
-    assert_eq!(consumer.key_ordinal, 0);
-    assert_eq!(consumer.consumer.binding_id(), 2);
-    assert_eq!(consumer.consumer.channel_id(), FILTER.get());
-    assert_eq!(
-        consumer.consumer.activation(),
-        FilterConsumerActivation::BlockingSnapshot
-    );
-    assert!(matches!(
-        consumer.consumer.contract(),
-        StaticFilterContract::Membership { .. }
-    ));
-    assert_eq!(
-        consumer.consumer.contract(),
-        &membership(FilterNullSemantics::NeverMatches)
-    );
-    let mut required = filter_requirements(&program);
-    required.sort_unstable();
-    assert_eq!(required, vec![1, 2]);
-    // The consumer borrows this exact probe root, never another node's use bank.
-    let (unit, root) = crate::units::compiled_root(&program, consumer.expr_id);
-    assert_eq!(consumer.expr_id, condition.keys()[0].probe);
-    let invocation = &unit.control_flow().uses()[&root.use_id];
-    assert_eq!(invocation.definition, root.definition);
-    assert_eq!(invocation.context.demand, EvaluationDemand::Value);
-    assert!(invocation.arguments.is_empty());
-    assert_eq!(unit.input(root.use_id).unwrap().ordinal, 0);
-    let ProgramNodeKind::Join { left_layout, .. } = program.graph().nodes()[join.index()].kind()
-    else {
-        unreachable!()
-    };
-    assert_eq!(
-        unit.scope(root.scope).unwrap().schema().as_ref(),
-        left_layout.schema().as_ref()
-    );
-    assert!(
-        !program
-            .graph()
-            .nodes()
-            .iter()
-            .any(|node| matches!(node.kind(), ProgramNodeKind::RuntimeFilterConsumer { .. }))
-    );
+fn a_complete_ordered_aggregate_without_calls_installs_its_filter() {
     let program = compile(&aggregate_topn(), Some(1))
         .expect("Complete zero-call ordered aggregation is installed");
     let id = node_of(&program, |kind| {
@@ -937,7 +811,7 @@ fn count_star_join_with(
         }]),
     })
     .unwrap();
-    plan.add_runtime_filter(join_filter(Rf::blocking(), PROBE, imported, PROBE, scan[0]))
+    plan.add_runtime_filter(join_filter(Rf::ordinary(), PROBE, imported, PROBE, scan[0]))
         .unwrap();
     let plan = plan
         .finish_observed(&FixtureControl)
@@ -1013,79 +887,6 @@ fn a_runtime_filter_key_root_never_reuses_a_relational_call_use() {
     assert!(
         unit.calls().is_empty(),
         "the pure key unit contains no scalar invocation of COUNT"
-    );
-}
-
-#[test]
-fn complete_once_downgraded_scan_and_probe_keep_their_original_sites() {
-    let expected = FilterConsumerActivation::NonBlockingLive {
-        late_apply: novarocks_local_program::FilterLateApplyGranularity::Batch,
-    };
-    for consumer in [
-        Consumer::StartUnfilteredScan,
-        Consumer::StartUnfilteredProbe,
-    ] {
-        let program = compile(
-            &broadcast(Rf {
-                consumer,
-                ..Rf::blocking()
-            }),
-            None,
-        )
-        .unwrap();
-        if consumer == Consumer::StartUnfilteredScan {
-            assert_consumer_activation(&program, 2, FilterNullSemantics::NeverMatches, expected);
-        } else {
-            let join = node_of(&program, |kind| {
-                matches!(kind, ProgramNodeKind::Join { .. })
-            });
-            let ProgramNodeKind::Join {
-                condition,
-                runtime_filter_consumers,
-                left_layout,
-                ..
-            } = program.graph().nodes()[join.index()].kind()
-            else {
-                unreachable!()
-            };
-            let [site] = runtime_filter_consumers.as_slice() else {
-                panic!("one probe consumer")
-            };
-            assert_eq!(site.consumer.activation(), expected);
-            assert_eq!(site.consumer.binding_id(), 2);
-            assert_eq!(site.consumer.channel_id(), FILTER.get());
-            assert!(matches!(
-                site.consumer.contract(),
-                StaticFilterContract::Membership { .. }
-            ));
-            assert_eq!(
-                site.consumer.contract(),
-                &membership(FilterNullSemantics::NeverMatches)
-            );
-            assert_eq!(site.key_ordinal, 0);
-            assert_eq!(site.expr_id, condition.keys()[0].probe);
-            // The consumer reuses the admitted probe occurrence and its exact input scope.
-            let (unit, root) = crate::units::compiled_root(&program, site.expr_id);
-            let binding = unit.input(root.use_id).expect("direct probe input");
-            assert_eq!(binding.ordinal, 0);
-            assert_eq!(binding.scope, root.scope);
-            assert_eq!(
-                unit.scope(binding.scope).unwrap().schema().as_ref(),
-                left_layout.schema().as_ref()
-            );
-        }
-        let mut requirements = filter_requirements(&program);
-        requirements.sort_unstable();
-        assert_eq!(requirements, vec![1, 2]);
-    }
-    refused(
-        &broadcast(Rf {
-            consumer: Consumer::LiveProbe,
-            ..Rf::blocking()
-        }),
-        None,
-        JOIN,
-        "non-blocking join probe-key runtime-filter consumer activation",
     );
 }
 

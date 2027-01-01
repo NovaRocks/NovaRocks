@@ -116,12 +116,17 @@ pub struct StarRocksReqwestHttpTransport {
 impl StarRocksReqwestHttpTransport {
     pub fn try_new() -> Result<Self, ConnectorError> {
         Ok(Self {
-            client: reqwest::blocking::Client::builder().build().map_err(|_| {
-                ConnectorError::new(
-                    ConnectorErrorKind::Unavailable,
-                    "construct StarRocks HTTP client",
-                )
-            })?,
+            client: reqwest::blocking::Client::builder()
+                .use_rustls_tls()
+                .no_gzip()
+                .no_deflate()
+                .build()
+                .map_err(|_| {
+                    ConnectorError::new(
+                        ConnectorErrorKind::Unavailable,
+                        "construct StarRocks HTTP client",
+                    )
+                })?,
         })
     }
 }

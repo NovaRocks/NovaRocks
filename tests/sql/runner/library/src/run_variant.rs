@@ -33,6 +33,7 @@ pub(crate) struct FixtureVariant {
     pub rest: RestFixture,
     pub storage: Option<FixtureStorageKind>,
     pub mysql: Option<u8>,
+    pub hive: bool,
     pub prepared_dataset: Option<PreparedDatasetRequirement>,
     pub publication_proxy: bool,
     pub mv_hook: bool,
@@ -59,6 +60,7 @@ impl FixtureVariant {
             rest,
             storage,
             mysql: None,
+            hive: requirements.conditions.hive_prepared_input == Some(true),
             prepared_dataset: requirements.conditions.prepared_dataset.clone(),
             publication_proxy: requirements.publication_proxy,
             mv_hook: requirements.mv_hook,
@@ -80,12 +82,18 @@ impl FixtureVariant {
                 RestFixture::Mv => "mv-rest".to_owned(),
             }
         };
+        if self.hive {
+            if !label.is_empty() {
+                label.push('+');
+            }
+            label.push_str("hive");
+        }
         if let Some(line) = self.mysql {
             if !label.is_empty() {
                 label.push('+');
             }
             label.push_str(&format!("mysql-{line}"));
-        } else if self.storage.is_none() {
+        } else if label.is_empty() {
             label.push_str("mysql");
         }
         if self.publication_proxy {

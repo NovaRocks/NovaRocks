@@ -93,7 +93,7 @@ ORDER BY region, item NULLS LAST;
 | `COUNT(DISTINCT id) OVER (...)` | [484 的窗口用例](https://github.com/trinodb/trino/blob/484/core/trino-main/src/test/java/io/trino/sql/query/TestWindow.java#L284-L314)包含 DISTINCT 聚合。保留原分区、排序和帧即可计算[累计与滚动人数](../functions/window-frame.md#累计与滚动去重计数)。`COUNT_IF(DISTINCT p) OVER (...)` 只在帧内存在 TRUE 时返回 1，否则返回 0。其他聚合按函数核对 |
 | `OFFSET … FETCH FIRST n ROWS ONLY` | 可以直接使用，数量的默认值和错误与源端一致。两端升降序默认都是 NULLS LAST |
 | `FETCH FIRST n ROWS WITH TIES` | 可以直接使用。并列按本层全部排序键判断，追加唯一键会拆开并列行。先跳过 OFFSET，再确定边界 |
-| `UNION ALL`、`CORRESPONDING` | 按位置对齐的 UNION ALL 保留重复。目标拒绝 CORRESPONDING，先显式投影同名列并对齐次序、类型与列名 |
+| `UNION ALL`、`CORRESPONDING` | 按位置对齐的 UNION ALL 保留重复。CORRESPONDING [按列名对应](../sql-statements/query-forms.md#按列名对应)，可以直接使用。CORRESPONDING BY 两端都不支持。递归 WITH 中经它引用自己时返回 `NOT_SUPPORTED`，去掉它并按位置排好各列，结果与源端相同 |
 
 例如 id 依次是 1、1、2，计数范围为当前行和前一行时，期望的不同 id 数为 1、1、2。若将整个分区的去重计数 2 连回，每一行都会得到 2。第一行已经错误。这里应保留原来的两行滑动帧。
 

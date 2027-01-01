@@ -24,7 +24,7 @@ use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePha
 use novarocks_sql_parser::ast::{self, AstBox, Ident, SetOperator};
 
 use super::AnalyzerContext;
-use super::query_prepass::{RecursiveCteDefinition, derive_column_aliases};
+use super::query_prepass::RecursiveCteDefinition;
 use crate::analysis::cte::{CteDefinitionKind, CteId, RecursiveReferences};
 use crate::analysis::{
     AnalyzedOutputField as OutputColumn, AnalyzedProjectItem, ExprKind, QueryBody, Relation,
@@ -70,16 +70,14 @@ impl AnalyzerContext<'_> {
             .ok_or_else(|| {
                 AnalyzeError::internal("invalid admitted recursive CTE maximum depth")
             })?;
-        let aliases = derive_column_aliases(cte, definition.anchor)?;
         let anchor = self.analyze_set_operand(definition.anchor)?;
-        let anchor = self.normalize_recursive_output(anchor, &aliases, None, cte.span)?;
+        let anchor = self.normalize_recursive_output(anchor, definition.columns, None, cte.span)?;
         let anchor_columns = anchor.output_columns.clone();
         let work = CompileCheckpoints::try_new(self.control, CompilePhase::Validate)
             .map_err(AnalyzeError::control)?;
         let mut recursive_sources = RecursiveSources {
             cte,
             definition,
-            aliases,
             anchor_columns,
             repeatable_rounds: Vec::new(),
             work,
@@ -176,7 +174,7 @@ impl AnalyzerContext<'_> {
                 let anchor = self.analyze_set_operand(sources.definition.anchor)?;
                 self.normalize_recursive_output(
                     anchor,
-                    &sources.aliases,
+                    sources.definition.columns,
                     Some(&sources.anchor_columns),
                     sources.cte.span,
                 )?
@@ -242,7 +240,7 @@ impl AnalyzerContext<'_> {
         let first = branches.next().expect("recursive CTE has a step");
         let mut round = self.normalize_recursive_output(
             self.analyze_set_operand(first)?,
-            &sources.aliases,
+            sources.definition.columns,
             Some(&sources.anchor_columns),
             first.span(),
         )?;
@@ -250,7 +248,7 @@ impl AnalyzerContext<'_> {
             sources.work.step().map_err(AnalyzeError::control)?;
             let result = self.normalize_recursive_output(
                 self.analyze_set_operand(branch)?,
-                &sources.aliases,
+                sources.definition.columns,
                 Some(&sources.anchor_columns),
                 branch.span(),
             )?;
@@ -291,8 +289,8 @@ impl AnalyzerContext<'_> {
             self.bind_cte_reference(id, String::new(), None, sources.cte.span)?;
         let mut projection = Vec::new();
         let mut output_columns = Vec::new();
-        reserve(&mut projection, sources.aliases.len())?;
-        reserve(&mut output_columns, sources.aliases.len())?;
+        reserve(&mut projection, sources.definition.columns.len())?;
+        reserve(&mut output_columns, sources.definition.columns.len())?;
         self.append_wildcard_projection(
             novarocks_sql_parser::SYNTHETIC,
             &scope,
@@ -493,7 +491,6 @@ fn project_recursive_relation(
 struct RecursiveSources<'syntax, 'control> {
     cte: &'syntax ast::Cte,
     definition: RecursiveCteDefinition<'syntax>,
-    aliases: Vec<Ident>,
     anchor_columns: Vec<OutputColumn>,
     repeatable_rounds: Vec<CteId>,
     work: CompileCheckpoints<'control>,

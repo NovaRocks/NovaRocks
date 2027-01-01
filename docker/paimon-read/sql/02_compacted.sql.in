@@ -23,6 +23,8 @@ CALL {{CATALOG}}.sys.compact(table => '{{DATABASE}}.pk_no_stats', compact_strate
 CALL {{CATALOG}}.sys.compact(table => '{{DATABASE}}.pk_date_decimal', compact_strategy => 'full');
 CALL {{CATALOG}}.sys.compact(table => '{{DATABASE}}.pk_all_deleted', compact_strategy => 'full');
 
+CALL {{CATALOG}}.sys.compact(table => '{{DATABASE}}.orders_change', compact_strategy => 'full');
+
 SELECT concat('NR_ORACLE|compacted|pk_default|', to_json(named_struct('id', id, 'metric', metric, 'note', note)))
 FROM pk_default ORDER BY id;
 SELECT concat('NR_ORACLE|compacted|pk_sequence|', to_json(named_struct('id', id, 'seq', seq, 'value', value)))
@@ -35,20 +37,70 @@ SELECT concat('NR_ORACLE|compacted|pk_date_decimal|', to_json(named_struct('busi
 FROM pk_date_decimal ORDER BY business_date, amount, id;
 SELECT concat('NR_ORACLE|compacted|pk_all_deleted|', to_json(named_struct('count', count(*))))
 FROM pk_all_deleted;
+SELECT concat('NR_ORACLE|compacted|append_none|', to_json(named_struct('id', id, 'value', value)))
+FROM append_none ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|append_partitioned|', to_json(named_struct('part', part, 'id', id, 'value', value)))
+FROM append_partitioned ORDER BY part, id;
+SELECT concat('NR_ORACLE|compacted|pk_dynamic|', to_json(named_struct('id', id, 'metric', metric, 'note', note)))
+FROM pk_dynamic ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|pk_default_old_value_count|', to_json(named_struct('count', count(*))))
+FROM pk_default WHERE metric = 20;
+SELECT concat('NR_ORACLE|compacted|append_snappy|', to_json(named_struct('id', id, 'value', value)))
+FROM append_snappy ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|append_zstd|', to_json(named_struct('id', id, 'value', value)))
+FROM append_zstd ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|append_lz4|', to_json(named_struct('id', id, 'value', value)))
+FROM append_lz4 ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|empty_append|', to_json(named_struct('count', count(*))))
+FROM empty_append;
+SELECT concat('NR_ORACLE|compacted|schema_evolution|', to_json(named_struct('id', id, 'old_name', old_name, 'retired', retired)))
+FROM schema_evolution ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|type_matrix|', to_json(named_struct(
+  'id', id, 'c_bool', c_bool, 'c_tiny', c_tiny, 'c_small', c_small,
+  'c_int', c_int, 'c_big', c_big,
+  'c_float', CAST(c_float AS DOUBLE), 'c_double', c_double,
+  'c_decimal', CAST(c_decimal AS STRING), 'c_char', CAST(c_char AS STRING),
+  'c_varchar', CAST(c_varchar AS STRING), 'c_binary_hex', hex(c_binary),
+  'c_date', CAST(c_date AS STRING),
+  'c_timestamp', date_format(c_timestamp, 'yyyy-MM-dd HH:mm:ss.SSSSSS')
+))) FROM type_matrix ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|unsupported_orc|', to_json(named_struct('id', id, 'value', value)))
+FROM unsupported_orc ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|unsupported_avro_data|', to_json(named_struct('id', id, 'value', value)))
+FROM unsupported_avro_data ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|unsupported_dv|', to_json(named_struct('id', id, 'value', value)))
+FROM unsupported_dv ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|unsupported_aggregation|', to_json(named_struct('id', id, 'metric', metric)))
+FROM unsupported_aggregation ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|unsupported_nested|', to_json(named_struct('id', id, 'values', values)))
+FROM unsupported_nested ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|unsupported_timestamp_ltz|', to_json(named_struct('id', id, 'ts', date_format(ts, 'yyyy-MM-dd HH:mm:ss.SSSSSS'))))
+FROM unsupported_timestamp_ltz ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|unsupported_postpone|', to_json(named_struct('count', count(*))))
+FROM unsupported_postpone;
+SELECT concat('NR_ORACLE|compacted|unsupported_multi_sequence|', to_json(named_struct('id', id, 'seq1', seq1, 'seq2', seq2, 'value', value)))
+FROM unsupported_multi_sequence ORDER BY id;
 
-SELECT concat('NR_SNAPSHOT|compacted|pk_default|', to_json(named_struct(
-  'snapshot_id', snapshot_id, 'schema_id', schema_id, 'commit_kind', commit_kind,
-  'total_record_count', total_record_count)))
-FROM `pk_default$snapshots` ORDER BY snapshot_id;
-SELECT concat('NR_FILE|compacted|pk_default|', to_json(named_struct(
-  'partition', CAST(partition AS STRING), 'bucket', bucket, 'file_path', file_path,
-  'file_format', file_format, 'schema_id', schema_id, 'level', level,
-  'record_count', record_count, 'file_size_in_bytes', file_size_in_bytes,
-  'min_sequence_number', min_sequence_number, 'max_sequence_number', max_sequence_number)))
-FROM `pk_default$files` ORDER BY file_path;
-SELECT concat('NR_FILE|compacted|pk_sequence|', to_json(named_struct(
-  'partition', CAST(partition AS STRING), 'bucket', bucket, 'file_path', file_path,
-  'file_format', file_format, 'schema_id', schema_id, 'level', level,
-  'record_count', record_count, 'file_size_in_bytes', file_size_in_bytes,
-  'min_sequence_number', min_sequence_number, 'max_sequence_number', max_sequence_number)))
-FROM `pk_sequence$files` ORDER BY file_path;
+SELECT concat('NR_ORACLE|compacted|orders|', to_json(named_struct(
+  'dt', CAST(dt AS STRING), 'id', id, 'amount', amount)))
+FROM orders ORDER BY dt, id, amount;
+SELECT concat('NR_ORACLE|compacted|split_scale|', to_json(named_struct(
+  'count', count(*), 'distinct_ids', count(DISTINCT id), 'shards', count(DISTINCT shard),
+  'first', min(id), 'last', max(id), 'total', sum(id), 'misplaced', sum(IF(shard = id % 32, 0, 1)))))
+FROM split_scale;
+SELECT concat('NR_ORACLE|compacted|append_rename|', to_json(named_struct('id', id, 'old_name', old_name)))
+FROM append_rename ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|pk_sequence_late_lower|', to_json(named_struct('count', count(*))))
+FROM pk_sequence WHERE id = 5 AND value = 'late-lower';
+
+SELECT concat('NR_ORACLE|compacted|orders_change|', to_json(named_struct('id', id, 'amount', amount))) FROM orders_change ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|pk_first|', to_json(named_struct('id', id, 'value', value))) FROM pk_first ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|pk_partial|', to_json(named_struct('id', id, 'a', a, 'b', b))) FROM pk_partial ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|pk_history|', to_json(named_struct('id', id, 'seq', seq))) FROM pk_history ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|mixed_append|', to_json(named_struct('n', count(*), 'total', sum(id), 'distinct', count(DISTINCT id)))) FROM mixed_append;
+SELECT concat('NR_ORACLE|compacted|negative_time|', to_json(named_struct('id', id,'t', coalesce(CAST(t AS STRING),'null')))) FROM negative_time ORDER BY id;
+
+SELECT concat('NR_ORACLE|compacted|orders_limit|', to_json(named_struct('order_id', order_id,
+  'amount', amount, 'dt', CAST(dt AS STRING)))) FROM orders_limit ORDER BY order_id;
+SELECT concat('NR_ORACLE|compacted|orders_wide|', to_json(named_struct('order_id', order_id,
+  'length', length(payload), 'dt', CAST(dt AS STRING)))) FROM orders_wide ORDER BY order_id;

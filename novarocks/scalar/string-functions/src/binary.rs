@@ -602,11 +602,22 @@ impl RowFunction for FromUtf8Text {
     }
 }
 
-fn replacement_point(code: i64) -> Result<char, RowFailure> {
-    u32::try_from(code)
-        .ok()
-        .and_then(char::from_u32)
-        .ok_or_else(|| invalid_argument("Invalid replacement character"))
+fn replacement_point(code: i64, input: &[u8]) -> Result<char, RowFailure> {
+    let invalid = || invalid_argument("Invalid replacement character");
+    if code > i64::from(u32::from(char::MAX)) {
+        return Err(invalid());
+    }
+    // Trino narrows the code to 32 bits after checking its upper bound.
+    let point = code as u32;
+    match char::from_u32(point) {
+        Some(replacement) => Ok(replacement),
+        // ASCII input never reaches the replacement, so only a surrogate is
+        // rejected there.
+        None if input.is_ascii() && !(0xd800..=0xdfff).contains(&point) => {
+            Ok(char::REPLACEMENT_CHARACTER)
+        }
+        None => Err(invalid()),
+    }
 }
 
 struct FromUtf8Point;
@@ -632,11 +643,11 @@ impl RowFunction for FromUtf8Point {
         let (Some(input), Some(code)) = (input, code) else {
             return Ok(RowResult::Null);
         };
-        let point = replacement_point(code)?;
+        let input = input.as_bytes()?;
         let mut encoded = [0; 4];
-        let replacement = point.encode_utf8(&mut encoded);
+        let replacement = replacement_point(code, input)?.encode_utf8(&mut encoded);
         let mut size = 0;
-        visit_utf8(input.as_bytes()?, replacement, work, |chunk| {
+        visit_utf8(input, replacement, work, |chunk| {
             size += chunk.len();
             Ok(())
         })?;
@@ -653,12 +664,10 @@ impl RowFunction for FromUtf8Point {
         let (Some(input), Some(code)) = (input, code) else {
             return Ok(RowResult::Null);
         };
-        let point = replacement_point(code)?;
+        let input = input.as_bytes()?;
         let mut encoded = [0; 4];
-        let replacement = point.encode_utf8(&mut encoded);
-        visit_utf8(input.as_bytes()?, replacement, work, |chunk| {
-            out.append(chunk)
-        })?;
+        let replacement = replacement_point(code, input)?.encode_utf8(&mut encoded);
+        visit_utf8(input, replacement, work, |chunk| out.append(chunk))?;
         Ok(RowResult::Value(()))
     }
 }

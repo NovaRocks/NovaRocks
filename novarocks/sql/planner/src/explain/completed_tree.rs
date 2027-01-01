@@ -40,7 +40,10 @@ use novarocks_physical_plan::{
 };
 
 use crate::common::negation::{NegatedOperand, is_negation, write_negation};
-use crate::compiler::{ConnectorFilterDisplays, SqlCompileError, SqlDisplayAnnotation};
+use crate::compiler::{
+    ConnectorFilterDisplays, FragmentNumbers, SqlCompileControl, SqlCompileError,
+    SqlDisplayAnnotation,
+};
 use crate::explain::ExplainLevel;
 use novarocks_expression_types::{BoundExprSet, ExprId, ExprKind, RootOrdinal};
 
@@ -77,16 +80,17 @@ pub fn render_completed_plan_tree_with_display(
         .find_map(SqlDisplayAnnotation::connector_filters);
     let result: Result<(), SqlCompileError> = (|| {
         context.render_runtime_filters(&mut out)?;
-        for (display_id, fragment_id) in context.fragment_order().enumerate() {
-            let Some(fragment) = plan.fragments().get(&fragment_id) else {
-                continue;
-            };
+        for (number, &fragment_id) in context.numbers.fragments().iter().enumerate() {
+            let fragment = &plan.fragments()[&fragment_id];
             if context.detailed() {
-                out.push(format_args!("PLAN FRAGMENT {display_id}"))?;
+                out.push(format_args!("PLAN FRAGMENT {number}"))?;
                 out.push(format_args!("  OUTPUT EXPRS: *"))?;
                 out.push(format_args!(
                     "  STAGE PLACEMENT: {}",
-                    super::completed::StagePlacementDisplay(fragment.stage_placement())
+                    super::completed::StagePlacementDisplay(
+                        fragment.stage_placement(),
+                        &context.numbers
+                    )
                 ))?;
                 let dop = fragment.dop_domain();
                 let class = if dop.max == 1 {
@@ -156,19 +160,6 @@ fn render_tree_with_budget(
         level,
         budget,
         &crate::compiler::SqlCompileControl::unbounded(),
-    )
-}
-
-fn fragment_order(plan: &PhysicalPlan) -> impl Iterator<Item = FragmentId> + '_ {
-    let root = plan
-        .result_port()
-        .map(|port| port.fragment)
-        .or_else(|| plan.fragments().keys().next().copied());
-    root.into_iter().chain(
-        plan.fragments()
-            .keys()
-            .copied()
-            .filter(move |fragment| Some(*fragment) != root),
     )
 }
 
@@ -347,6 +338,7 @@ struct TreeContext<'a> {
     node_annotations: Vec<&'a PlanAnnotation>,
     value_names: Vec<&'a PlanAnnotation>,
     display_ids: Vec<DisplayNode>,
+    numbers: FragmentNumbers,
     diagnostic: Option<RenderDiagnostic<'a>>,
     connector_filters: Option<&'a ConnectorFilterDisplays>,
 }
@@ -535,31 +527,33 @@ impl<'a> TreeContext<'a> {
                 });
             }
         }
+        let numbers = match diagnostic_control {
+            Some(control) => FragmentNumbers::new(plan, control)?,
+            None => FragmentNumbers::new(plan, &SqlCompileControl::unbounded())?,
+        };
         let mut context = Self {
             plan,
             level,
             node_annotations,
             value_names,
             display_ids,
+            numbers,
             diagnostic: diagnostic_control.map(RenderDiagnostic::new),
             connector_filters: None,
         };
         let mut next = 0;
-        // Iterate the borrowed plan so the context remains mutable while IDs
-        // are assigned. No fragment-order Vec or distribution clone exists.
-        for fragment_id in fragment_order(plan) {
+        for fragment_id in context.numbers.fragments() {
             out.observe()?;
-            if let Some(fragment) = plan.fragments().get(&fragment_id) {
-                assign_display_ids(
-                    &mut context.display_ids,
-                    fragment.id(),
-                    fragment.root(),
-                    &mut next,
-                    &|node| fragment.nodes().get(&node).map(|node| node.inputs.as_ref()),
-                    path,
-                    out,
-                )?;
-            }
+            let fragment = &plan.fragments()[fragment_id];
+            assign_display_ids(
+                &mut context.display_ids,
+                fragment.id(),
+                fragment.root(),
+                &mut next,
+                &|node| fragment.nodes().get(&node).map(|node| node.inputs.as_ref()),
+                path,
+                out,
+            )?;
         }
         Ok(context)
     }
@@ -583,14 +577,6 @@ impl<'a> TreeContext<'a> {
             self.level,
             ExplainLevel::Verbose | ExplainLevel::Analyze { .. }
         )
-    }
-
-    /// The fragment that delivers the statement's rows first, then the rest.
-    ///
-    /// A reader follows the plan from what it answers back to what it reads,
-    /// and the numbering is the reader's, not the plan's.
-    fn fragment_order(&self) -> impl Iterator<Item = FragmentId> + '_ {
-        fragment_order(self.plan)
     }
 
     fn node_annotation(&self, fragment: FragmentId, node: NodeId, key: &str) -> Option<&'a str> {
@@ -649,18 +635,17 @@ impl<'a> TreeContext<'a> {
             out.push(format_args!(
                 "    producer binding {}, fragment = {}, node = {}, expr = ({})",
                 filter.id.get(),
-                producer.endpoint.fragment.get(),
+                self.numbers[producer.endpoint.fragment],
                 self.display_id(producer.endpoint.fragment, producer.endpoint.node),
                 self.endpoint_text(&producer.endpoint)
             ))?;
             for consumer in filter.consumers.iter() {
                 out.push(format_args!(
-                    "    consumer binding {}, fragment = {}, node = {}, expr = ({}), activation = {}",
+                    "    consumer binding {}, fragment = {}, node = {}, expr = ({})",
                     filter.id.get(),
-                    consumer.endpoint.fragment.get(),
+                    self.numbers[consumer.endpoint.fragment],
                     self.display_id(consumer.endpoint.fragment, consumer.endpoint.node),
-                    self.endpoint_text(&consumer.endpoint),
-                    activation_text(&consumer.activation)
+                    self.endpoint_text(&consumer.endpoint)
                 ))?;
             }
         }
@@ -1849,27 +1834,6 @@ impl TreeContext<'_> {
         }
         Ok(())
     }
-}
-
-/// When a consumer starts reading through a filter.
-fn activation_text(
-    activation: &novarocks_physical_plan::RuntimeFilterConsumerActivation,
-) -> impl Display + '_ {
-    use novarocks_physical_plan::{LateApplyGranularity, RuntimeFilterConsumerActivation};
-    text(move |f| match activation {
-        RuntimeFilterConsumerActivation::BlockingSnapshot => f.write_str("BlockingSnapshot"),
-        RuntimeFilterConsumerActivation::NonBlockingLive { late_apply }
-        | RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete { late_apply } => {
-            let granularity = match late_apply {
-                LateApplyGranularity::Row => "Row",
-                LateApplyGranularity::Batch => "Batch",
-                LateApplyGranularity::RowGroup => "RowGroup",
-                LateApplyGranularity::Split => "Split",
-                LateApplyGranularity::File => "File",
-            };
-            write!(f, "NonBlockingLive({granularity})")
-        }
-    })
 }
 
 fn join_kind_text(kind: novarocks_physical_plan::JoinKind, membership: bool) -> &'static str {

@@ -108,7 +108,7 @@ fn values_inputs_expose_the_nested_pattern_and_set_operation_gates() {
         ),
         (
             "VALUES 1 UNION CORRESPONDING BY (x) VALUES 2",
-            "CORRESPONDING set operations are not supported",
+            "CORRESPONDING with columns is unsupported",
         ),
     ] {
         let query = parse_query(source).unwrap_or_else(|error| panic!("{source}: {error:?}"));

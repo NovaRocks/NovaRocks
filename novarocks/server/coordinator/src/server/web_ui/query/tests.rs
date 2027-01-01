@@ -47,22 +47,6 @@ fn a_preview_counts_utf16_units_and_never_splits_a_character() {
     assert_eq!(preview(&split), ascii(298) + " ...");
 }
 
-#[test]
-fn curve_times_keep_what_two_readings_differ_by() {
-    for (nanos, text) in [
-        (0, "0ms"),
-        (1, "0.000001ms"),
-        (1_500_000, "1.5ms"),
-        (3_600_000_000_000, "3600000ms"),
-        (3_603_000_000_000, "3603000ms"),
-        (3_603_000_020_300, "3603000.0203ms"),
-        (u64::MAX, "18446744073709.551615ms"),
-    ] {
-        assert_eq!(exact_millis(nanos), text);
-    }
-    assert_eq!(duration(Duration::from_secs(90)), "1.50m");
-}
-
 fn service() -> QueryControlService {
     QueryControlService::new(Arc::new(
         QueryApplicationControl::with_client_query_history(
@@ -105,7 +89,10 @@ fn access(user: &str, policy: &Arc<TestPolicy>) -> StatementAccess {
     }
 }
 
-async fn read(control: &QueryControlService, query: &ClientQueryRegistration) -> (Value, Value) {
+async fn described(
+    control: &QueryControlService,
+    query: &ClientQueryRegistration,
+) -> ClientQueryDescription {
     let access = access("alice", &Arc::default());
     let found = control
         .authorize_query_view(&access, query.id().as_str(), ClientQueryTime::now())
@@ -114,14 +101,48 @@ async fn read(control: &QueryControlService, query: &ClientQueryRegistration) ->
     let QueryViewLookup::Visible(target) = found else {
         panic!("the owner sees the query")
     };
-    let query = control
+    control
         .describe_query(&target, ClientQueryTime::now())
-        .unwrap();
+        .unwrap()
+}
+
+fn written(query: &ClientQueryDescription) -> (Value, Value) {
     let base = "https://gateway/lake";
     (
-        serde_json::to_value(QuerySummary::new(&query, base)).unwrap(),
-        serde_json::to_value(QueryDetail::new(&query, base, None)).unwrap(),
+        serde_json::to_value(QuerySummary::new(query, base)).unwrap(),
+        serde_json::to_value(QueryDetail::new(query, base, None, None)).unwrap(),
     )
+}
+
+async fn read(control: &QueryControlService, query: &ClientQueryRegistration) -> (Value, Value) {
+    written(&described(control, query).await)
+}
+
+#[tokio::test]
+async fn the_list_and_the_details_write_one_time_alike() {
+    let control = service();
+    let query = submit(&control, "SELECT 1");
+    let mut query = described(&control, &query).await;
+    for (nanos, text) in [
+        (1_500_000, "1.50ms"),
+        (2_820_000_000, "2.82s"),
+        (90_000_000_000, "1.50m"),
+        (28_318_590_000_000, "7.87h"),
+    ] {
+        let usage = &mut query.observation.usage;
+        usage.work.cpu_time_nanos = nanos;
+        usage.query.scheduled_nanos = nanos;
+        usage.query.physical_input_read_nanos = nanos;
+        let (row, detail) = written(&query);
+        for field in [
+            "totalCpuTime",
+            "totalScheduledTime",
+            "physicalInputReadTime",
+        ] {
+            assert_eq!(row["queryStats"][field], text, "{field}");
+            assert_eq!(detail["queryStats"][field], text, "{field}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -160,7 +181,7 @@ async fn an_unstarted_query_has_zeroes_and_no_invented_fields() {
     assert_eq!(row["queryTextPreview"], "SELECT 1");
     assert_eq!(row["queryStats"]["totalCpuTime"], "0.00ns");
     assert_eq!(row["clientTags"], json!([]));
-    assert_eq!(detail["queryStats"]["totalCpuTime"], "0ms");
+    assert_eq!(detail["queryStats"]["totalCpuTime"], "0.00ns");
     assert_eq!(detail["query"], "SELECT 1");
     assert_eq!(detail["finalQueryInfo"], false);
     assert_eq!(detail["warnings"], json!([]));

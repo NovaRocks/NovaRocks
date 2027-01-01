@@ -451,6 +451,9 @@ impl UsingColumn {
 pub(crate) struct ResolvedSetOp {
     pub kind: SetOpKind,
     pub all: bool,
+    /// CORRESPONDING paired the inputs by column name, so a position in the
+    /// written query of an input is not the same position in the output.
+    pub corresponding: bool,
     /// The right side checks the first round beyond the allowed output.
     pub right_recursion_probe_depth: Option<std::num::NonZeroU32>,
     pub left: AstBox<ResolvedQuery>,

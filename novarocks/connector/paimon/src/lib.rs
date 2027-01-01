@@ -15,13 +15,27 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Suspended Apache Paimon connector with preserved configuration and wire contracts.
+//! Read-only Apache Paimon connector with managed filesystem metadata.
 
 pub const CONNECTOR_NAME: &str = "paimon";
 
+pub mod access;
+mod catalog;
 pub mod domain;
-pub mod options;
+mod file_io;
+mod options;
+mod pages;
+mod pushdown;
+mod read;
+mod read_compiler;
+pub use read::read_io_geometry;
+pub use read_compiler::ReadCompiler;
+mod read_layout;
+mod recipe;
 pub mod resources;
+pub mod restore;
 pub mod role_binding;
 pub mod schema;
+mod sdk;
+pub mod split_source;
 pub mod wire;

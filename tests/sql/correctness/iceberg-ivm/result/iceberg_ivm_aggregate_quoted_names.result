@@ -1,0 +1,13 @@
+-- query 2
+-- types	varchar	bigint	decimal(38, 0)	bigint
+region	c	s	n
+cold	196608	NULL	0
+east	1	10	1
+west	1	7	1
+
+-- query 6
+-- types	varchar	bigint	decimal(38, 0)	bigint
+region	c	s	n
+cold	196608	NULL	0
+east	2	110	2
+west	1	7	1

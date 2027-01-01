@@ -130,7 +130,7 @@ impl<'a> Output<'a> {
         let mut stats = StageStats::new(stage, fragment);
         let mut tasks = Vec::with_capacity(stage.tasks.len());
         for row in &stage.tasks {
-            let seen = Seen::of(row);
+            let seen = Seen::of(row, self.now.is_none());
             stats.add(&seen);
             let operators = match &row.operators {
                 StatementDetailOperators::Available(info) => info.operator_stats(),
@@ -161,7 +161,7 @@ impl<'a> Output<'a> {
     ) -> Option<Task> {
         let status = &info.status;
         let counters = status.execution_counters().unwrap_or_default();
-        let seen = Seen::new(status.state(), counters, Some(status));
+        let seen = Seen::new(status.state(), counters, Some(status), self.now.is_none());
         let fragment = self.fragment(stage)?;
         self.task(
             stage,
@@ -204,10 +204,11 @@ struct Seen {
 }
 
 impl Seen {
-    fn of(row: &StatementDetailTask) -> Self {
+    fn of(row: &StatementDetailTask, statement_ended: bool) -> Self {
         let status = row.status.as_deref();
         if row.acceptance == Some(StatementTaskAcceptance::Rejected) {
-            return Self::new(TaskState::Aborted, TaskExecutionCounters::no_work(), None);
+            let nothing = TaskExecutionCounters::no_work();
+            return Self::new(TaskState::Aborted, nothing, None, statement_ended);
         }
         let counters = match &row.final_counters {
             Some(counters) => counters.final_counters(),
@@ -216,15 +217,19 @@ impl Seen {
                 .unwrap_or_default(),
         };
         let state = status.map_or(TaskState::Planned, TaskStatus::state);
-        Self::new(state, counters, status)
+        Self::new(state, counters, status, statement_ended)
     }
 
-    fn new(state: TaskState, counters: TaskExecutionCounters, status: Option<&TaskStatus>) -> Self {
+    fn new(
+        state: TaskState,
+        counters: TaskExecutionCounters,
+        status: Option<&TaskStatus>,
+        statement_ended: bool,
+    ) -> Self {
         let resources = status.map(TaskStatus::resources).unwrap_or_default();
         let times = status.and_then(TaskStatus::diagnostics).unwrap_or_default();
         let mut work = Work::new(&counters);
         work.blocked_nanos = nanos(times.blocked.unwrap_or_default());
-        work.buffered_bytes = times.buffered_bytes.unwrap_or_default();
         work.cumulative_user_memory = resources
             .cumulative_user_memory_byte_millis()
             .unwrap_or_default();
@@ -235,6 +240,11 @@ impl Seen {
             work.blocked_drivers = 0;
         } else {
             work.user_memory_bytes = resources.memory_reservation_bytes().unwrap_or_default();
+        }
+        // A Task ends only after it owes no output, and its last sample can
+        // precede the delivery. A lost Task never reports its end.
+        if !state.is_terminal() && !statement_ended {
+            work.buffered_bytes = times.buffered_bytes.unwrap_or_default();
         }
         Self {
             state,

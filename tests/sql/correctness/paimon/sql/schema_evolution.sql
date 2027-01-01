@@ -16,7 +16,8 @@
 -- under the License.
 
 -- query 1
+-- @skip_trino=The reference cluster has no Paimon catalog.
 -- @order_sensitive=true
 SELECT id, name, added
-FROM paimon_${suite_uuid0}.fixture.schema_evolution
+FROM paimon.fixture.schema_evolution
 ORDER BY id;

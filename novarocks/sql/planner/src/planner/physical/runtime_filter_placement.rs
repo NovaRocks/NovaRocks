@@ -3,15 +3,16 @@
 //! Runs on the single `PhysicalPlanNode` tree produced by the optimizer->planner
 //! bridge, BEFORE `distributed::build::build_distributed_plan` fragments it.
 //! Annotates hash joins with build-side `RuntimeFilterBuildIntent`s and pushes
-//! matching probe-side `RuntimeFilterProbeIntent`s. Placement policy retains
-//! the RF baseline / producer contract. Join-side eligibility consumes the
+//! matching probe-side `RuntimeFilterProbeIntent`s down to scans. Only a scan
+//! consumes a join filter, so a key that reaches none authors no producer and
+//! uses no filter number. Join-side eligibility consumes the
 //! exact physical build side and preservation semantics: a preserved outer
 //! probe cannot be filtered by missing build membership. New placement policy
 //! belongs in the RF baseline / producer arcs.
 
 use crate::analysis::scalar_effects::ScalarEffectQuery;
 use crate::analysis::walk::{Visit, walk_expression};
-use crate::analysis::{ExprKind, OutputColumn, TypedExpr};
+use crate::analysis::{ExprKind, TypedExpr};
 use crate::column_id::ColumnId;
 use crate::common::JoinKind;
 use crate::compiler::rule_statistics::RuleRecorder;
@@ -25,12 +26,11 @@ use crate::planner::physical::topn_runtime_filter_placement::{
 };
 use crate::planner::physical::{
     JoinDistribution, JoinExecutionMode, PhysicalHashJoinBuildSide, PhysicalHashJoinEqCondition,
-    PhysicalHashJoinNode, PhysicalPlanKind, PhysicalPlanNode, PhysicalPlanStats, PlanSetOpKind,
-    RedistributeMode,
+    PhysicalHashJoinNode, PhysicalPlanKind, PhysicalPlanNode, PhysicalPlanStats, RedistributeMode,
 };
 use crate::planner::runtime_filter::contract::NullSemantics;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Rule name recognized by `SET disable_optimizer_rules='RuntimeFilterPushDown'`.
@@ -201,15 +201,6 @@ fn child_column_set(node: &PhysicalPlanNode) -> HashSet<ColumnId> {
     node.output_columns.iter().map(|c| c.column_id).collect()
 }
 
-fn could_bound(node: &PhysicalPlanNode, probe_expr: &TypedExpr) -> bool {
-    let needed = column_id_vec(probe_expr);
-    if needed.is_empty() {
-        return false;
-    }
-    let have = child_column_set(node);
-    needed.iter().all(|id| have.contains(id))
-}
-
 fn expr_bound_child(node: &PhysicalPlanNode, expr: &TypedExpr) -> Option<usize> {
     let ids = column_id_vec(expr);
     if ids.is_empty() {
@@ -305,11 +296,8 @@ fn orient_rf_key(
 
 /// Callers pass bindable members with non-empty column ids; choose a stable
 /// representative for deterministic placement and EXPLAIN output.
-fn best_member(members: &[TypedExpr]) -> Option<TypedExpr> {
-    members
-        .iter()
-        .cloned()
-        .min_by(|a, b| column_id_vec(a).cmp(&column_id_vec(b)))
+fn best_member(members: Vec<TypedExpr>) -> Option<TypedExpr> {
+    members.into_iter().min_by_key(column_id_vec)
 }
 
 fn bindable_members(node: &PhysicalPlanNode, members: &[TypedExpr]) -> Vec<TypedExpr> {
@@ -324,114 +312,6 @@ fn bindable_members(node: &PhysicalPlanNode, members: &[TypedExpr]) -> Vec<Typed
         })
         .cloned()
         .collect()
-}
-
-fn bind_expression_to_columns(
-    expression: &TypedExpr,
-    columns: &[OutputColumn],
-) -> Option<TypedExpr> {
-    // Runtime-filter bindings are applied at NodeInput, so every ColumnRef leaf
-    // must carry the exact type and nullability of that direct-input schema.
-    // Keep the logical display name intact: distributed boundary rewrites own
-    // the final DirectInput expression and its execution-facing column names.
-    let mut columns_by_id = HashMap::with_capacity(columns.len());
-    for column in columns {
-        if columns_by_id.insert(column.column_id, column).is_some() {
-            return None;
-        }
-    }
-
-    #[recursive::recursive]
-    fn bind(
-        expression: &TypedExpr,
-        columns_by_id: &HashMap<ColumnId, &OutputColumn>,
-    ) -> Option<TypedExpr> {
-        let mut bound = expression.clone();
-        match &mut bound.kind {
-            ExprKind::ColumnRef { column_id, .. } => {
-                let input = columns_by_id.get(column_id)?;
-                if expression.value_type.data_type() != input.value_type.data_type()
-                    || !expression.value_type.same_value_domain(&input.value_type)
-                {
-                    return None;
-                }
-                bound.value_type = bound
-                    .value_type
-                    .with_nullable(input.value_type.nullable())
-                    .expect("validated root NULL contract");
-            }
-            ExprKind::BooleanConnective { left, right, .. }
-            | ExprKind::Let {
-                initializer: left,
-                body: right,
-                ..
-            } => {
-                **left = bind(left, columns_by_id)?;
-                **right = bind(right, columns_by_id)?;
-            }
-            ExprKind::Cast { expr, .. }
-            | ExprKind::IsNull { expr, .. }
-            | ExprKind::Nested(expr) => **expr = bind(expr, columns_by_id)?,
-            ExprKind::FunctionCall { args, .. } => {
-                for argument in args {
-                    *argument = bind(argument, columns_by_id)?;
-                }
-            }
-            ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
-                **body = bind(body, columns_by_id)?;
-            }
-            ExprKind::AggregateCall { args, order_by, .. } => {
-                for argument in args {
-                    *argument = bind(argument, columns_by_id)?;
-                }
-                for item in order_by {
-                    item.expr = bind(&item.expr, columns_by_id)?;
-                }
-            }
-            ExprKind::Case {
-                operand,
-                when_then,
-                else_expr,
-                ..
-            } => {
-                if let Some(operand) = operand {
-                    **operand = bind(operand, columns_by_id)?;
-                }
-                for (when, then) in when_then {
-                    *when = bind(when, columns_by_id)?;
-                    *then = bind(then, columns_by_id)?;
-                }
-                if let Some(else_expr) = else_expr {
-                    **else_expr = bind(else_expr, columns_by_id)?;
-                }
-            }
-            ExprKind::WindowCall {
-                args,
-                partition_by,
-                order_by,
-                ..
-            } => {
-                for argument in args {
-                    *argument = bind(argument, columns_by_id)?;
-                }
-                for partition in partition_by {
-                    *partition = bind(partition, columns_by_id)?;
-                }
-                for item in order_by {
-                    item.expr = bind(&item.expr, columns_by_id)?;
-                }
-            }
-            ExprKind::Literal(_)
-            | ExprKind::Constant(_)
-            | ExprKind::StaticMark
-            | ExprKind::LocalValue(_)
-            | ExprKind::LambdaParamRef { .. }
-            | ExprKind::SubqueryPlaceholder { .. } => {}
-        }
-        Some(bound)
-    }
-
-    bind(expression, &columns_by_id)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -489,60 +369,6 @@ fn hash_partition_carries_probe_key(node: &PhysicalPlanNode, probe_expr: &TypedE
         return false;
     }
     needed.iter().all(|id| cols.contains(id))
-}
-
-fn is_probe_semantic_boundary(node: &PhysicalPlanNode) -> bool {
-    matches!(
-        &node.kind,
-        PhysicalPlanKind::HashJoin(join) if join_is_outer_or_anti_boundary(join.join_type)
-    )
-}
-
-fn distributed_builder_rewrites_probe_output(node: &PhysicalPlanNode) -> bool {
-    match &node.kind {
-        PhysicalPlanKind::Project(_) | PhysicalPlanKind::HashAggregate(_) => true,
-        PhysicalPlanKind::SetOp(set_op) => matches!(set_op.kind, PlanSetOpKind::UnionAll),
-        _ => false,
-    }
-}
-
-fn bind_probe_member(member: &TypedExpr, columns: &[OutputColumn]) -> Option<TypedExpr> {
-    let bound = bind_expression_to_columns(member, columns)?;
-    // Rebinding a direct input may reveal a wider NULL domain. Decline
-    // this location before publishing an intent for a different type.
-    (bound.value_type == member.value_type).then_some(bound)
-}
-
-fn place_probe(node: &mut PhysicalPlanNode, filter_id: i32, members: &[TypedExpr]) -> bool {
-    let bindable: Vec<TypedExpr> = if node.children.is_empty() {
-        members
-            .iter()
-            .filter_map(|member| bind_probe_member(member, &node.output_columns))
-            .collect()
-    } else {
-        members
-            .iter()
-            .filter_map(|member| {
-                if let Some(child) = expr_bound_child(node, member) {
-                    bind_probe_member(member, &node.children[child].output_columns)
-                } else if distributed_builder_rewrites_probe_output(node)
-                    && could_bound(node, member)
-                {
-                    Some(member.clone())
-                } else {
-                    None
-                }
-            })
-            .collect()
-    };
-    let Some(expr) = best_member(&bindable) else {
-        return false;
-    };
-    node.probe_runtime_filters.push(RuntimeFilterProbeIntent {
-        filter_id,
-        probe_expr: expr,
-    });
-    true
 }
 
 #[recursive::recursive]
@@ -647,18 +473,14 @@ struct ProbePushPolicy<'a> {
 }
 
 /// Unrelated work can be skipped for a rejected row. Row selection,
-/// aggregation and shared or correlated inputs keep their original domains.
+/// aggregation, null-extending joins and shared or correlated inputs keep
+/// their original domains.
 fn can_prune_before(
     node: &PhysicalPlanNode,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<bool, SqlCompileError> {
     Ok(match &node.kind {
-        PhysicalPlanKind::Filter(_)
-        | PhysicalPlanKind::Scan(_)
-        | PhysicalPlanKind::Project(_)
-        | PhysicalPlanKind::Values(_)
-        | PhysicalPlanKind::SystemTable(_)
-        | PhysicalPlanKind::GenerateSeries(_) => true,
+        PhysicalPlanKind::Filter(_) | PhysicalPlanKind::Project(_) => true,
         // Moving a filter below an expression sort can hide errors from
         // evaluating a sort key, even when the probe is a different column.
         PhysicalPlanKind::Sort(sort) => {
@@ -678,50 +500,25 @@ fn can_prune_before(
     })
 }
 
-/// A correlated scalar result and its cardinality check are siblings.
-/// Only unchanged outer values of the original left join are independent
-/// of the check. A result alias cannot establish that independence.
-fn independent_project_probes(
+/// A correlated scalar result and its cardinality check are siblings over
+/// one join that keeps every outer row. No filter may cross that check.
+fn checks_cardinality(
     node: &PhysicalPlanNode,
-    members: &mut Vec<TypedExpr>,
     effects: &ScalarEffectQuery<'_>,
-) -> Result<(), SqlCompileError> {
+) -> Result<bool, SqlCompileError> {
     let PhysicalPlanKind::Project(project) = &node.kind else {
-        return Ok(());
+        return Ok(false);
     };
     for item in &project.items {
-        if !effects.typed(&item.expr)?.has_internal_assertion {
-            continue;
+        if effects.typed(&item.expr)?.has_internal_assertion {
+            return Ok(true);
         }
-        let [input] = node.children.as_slice() else {
-            members.clear();
-            break;
-        };
-        let [outer, inner] = input.children.as_slice() else {
-            members.clear();
-            break;
-        };
-        let left_outer = match &input.kind {
-            PhysicalPlanKind::HashJoin(join) => join.join_type == JoinKind::LeftOuter,
-            PhysicalPlanKind::NestLoopJoin(join) => join.join_type == JoinKind::LeftOuter,
-            _ => false,
-        };
-        let outer_ids = child_column_set(outer);
-        let inner_ids = child_column_set(inner);
-        members.retain(|probe| {
-            left_outer && column_id_vec(probe).iter().all(|id| {
-                outer_ids.contains(id) && !inner_ids.contains(id)
-                    && project.items.iter().any(|item| {
-                        item.output_column_id == *id
-                            && matches!(&item.expr.kind, ExprKind::ColumnRef { column_id, .. } if column_id == id)
-                    })
-            })
-        });
-        break;
     }
-    Ok(())
+    Ok(false)
 }
 
+/// Bind the filter at every scan its key legally reaches, and report whether
+/// there is one. A refusal leaves the subtree without any probe intent.
 fn push_probe_down(
     node: &mut PhysicalPlanNode,
     filter_id: i32,
@@ -755,13 +552,19 @@ fn push_probe_down(
 
     if matches!(&node.kind, PhysicalPlanKind::Project(_)) {
         work.flush()?;
-        independent_project_probes(node, &mut bindable, policy.effects)?;
+        if checks_cardinality(node, policy.effects)? {
+            return Ok(false);
+        }
     }
-    if bindable.is_empty() {
-        return Ok(false);
-    }
-    if is_probe_semantic_boundary(node) {
-        return Ok(place_probe(node, filter_id, &bindable));
+    if matches!(&node.kind, PhysicalPlanKind::Scan(_)) {
+        let Some(probe_expr) = best_member(bindable) else {
+            return Ok(false);
+        };
+        node.probe_runtime_filters.push(RuntimeFilterProbeIntent {
+            filter_id,
+            probe_expr,
+        });
+        return Ok(true);
     }
     if !can_prune_before(node, work)? {
         return Ok(false);
@@ -785,20 +588,15 @@ fn push_probe_down(
             })
             .cloned()
             .collect(),
-        _ => bindable.clone(),
+        _ => bindable,
     };
 
-    let mut placed_in_child = false;
+    // One blocked branch does not cost its siblings their own scans.
+    let mut placed = false;
     for child in &mut node.children {
-        if push_probe_down(child, filter_id, &descend_set, policy, work)? {
-            placed_in_child = true;
-        }
+        placed |= push_probe_down(child, filter_id, &descend_set, policy, work)?;
     }
-    if placed_in_child {
-        return Ok(true);
-    }
-
-    Ok(place_probe(node, filter_id, &bindable))
+    Ok(placed)
 }
 
 #[cfg(test)]
@@ -1001,32 +799,21 @@ fn place_current_node(
     }
 
     let local = !matches!(distribution, JoinDistribution::Shuffle);
-    let mut descs = Vec::new();
-
+    if !probe_gate_passes(local, build_size, probe_size, build_min, probe_min, min_sel) {
+        return Ok(());
+    }
+    let mut candidates = Vec::new();
     for (expr_order, eq) in eq_conditions.iter().enumerate() {
         work.step()?;
-        if !probe_gate_passes(local, build_size, probe_size, build_min, probe_min, min_sel) {
-            continue;
-        }
         let Some(oriented) = orient_rf_key(node, sides, expr_order, eq) else {
             continue;
         };
-        if (*next_filter_id as usize) >= config.max_count {
-            continue;
-        }
-        let filter_id = *next_filter_id;
-        *next_filter_id += 1;
-        descs.push(RuntimeFilterBuildIntent {
-            filter_id,
-            build_expr: oriented.build_expr,
-            probe_expr: oriented.probe_expr,
-            expr_order: oriented.expr_order,
-            null_semantics: if eq.null_safe {
-                NullSemantics::NullSafeEqual
-            } else {
-                NullSemantics::NeverMatches
-            },
-        });
+        let null_semantics = if eq.null_safe {
+            NullSemantics::NullSafeEqual
+        } else {
+            NullSemantics::NeverMatches
+        };
+        candidates.push((oriented, null_semantics));
     }
 
     let policy = ProbePushPolicy {
@@ -1034,32 +821,34 @@ fn place_current_node(
         cross_exchange: CrossExchangeMode::from(&distribution),
         effects,
     };
-    let mut placed_descs = Vec::with_capacity(descs.len());
-    for desc in descs {
-        let pushed = push_probe_down(
+    let mut placed = Vec::new();
+    for (key, null_semantics) in candidates {
+        if (*next_filter_id as usize) >= config.max_count {
+            break;
+        }
+        // A key takes this number only after a scan has consumed it.
+        let filter_id = *next_filter_id;
+        if !push_probe_down(
             &mut node.children[sides.probe_child],
-            desc.filter_id,
-            std::slice::from_ref(&desc.probe_expr),
+            filter_id,
+            std::slice::from_ref(&key.probe_expr),
             policy,
             work,
-        )?;
-        if !pushed {
-            let Some(probe_expr) = bind_probe_member(
-                &desc.probe_expr,
-                &node.children[sides.probe_child].output_columns,
-            ) else {
-                continue;
-            };
-            node.probe_runtime_filters.push(RuntimeFilterProbeIntent {
-                filter_id: desc.filter_id,
-                probe_expr,
-            });
+        )? {
+            continue;
         }
-        placed_descs.push(desc);
+        *next_filter_id += 1;
+        placed.push(RuntimeFilterBuildIntent {
+            filter_id,
+            build_expr: key.build_expr,
+            probe_expr: key.probe_expr,
+            expr_order: key.expr_order,
+            null_semantics,
+        });
     }
 
     if let PhysicalPlanKind::HashJoin(join) = &mut node.kind {
-        join.build_runtime_filters = placed_descs;
+        join.build_runtime_filters = placed;
     }
     Ok(())
 }

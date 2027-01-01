@@ -2346,6 +2346,10 @@ impl Driver {
             && let Some(measurement) = &self.operators[downstream_idx].measurement
         {
             measurement.record_input(volume);
+            if downstream_idx >= edge_count {
+                // The last operator passes on what it takes.
+                measurement.record_output(volume);
+            }
         }
         if accepted && self.profiler.is_some() && push_rows > 0 {
             self.operator_counters[downstream_idx]

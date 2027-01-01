@@ -993,56 +993,72 @@ struct AuthorizedStage {
     credential_set: Option<novarocks_connector_types::CredentialSetId>,
 }
 
-fn authorize_stage(
+async fn authorize_stage(
     runtime: &IcebergMetadataContext,
     request_context: &ConnectorRequestContext,
     finalization: &ConnectorRequestContext,
     staged: crate::catalog::StagedCreateMaterial,
     immediate: bool,
+    worker_write: bool,
 ) -> Result<AuthorizedStage, RestStagedPrepareFailure> {
     let crate::catalog::StagedCreateMaterial {
         table,
         initialization_updates,
-        access_delegation,
+        delegation,
     } = staged;
-    let (table, initialization_updates, credential_set) = if let Some(seed) =
-        access_delegation.into_vended_lease_seed()
-    {
+    let (table, initialization_updates, credential_set) = if let Some(delegation) = delegation {
+        let catalog = runtime
+            .novarocks_catalog()
+            .vended_credential_refresh_catalog()
+            .ok_or_else(|| {
+                RestStagedPrepareFailure::AppliedButUnusable("Missing REST credential owner".into())
+            })?;
+        let mut seed = crate::loaded_table::create_delegation(
+            &catalog,
+            &table,
+            delegation,
+            immediate,
+            finalization,
+        )
+        .await
+        .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
         let collection = request_context
                 .vended_credential_lease_collection()
                 .ok_or_else(|| RestStagedPrepareFailure::AppliedButUnusable(
                     "REST staged create returned vended credentials but the request has no query-attempt lease consumer".to_string(),
                 ))?;
-        // A staged target is not yet addressable through load_table,
-        // so load-table-only delegation cannot renew its authority.
-        // The staging side effect may already exist at this point;
-        // report an unusable applied stage instead of returning a handle
-        // whose credentials can expire without a legal renewal path.
-        if !immediate
-            && seed
-                .credentials
-                .iter()
-                .any(|item| item.refresh_endpoint.is_none())
-        {
-            return Err(RestStagedPrepareFailure::AppliedButUnusable(
-                "REST staged create vended credentials have no independent renewal endpoint"
-                    .to_string(),
-            ));
-        }
         let id = novarocks_connector_types::CredentialSetId::new();
-        let target = crate::commit::write_stack::control::iceberg_data_location(table.metadata());
-        let writer = seed
-            .select_for_location(&target)
-            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        if !writer.binding(id, 0).source.is_role_local()
-            && runtime
-                .novarocks_catalog()
-                .vended_credential_refresh_catalog()
-                .is_some_and(|catalog| !catalog.owner().is_anonymous())
-        {
-            return Err(RestStagedPrepareFailure::AppliedButUnusable(
-                "The staged data endpoint requires an authorization available only to the coordinator".into(),
-            ));
+        // A definition-only CREATE is completed by the coordinator. A writer
+        // must acquire its own grant for the actual data location.
+        if worker_write {
+            let target =
+                crate::commit::write_stack::control::iceberg_data_location(table.metadata());
+            let writer = seed
+                .select_for_location(&target)
+                .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
+            if !immediate && writer.refresh_endpoint.is_none() {
+                return Err(RestStagedPrepareFailure::AppliedButUnusable(
+                    "REST staged create vended credentials have no independent renewal endpoint"
+                        .into(),
+                ));
+            }
+            if writer.refresh_endpoint.is_some()
+                && !catalog.owner().is_anonymous()
+                && (!writer.binding(id, 0).source.is_role_local() || catalog.uses_user_session())
+            {
+                return Err(RestStagedPrepareFailure::AppliedButUnusable(
+                    "The staged data endpoint requires an authorization available only to the coordinator".into(),
+                ));
+            }
+        }
+        // A staged name may still refer to a different table. Keep valid
+        // response-local credentials but never refresh them by that name.
+        if !immediate {
+            for item in &mut seed.credentials {
+                if item.refresh_endpoint.is_none() {
+                    item.refresh_enabled = false;
+                }
+            }
         }
         let set = seed.freeze(id);
         runtime
@@ -1109,7 +1125,7 @@ async fn prepare_rest_staged_table_async<R: Clone + Send + Sync + 'static>(
             reason.message().to_string(),
         ));
     }
-    let namespace_name = normalize_identifier(namespace_name)?;
+    let namespace_name = novarocks_catalog_types::naming::normalize_namespace(namespace_name)?;
     let table_name = normalize_identifier(table_name)?;
     let PreparedStagedTable {
         requested_location,
@@ -1120,7 +1136,19 @@ async fn prepare_rest_staged_table_async<R: Clone + Send + Sync + 'static>(
         partition_spec,
         sort_order,
     } = table;
-    let target = crate::catalog::CatalogTableName::new(namespace_name.clone(), table_name.clone());
+    let namespace_name = if let Some(rest) = owner.rest_view_endpoints() {
+        let context = crate::rest_protocol::http::RequestContext::from_connector(original);
+        let ns = crate::catalog::CatalogNamespaceName::new(namespace_name);
+        owner
+            .listing_admission()
+            .run(original, rest.resolve_namespace(&ns, &context))
+            .await?
+            .to_string()
+    } else {
+        namespace_name
+    };
+    let target =
+        crate::catalog::CatalogTableName::discovery(namespace_name.clone(), table_name.clone());
     let location = owner
         .resolve_create_table_location(&target, requested_location, original)
         .await
@@ -1155,6 +1183,25 @@ async fn prepare_rest_staged_table_async<R: Clone + Send + Sync + 'static>(
     // A service-selected location forces ordinary creation to open an already
     // visible table. A replacement of an absent name still uses assert-create.
     let immediate = !request.managed && !replace && location.is_none();
+    let worker_write = request.intent == crate::catalog::CatalogCreateIntent::CreateTableAsSelect;
+    if let Some(catalog) = owner.vended_credential_refresh_catalog()
+        && catalog.is_vended()
+    {
+        if !worker_write && !catalog.owner().is_signed() {
+            return Err(RestStagedPrepareFailure::Unsupported(
+                "REST ordinary create cannot hand off vended storage credentials; use staged create".into(),
+            ));
+        }
+        if worker_write
+            && !immediate
+            && catalog.uses_user_session()
+            && !catalog.owner().is_anonymous()
+        {
+            return Err(RestStagedPrepareFailure::Unsupported(
+                "Staged REST writes cannot acquire USER storage credentials on a worker".into(),
+            ));
+        }
+    }
     let (frozen, receipts) = if immediate {
         let frozen = CatalogPublicationRequest::CreateTable {
             namespace,
@@ -1273,19 +1320,26 @@ async fn prepare_rest_staged_table_async<R: Clone + Send + Sync + 'static>(
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
     novarocks_connector_api::connector::ConnectorOperationControl::check_active(&finalization)
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-    let AuthorizedStage {
-        table,
-        initialization_updates,
-        credential_set,
-    } = authorize_stage(runtime, original, &finalization, staged, immediate)?;
-    if location
-        .as_deref()
-        .is_some_and(|expected| table.metadata().location() != expected.trim_end_matches('/'))
-    {
+    if location.as_deref().is_some_and(|expected| {
+        staged.table.metadata().location() != expected.trim_end_matches('/')
+    }) {
         return Err(RestStagedPrepareFailure::AppliedButUnusable(
             "REST stage-create returned a table at a different location".to_string(),
         ));
     }
+    let AuthorizedStage {
+        table,
+        initialization_updates,
+        credential_set,
+    } = authorize_stage(
+        runtime,
+        original,
+        &finalization,
+        staged,
+        immediate,
+        worker_write,
+    )
+    .await?;
     let actual = table.metadata().location();
     let location_refusal = if crate::catalog::create_location::should_check_empty(
         replace,
@@ -1913,7 +1967,7 @@ impl IcebergStagedCreateAdapter {
         let load = self
             .runtime
             .observe_table_classified_for_request_with_snapshots_async(
-                &ident.namespace.to_url_string(),
+                &ident.namespace.to_string(),
                 &ident.name,
                 &request.context,
                 crate::catalog::SnapshotLoading::All,
@@ -2566,11 +2620,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
         let ident = prepared.staged.table.identifier();
         let load = self
             .runtime
-            .observe_table_for_request(
-                &ident.namespace.to_url_string(),
-                &ident.name,
-                &request.context,
-            )
+            .observe_table_for_request(&ident.namespace.to_string(), &ident.name, &request.context)
             .map(|physical| physical.into_table());
         match load {
             Ok(table)
@@ -2724,7 +2774,7 @@ fn validate_publish_evidence(
                 .as_ref()
                 .map(StagedMetadataPath::as_str)
         || evidence.table_uuid != prepared.staged.table.metadata().uuid().to_string()
-        || evidence.namespace != ident.namespace.to_url_string()
+        || evidence.namespace != ident.namespace.to_string()
         || evidence.table != ident.name
     {
         return Err(invalid(
@@ -2871,7 +2921,7 @@ fn invalidate_prepared(runtime: &IcebergMetadataContext, prepared: &PreparedOper
     let ident = prepared.staged.table.identifier();
     runtime
         .control_state()
-        .invalidate_table_cache(&ident.namespace.to_url_string(), &ident.name);
+        .invalidate_table_cache(&ident.namespace.to_string(), &ident.name);
 }
 
 fn cleanup_failed(message: impl Into<Arc<str>>) -> ExternalMutationFinalization {

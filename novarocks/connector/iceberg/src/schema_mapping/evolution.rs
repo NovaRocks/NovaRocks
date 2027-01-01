@@ -164,7 +164,11 @@ fn children(field: &MappedField) -> Vec<MappedField> {
 
 /// Java joins path segments with dots. Match prefixes of this actual path
 /// without materializing the Cartesian product of aliases in a deep schema.
-fn joined_id(mapping: &NameMapping, path: &[&str], lower: bool) -> Result<Option<i32>, String> {
+pub(super) fn joined_id(
+    mapping: &NameMapping,
+    path: &[&str],
+    lower: bool,
+) -> Result<Option<i32>, String> {
     fn lookup<'a>(
         fields: impl Iterator<Item = &'a MappedField>,
         key: &str,

@@ -31,7 +31,7 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterChannelId, RuntimeFilterContractViolation, RuntimeFilterContractViolationKind,
     RuntimeFilterContribution, RuntimeFilterProducer, RuntimeFilterProducerFailure,
     RuntimeFilterProducerOpenRequest, RuntimeFilterSession, RuntimeFilterSubmitOutcome,
-    RuntimeFilterSubscriptionPin, RuntimeFilterSubscriptionRequest, SharedRuntimeFilterProducer,
+    RuntimeFilterSubscriptionRequest, SharedRuntimeFilterProducer, SharedRuntimeFilterSubscription,
     UnavailableReason,
 };
 
@@ -163,7 +163,7 @@ impl RuntimeFilterSession for WorkerRuntimeFilterExecutionSession {
         &self,
         request: RuntimeFilterSubscriptionRequest,
     ) -> Result<
-        RuntimeFilterBindOutcome<RuntimeFilterSubscriptionPin>,
+        RuntimeFilterBindOutcome<SharedRuntimeFilterSubscription>,
         RuntimeFilterContractViolation,
     > {
         if self.cancelled.load(Ordering::Acquire) {

@@ -26,7 +26,7 @@ pub(super) use compiled_ordered_output::CompiledOrderedOutputFactory;
 
 use crate::exec::chunk::Chunk;
 use crate::exec::operators::runtime_filter::{
-    CompiledRuntimeFilterConsumers, CompiledRuntimeFilterKeys, RuntimeFilterConsumerState,
+    CompiledRuntimeFilterConsumers, CompiledRuntimeFilterKeys,
 };
 use crate::runtime::profile::{OperatorProfiles, ProfileUnit, SCAN_SOURCE_ROWS_READ};
 use crate::runtime::task::io::TaskEventSink;
@@ -40,12 +40,12 @@ pub(super) const SCAN_CONJUNCT_INPUT_ROWS: &str = "ScanConjunctInputRows";
 pub(super) const SCAN_CONJUNCT_OUTPUT_ROWS: &str = "ScanConjunctOutputRows";
 
 /// The filters a scan applies to what it read: its conjuncts, then live
-/// ordered runtime filters, then blocking runtime filters. A factory keeps
+/// ordered runtime filters, then membership runtime filters. A factory keeps
 /// one and hands each driver its own [`ScanDriverFilter`].
 #[derive(Clone)]
 pub(super) struct ScanOutputFilter {
     compiled_ordered: Option<CompiledOrderedOutputFactory>,
-    blocking: Option<Arc<CompiledRuntimeFilterConsumers>>,
+    membership: Option<Arc<CompiledRuntimeFilterConsumers>>,
 }
 
 /// The filters one driver applies: its scan's filters, and the driver's own
@@ -58,12 +58,12 @@ pub(super) struct ScanDriverFilter {
 
 impl ScanOutputFilter {
     /// The filter of a compiled scan: no conjunct and no expression arena,
-    /// only its blocking membership consumers, if it has any. Every other
+    /// only its membership consumers, if it has any. Every other
     /// chunk is handed downstream as read.
     pub(super) fn compiled(consumers: Option<Arc<CompiledRuntimeFilterConsumers>>) -> Self {
         Self {
             compiled_ordered: None,
-            blocking: consumers,
+            membership: consumers,
         }
     }
 
@@ -79,13 +79,15 @@ impl ScanOutputFilter {
     /// The filter one driver applies: the consumer states stay shared with
     /// every other driver, while compiled key instances are the driver's own.
     pub(super) fn for_driver(&self) -> ScanDriverFilter {
-        let compiled_keys = self
-            .blocking
-            .as_ref()
-            .map(|consumers| match &self.compiled_ordered {
-                Some(ordered) => consumers.driver_keys_controlled(ordered.host.scalar_allocator()),
-                None => consumers.driver_keys(),
-            });
+        let compiled_keys =
+            self.membership
+                .as_ref()
+                .map(|consumers| match &self.compiled_ordered {
+                    Some(ordered) => {
+                        consumers.driver_keys_controlled(ordered.host.scalar_allocator())
+                    }
+                    None => consumers.driver_keys(),
+                });
         ScanDriverFilter {
             filter: self.clone(),
             compiled_keys,
@@ -94,11 +96,6 @@ impl ScanOutputFilter {
                 .as_ref()
                 .map(|factory| factory.for_driver()),
         }
-    }
-
-    /// The consumer state of the scan's blocking runtime filters.
-    pub(super) fn blocking(&self) -> Option<&RuntimeFilterConsumerState> {
-        self.blocking.as_ref().map(|consumers| consumers.state())
     }
 }
 
@@ -112,6 +109,9 @@ impl ScanDriverFilter {
         }
         if let Some(ordered) = &mut self.compiled_ordered {
             ordered.bind(state)?;
+        }
+        if let Some(consumers) = &self.filter.membership {
+            consumers.state().bind(state)?;
         }
         Ok(())
     }
@@ -140,11 +140,6 @@ impl ScanDriverFilter {
         }
     }
 
-    /// The consumer state of the scan's blocking runtime filters.
-    pub(super) fn blocking(&self) -> Option<&RuntimeFilterConsumerState> {
-        self.filter.blocking()
-    }
-
     /// Applies every filter in order; `None` when no row is left.
     pub(super) fn apply(
         &mut self,
@@ -163,7 +158,7 @@ impl ScanDriverFilter {
         }) else {
             return Ok(None);
         };
-        let Some(chunk) = (match (filter.blocking.as_ref(), self.compiled_keys.as_mut()) {
+        let Some(chunk) = (match (filter.membership.as_ref(), self.compiled_keys.as_mut()) {
             (Some(consumers), Some(keys)) => {
                 consumers
                     .state()
@@ -181,8 +176,6 @@ impl ScanDriverFilter {
         Ok((!chunk.is_empty()).then_some(chunk))
     }
 }
-
-impl ScanOutputFilter {}
 
 /// Counts a chunk the scan hands downstream.
 pub(super) fn record_rows_read(profiles: Option<&OperatorProfiles>, rows: usize) {

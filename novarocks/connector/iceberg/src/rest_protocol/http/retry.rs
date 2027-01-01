@@ -161,6 +161,9 @@ impl RestAuthOwner {
                 return Ok((unknown.unwrap_or(stage), None));
             }
             let wait = delay.unwrap_or_else(|| backoff(retry));
+            if Instant::now().checked_add(wait).is_none() {
+                return Ok((unknown.unwrap_or(stage), None));
+            }
             if lifetime.is_some_and(|window| start.elapsed().saturating_add(wait) >= window) {
                 return Ok((unknown.unwrap_or(stage), None));
             }

@@ -1391,7 +1391,7 @@ fn exchange_output_profiles_keep_distinct_destination_counts_in_task_statistics(
         op.input.dest_node_id = destination;
         op.profile_identity = Some(Arc::new(CompiledOperatorProfile {
             sources: vec![DiagnosticSourceNodeId::new(23)].into_boxed_slice(),
-            label: format!("ExchangeSink to {destination}"),
+            label: format!("ExchangeSink (id={destination})"),
         }));
         op.set_profiles(OperatorProfiles::new(
             profile.child(format!("Branch{destination}")),
@@ -1414,7 +1414,7 @@ fn exchange_output_profiles_keep_distinct_destination_counts_in_task_statistics(
         assert_eq!(row.plan_node_id(), 23);
         assert_eq!(
             row.operator().as_str(),
-            format!("ExchangeSink to {destination}")
+            format!("ExchangeSink (id={destination})")
         );
         let value = |name| {
             row.counters()

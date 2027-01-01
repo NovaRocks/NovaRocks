@@ -104,6 +104,78 @@ pub fn append_literal_with_distribution(
     (node, value)
 }
 
+/// One scan of `columns`, whose rows arrive as a single copy. Every scan of a
+/// plan needs an occurrence of its own.
+pub fn append_singleton_scan(
+    builder: &mut FragmentBuilder,
+    occurrence: u32,
+    columns: &[ValueType],
+) -> (NodeId, Box<[ValueId]>) {
+    let binding = connector_binding();
+    let schema = columns
+        .iter()
+        .zip(61_u8..)
+        .map(|(ty, payload)| RelationField {
+            column: ConnectorColumnReference {
+                column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, payload),
+            },
+            ty: ty.clone(),
+        })
+        .collect::<Box<[_]>>();
+    let mut relation = metadata_relation(&binding, schema[0].column.clone());
+    match &mut relation {
+        Relation::Data(relation) => {
+            relation.schema = schema;
+            relation.provided_properties = singleton();
+        }
+        Relation::Metadata(relation) => {
+            relation.schema = schema;
+            relation.provided_properties = singleton();
+        }
+    }
+    let node = builder.reserve_node_id().unwrap();
+    let connector_outputs = relation
+        .schema()
+        .iter()
+        .map(|field| {
+            let value = builder
+                .add_value(
+                    field.ty.clone(),
+                    ValueOrigin::ConnectorField {
+                        scan_node: node,
+                        field: field.column.clone(),
+                    },
+                )
+                .unwrap();
+            (field.column.clone(), value)
+        })
+        .collect::<Box<[_]>>();
+    let values = connector_outputs
+        .iter()
+        .map(|(_, value)| *value)
+        .collect::<Box<[_]>>();
+    builder
+        .insert_node_unchecked(PhysicalNode {
+            expressions: None,
+            id: node,
+            inputs: Box::default(),
+            required_inputs: Box::default(),
+            output_properties: singleton(),
+            output: OutputPort {
+                node,
+                columns: values.clone(),
+            },
+            kind: NodeKind::Scan {
+                occurrence: ConnectorReadOccurrenceId::new(occurrence),
+                relation: Box::new(relation),
+                connector_outputs,
+                residuals: Box::default(),
+            },
+        })
+        .unwrap();
+    (node, values)
+}
+
 pub fn scan_filter(
     through_filter: bool,
     through_project: bool,
@@ -470,9 +542,6 @@ pub fn scan_filter(
                 RuntimeFilterArtifactCapability::Membership,
                 RuntimeFilterArtifactCapability::EmptyDomain,
             ]),
-            activation: RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-                late_apply: LateApplyGranularity::Batch,
-            },
             target: RuntimeFilterConsumerTarget::ScanField,
         }]),
         policy: RuntimeFilterPolicy {
@@ -831,9 +900,6 @@ fn aggregate_topn_filter_fixture(indirect: bool) -> (Fragment, RuntimeFilter) {
             },
             apply_point: RuntimeFilterApplyPoint::ScanSource,
             capabilities: Box::from([RuntimeFilterArtifactCapability::OrderedRange]),
-            activation: RuntimeFilterConsumerActivation::NonBlockingLive {
-                late_apply: LateApplyGranularity::Batch,
-            },
             target: RuntimeFilterConsumerTarget::AggregateTopNScan,
         }]),
         policy: RuntimeFilterPolicy {

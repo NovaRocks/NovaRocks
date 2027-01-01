@@ -116,12 +116,7 @@ fn metadata_never_materializes_fixed_or_dynamic_defaults_into_inputs() {
             .iter()
             .all(|row| row.name != "decimal_overflow_to_double")
     );
-    for name in [
-        "novarocks_runtime_filter_scan_wait_time",
-        "novarocks_global_runtime_filter_wait_timeout",
-        "task_concurrency",
-        "max_drivers_per_task",
-    ] {
+    for name in ["task_concurrency", "max_drivers_per_task"] {
         let entry = metadata.iter().find(|row| row.name == name).unwrap();
         assert_eq!(entry.default, None, "{name}");
         assert_eq!(entry.value, None, "{name}");
@@ -153,7 +148,7 @@ fn strict_header_values_reject_incomplete_numbers_and_overflow() {
     for value in ["9223372036854775808", "1_000", "2ms", " 2"] {
         assert!(
             registry
-                .prepare_system_header("novarocks_runtime_filter_scan_wait_time", value)
+                .prepare_system_header("novarocks_global_runtime_filter_build_max_size", value)
                 .is_err(),
             "{value}"
         );
@@ -172,7 +167,7 @@ fn strict_header_values_reject_incomplete_numbers_and_overflow() {
     assert_eq!(
         registry
             .prepare_system_header(
-                "novarocks_runtime_filter_scan_wait_time",
+                "novarocks_global_runtime_filter_build_max_size",
                 "9007199254740993"
             )
             .unwrap()
@@ -501,6 +496,69 @@ fn resetting_join_settings_restores_private_deployment_defaults() {
     }
     assert!(state.property_inputs().raw_values().is_empty());
     assert_eq!(state.optimizer_settings, defaults);
+}
+
+/// The session keeps any text. Only the query that uses it can be refused.
+#[test]
+fn an_execution_policy_is_looked_up_when_a_query_uses_it() {
+    use crate::sql::session::ExecutionPolicy;
+    use SessionPropertyDefaultVisibility::Private;
+
+    let registry = registry();
+    let mut state = registry.new_session_sql_state();
+    assert_eq!(
+        state.execution_settings.execution_policy(),
+        Ok(ExecutionPolicy::Phased)
+    );
+    for (text, expected) in [
+        ("all-at-once", Ok(ExecutionPolicy::AllAtOnce)),
+        ("phased", Ok(ExecutionPolicy::Phased)),
+        ("PHASED", Err("No execution policy PHASED")),
+        ("legacy-phased", Err("No execution policy legacy-phased")),
+        ("", Err("No execution policy ")),
+    ] {
+        state
+            .apply_session_property_text(&registry, "execution_policy", text)
+            .unwrap();
+        assert_eq!(
+            state
+                .execution_settings
+                .execution_policy()
+                .map_err(|error| error.to_string()),
+            expected.map_err(str::to_owned),
+            "{text}"
+        );
+    }
+
+    let baseline = SessionPropertyBaseline::trino_defaults()
+        .unwrap()
+        .with_execution_policy("unknown", Private);
+    let registry = SessionPropertyRegistry::with_configured_baseline(vec![], baseline).unwrap();
+    let mut state = registry.new_session_sql_state();
+    assert!(state.execution_settings.execution_policy().is_err());
+    let property = registry
+        .lookup_system("execution_policy", SessionPropertyOrigin::Header)
+        .unwrap();
+    assert_eq!(property.support(), SessionPropertySupport::Applied);
+    assert_eq!(
+        property.default_source(),
+        SessionPropertyDefaultSource::Deployment("query.execution-policy")
+    );
+    let visible = registry
+        .visible_metadata(state.property_inputs(), &[])
+        .unwrap();
+    let row = visible
+        .iter()
+        .find(|row| row.name == "execution_policy")
+        .unwrap();
+    assert_eq!(row.default, None);
+    state
+        .apply_session_property_text(&registry, "execution_policy", "all-at-once")
+        .unwrap();
+    assert_eq!(
+        state.execution_settings.execution_policy(),
+        Ok(ExecutionPolicy::AllAtOnce)
+    );
 }
 
 /// Apply one property through each entry that accepts a session value.
@@ -2007,7 +2065,7 @@ fn checked_sql_constants_read_selected_ordinal_and_retain_complete_source() {
             SessionPropertyValue::Integer(4),
         ),
         (
-            "novarocks_runtime_filter_scan_wait_time",
+            "novarocks_global_runtime_filter_build_max_size",
             Arc::new(Int64Array::from(vec![99, 9_007_199_254_740_993, 88])),
             SessionPropertyValue::Bigint(9_007_199_254_740_993),
         ),
@@ -2070,7 +2128,7 @@ fn checked_sql_constants_read_selected_ordinal_and_retain_complete_source() {
     );
     assert!(matches!(
         registry.prepare_sql_constant(
-            "novarocks_runtime_filter_scan_wait_time",
+            "novarocks_global_runtime_filter_build_max_size",
             &pool.value(1).unwrap(),
             &ConstantControl(None)
         ),

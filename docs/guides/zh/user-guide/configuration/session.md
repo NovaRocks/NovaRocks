@@ -27,7 +27,7 @@
 | `enable_intermediate_aggregations` | boolean | 无执行效果 | — | 内置 | Enable the use of intermediate aggregations. Accepted without execution effect |
 | `enable_stats_calculator` | boolean | 无执行效果 | — | 内置 | Enable statistics calculator. Accepted without execution effect |
 | `exchange_compression_codec` | varchar | 无执行效果 | — | 内置 | Compression codec used for data in exchanges, supports NONE, LZ4, ZSTD. Possible values: [NONE, LZ4, ZSTD]. Accepted without execution effect |
-| `execution_policy` | varchar | 无执行效果 | — | 内置 | Policy used for scheduling query tasks. Accepted without execution effect |
+| [`execution_policy`](session-usage.md#execution_policy) | varchar | 生效 | `phased` | 部署 `query.execution-policy` | Policy used for scheduling query tasks |
 | `fault_tolerant_execution_adaptive_join_reordering_enabled` | boolean | 无执行效果 | — | 内置 | Reorder partitioned join based on run time stats in fault tolerant execution. Accepted without execution effect |
 | `fault_tolerant_execution_adaptive_query_planning_enabled` | boolean | 无执行效果 | — | 内置 | Enable adaptive query planning for the fault tolerant execution. Accepted without execution effect |
 | `filter_and_project_min_output_page_row_count` | integer | 无执行效果 | — | 内置 | Experimental: Minimum output page row count for filter and project operators. Accepted without execution effect |
@@ -76,8 +76,6 @@
 | [`novarocks_global_runtime_filter_build_min_size`](session-usage.md#novarocks_global_runtime_filter_build_min_size) | bigint | 生效 | `131072` | 内置 | Runtime filter build minimum size in bytes |
 | [`novarocks_global_runtime_filter_probe_min_selectivity`](session-usage.md#novarocks_global_runtime_filter_probe_min_selectivity) | double | 生效 | `0.5` | 内置 | Runtime filter minimum probe selectivity |
 | [`novarocks_global_runtime_filter_probe_min_size`](session-usage.md#novarocks_global_runtime_filter_probe_min_size) | bigint | 生效 | `102400` | 内置 | Runtime filter probe minimum size in bytes |
-| [`novarocks_global_runtime_filter_wait_timeout`](session-usage.md#novarocks_global_runtime_filter_wait_timeout) | integer | 生效 | — | 内置 | Global runtime filter wait in milliseconds |
-| [`novarocks_runtime_filter_scan_wait_time`](session-usage.md#novarocks_runtime_filter_scan_wait_time) | bigint | 生效 | — | 内置 | Runtime filter scan wait in milliseconds |
 | [`novarocks_sql_mode`](session-usage.md#novarocks_sql_mode) | varchar | 生效 | `32` | 内置 | SQL semantic modes |
 | `optimize_duplicate_insensitive_joins` | boolean | 无执行效果 | — | 内置 | Optimize duplicate insensitive joins. Accepted without execution effect |
 | `optimize_metadata_queries` | boolean | 不支持 | — | 内置 | Enable optimization for metadata queries. Unsupported: the requested SQL behavior is unavailable |
@@ -139,7 +137,7 @@
 |---|---|---|---|---|---|
 | `bucket_execution_enabled` | boolean | 无执行效果 | — | 内置 | Enable bucket-aware execution: use physical bucketing information to optimize queries. Accepted without execution effect |
 | [`collect_extended_statistics_on_write`](session-usage.md#collect_extended_statistics_on_write) | boolean | 生效 | `true` | 部署 `iceberg.extended-statistics.collect-on-write` | Collect extended statistics during writes |
-| `dynamic_filtering_wait_timeout` | varchar | 无执行效果 | — | 内置 | Duration to wait for completion of dynamic filters during split generation. Accepted without execution effect |
+| [`dynamic_filtering_wait_timeout`](session-usage.md#dynamic_filtering_wait_timeout) | varchar | 生效 | `1.00s` | 部署 `iceberg.dynamic-filtering.wait-timeout` | Duration to wait for completion of dynamic filters during split generation |
 | [`expire_snapshots_min_retention`](session-usage.md#expire_snapshots_min_retention) | varchar | 生效 | `7.00d` | 部署 `iceberg.expire-snapshots.min-retention` | Minimum retention for expiring Iceberg snapshots |
 | `idle_writer_min_file_size` | varchar | 无执行效果 | — | 内置 | Minimum data written by a single partition writer before it can be consider as 'idle' and could be closed by the engine. Accepted without execution effect |
 | [`incremental_refresh_enabled`](session-usage.md#incremental_refresh_enabled) | boolean | 生效 | `true` | 部署 `iceberg.incremental-refresh-enabled` | Enable incremental refresh for materialized views when possible |

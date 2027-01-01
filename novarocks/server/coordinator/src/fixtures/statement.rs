@@ -37,8 +37,8 @@ use novarocks_query_results::ResultWindowAlias;
 use novarocks_sql::compiler::{DisplayNodeKind, PlanDisplay};
 use std::sync::Arc;
 
-/// What a sorted read of one table may show. One fragment merges what the
-/// other sends.
+/// What a sorted read of one table may show. The planner finishes the fragment
+/// that merges the rows last, so its id is not the public number.
 pub(crate) fn plan_display() -> PlanDisplay {
     use novarocks_functions::testkit::{TextIdentity, installed_bundles};
     let plan = novarocks_sql_testkit::sql_source_in(
@@ -74,6 +74,7 @@ impl OutputGraph {
             id
         };
         let (merge, leaf) = (number(true), number(false));
+        assert_ne!(merge, 0);
         let execution = QueryExecutionId::new(execution, AttemptId::new(1).unwrap()).unwrap();
         let task = |stage, task, worker: &StatementDetailWorker| {
             TaskIdentity::new(
@@ -99,6 +100,7 @@ impl OutputGraph {
                     StatementStagePlan {
                         stage: root.stage_id(),
                         fragment: merge,
+                        number: 0,
                         tasks: [root].into(),
                         upstream: [leaves[0].stage_id()].into(),
                         table_scan: false,
@@ -106,6 +108,7 @@ impl OutputGraph {
                     StatementStagePlan {
                         stage: leaves[0].stage_id(),
                         fragment: leaf,
+                        number: 1,
                         tasks: leaves.clone().into(),
                         upstream: Box::new([]),
                         table_scan: true,
@@ -145,6 +148,7 @@ impl Details {
                 vec![StatementStagePlan {
                     stage: tasks[0].stage_id(),
                     fragment: 0,
+                    number: 0,
                     tasks: tasks.into(),
                     upstream: Box::new([]),
                     table_scan: true,

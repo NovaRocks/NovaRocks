@@ -23,7 +23,7 @@ use novarocks_scalar_types::CanonicalFactWriter;
 use sha2::{Digest, Sha256};
 
 use super::declarations::{REST_SESSION_TIMEOUT, session_timeout_ms};
-use super::{IcebergEcsStorageScopes, IcebergRestCredentialOrigins};
+use super::{EcsStorageScopes, IcebergRestCredentialOrigins};
 
 /// An unexpanded reference as it appears in a deployment declaration.
 pub struct IcebergCatalogReference<'a> {
@@ -55,7 +55,7 @@ pub enum IcebergCatalogDefinitionValue<'a> {
 /// The scope inputs are the same validated values the role uses for authorization.
 pub fn static_iceberg_catalog_version(
     properties: &BTreeMap<&str, IcebergCatalogDefinitionValue<'_>>,
-    ecs_scopes: Option<&IcebergEcsStorageScopes>,
+    ecs_scopes: Option<&EcsStorageScopes>,
     credential_origins: &IcebergRestCredentialOrigins,
 ) -> CatalogVersion {
     let mut fact = CanonicalFactWriter::new("novarocks.catalog.static.iceberg", 1);
@@ -66,8 +66,13 @@ pub fn static_iceberg_catalog_version(
             IcebergCatalogDefinitionValue::PublicLiteral(literal) => {
                 fact.u32(0);
                 // Trino converts this duration to milliseconds before passing it to Iceberg.
-                if *key == REST_SESSION_TIMEOUT
-                    && let Some(ms) = session_timeout_ms(literal)
+                if matches!(
+                    *key,
+                    REST_SESSION_TIMEOUT
+                        | super::declarations::REST_CACHE_TTL
+                        | super::declarations::REST_CONNECT
+                        | super::declarations::REST_SOCKET
+                ) && let Some(ms) = session_timeout_ms(literal)
                 {
                     fact.text(&format!("{ms}ms"));
                 } else {
@@ -201,7 +206,7 @@ mod tests {
 
     #[test]
     fn version_binds_the_normalized_scope_and_origin_sets() {
-        let scopes = |metadata: [&str; 2], data: [&str; 2]| IcebergEcsStorageScopes {
+        let scopes = |metadata: [&str; 2], data: [&str; 2]| EcsStorageScopes {
             metadata: AliyunEcsStorageScope::try_new(&metadata.map(str::to_owned)).unwrap(),
             data: AliyunEcsStorageScope::try_new(&data.map(str::to_owned)).unwrap(),
         };
@@ -220,7 +225,7 @@ mod tests {
             ["s3://bucket/meta-b/", "s3://bucket/meta-a/"],
             ["s3://bucket/data-b/", "s3://bucket/data-a/"],
         );
-        let swapped = IcebergEcsStorageScopes {
+        let swapped = EcsStorageScopes {
             metadata: first.data.clone(),
             data: first.metadata.clone(),
         };

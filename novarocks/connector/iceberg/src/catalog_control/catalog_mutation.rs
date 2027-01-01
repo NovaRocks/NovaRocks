@@ -66,6 +66,7 @@ use crate::reconcile_payload::{
     ICEBERG_MUTATION_EVIDENCE_VERSION, IcebergMutationEvidenceTarget, IcebergMutationEvidenceV1,
     decode_mutation_evidence, encode_mutation_evidence,
 };
+use crate::table_properties::ExtraPropertyWrite;
 
 #[path = "catalog_mutation/async_existing.rs"]
 mod async_existing;
@@ -177,7 +178,7 @@ impl ConnectorCatalogMutation for IcebergMetadata {
             Operation::RenameTable { .. }
             | Operation::RegisterTable { .. }
             | Operation::UnregisterTable { .. }
-                if self.runtime().novarocks_catalog().native_glue().is_none() =>
+                if !is_rest(self) && self.runtime().novarocks_catalog().native_glue().is_none() =>
             {
                 return Err(unsupported("This catalog does not support table handoff"));
             }
@@ -810,6 +811,15 @@ fn view_properties(
     Ok(validated.into_iter().collect())
 }
 
+/// `DEFAULT NULL` also declares a default, as it does in Trino.
+fn defaults_require_v3() -> ConnectorError {
+    ConnectorError::new(
+        ConnectorErrorKind::Unsupported,
+        "Iceberg column defaults require format-version 3",
+    )
+    .with_public_failure_detail()
+}
+
 /// Build the neutral request's table definition.
 ///
 /// It no longer takes the connector: the one thing it used it for was asking
@@ -824,17 +834,9 @@ fn prepare_table_creation(
     control.check_active()?;
     let format_version = prepared.format_version;
     let mut properties = prepared.copy_raw_properties(control)?;
-    if format_version != FormatVersion::V3
-        && columns.iter().any(|column| {
-            column.default.as_ref().is_some_and(|value| {
-                !matches!(
-                    value,
-                    novarocks_connector_types::ConnectorDefaultValue::Null
-                )
-            })
-        })
+    if format_version != FormatVersion::V3 && columns.iter().any(|column| column.default.is_some())
     {
-        return Err(invalid("Iceberg column defaults require format-version 3"));
+        return Err(defaults_require_v3());
     }
     let schema = Schema::builder()
         .with_fields(super::type_mapping::schema_fields(columns, format_version)?)
@@ -854,7 +856,9 @@ fn prepare_table_creation(
     )?;
     let schema = Arc::try_unwrap(schema)
         .map_err(|_| internal("CREATE partition binding retained an unexpected schema alias"))?;
-    let namespace = NamespaceIdent::new(normalize_identifier(&table.namespace).map_err(invalid)?);
+    let namespace = NamespaceIdent::new(
+        novarocks_catalog_types::naming::normalize_namespace(&table.namespace).map_err(invalid)?,
+    );
     let table_name = normalize_identifier(&table.table).map_err(invalid)?;
     let sort_order = prepared.bind_layout(&schema, columns, control)?;
     let creation = TableCreation::builder()
@@ -1165,7 +1169,8 @@ fn prepare_create_preflight(
     )?;
     validate_create_column_names(columns)?;
     request.context.check_active()?;
-    let namespace = normalize_identifier(&table.namespace).map_err(invalid)?;
+    let namespace =
+        novarocks_catalog_types::naming::normalize_namespace(&table.namespace).map_err(invalid)?;
     let name = normalize_identifier(&table.table).map_err(invalid)?;
     if novarocks_connector_api::connector::is_aggregate_state_table_name(&name) {
         return Err(invalid("Iceberg aggregate state table has a reserved name").into());
@@ -1410,7 +1415,9 @@ fn execute_drop_table(
             || -> PreparationResult<_> {
                 ensure_owner(connector, &table.catalog_name)?;
                 request.context.check_active()?;
-                let namespace = normalize_identifier(&table.namespace).map_err(invalid)?;
+                let namespace =
+                    novarocks_catalog_types::naming::normalize_namespace(&table.namespace)
+                        .map_err(invalid)?;
                 let name = normalize_identifier(&table.table).map_err(invalid)?;
                 let target = CatalogTableName::new(namespace.clone(), name.clone());
                 let canonical = target.canonical();
@@ -2106,19 +2113,29 @@ fn prepare_set_table_properties(
             crate::table_properties::validate_commit_property_reset(name, change)?;
         }
     }
-    prepare_set_table_property_entries(metadata, properties.iter(), control)
+    prepare_set_table_property_entries(
+        metadata,
+        properties.iter(),
+        if base_table {
+            ExtraPropertyWrite::Alter
+        } else {
+            ExtraPropertyWrite::AlterMaterializedView
+        },
+        control,
+    )
 }
 
 pub(crate) fn prepare_set_table_property_entries<'a>(
     metadata: &crate::iceberg::spec::TableMetadata,
     properties: impl Iterator<Item = &'a (Arc<str>, novarocks_connector_types::DdlPropertyChange)>
     + Clone,
+    extra_write: ExtraPropertyWrite,
     control: &dyn ConnectorOperationControl,
 ) -> Result<crate::commit::staging::PreparedChange, ConnectorError> {
     use novarocks_connector_types::InvalidTableProperty;
 
     let prepare = || {
-        use crate::table_properties::{ExtraPropertyWrite, project_partial_raw_table_property};
+        use crate::table_properties::project_partial_raw_table_property;
         use novarocks_connector_types::{DdlPropertyChange, DdlPropertyValue};
         use std::collections::HashSet;
         control.check_active()?;
@@ -2205,7 +2222,7 @@ pub(crate) fn prepare_set_table_property_entries<'a>(
                 _ => raw.extend(project_partial_raw_table_property(
                     name,
                     change,
-                    ExtraPropertyWrite::Alter,
+                    extra_write,
                     control,
                 )?),
             }
@@ -2440,15 +2457,10 @@ fn prepare_schema_change(
         }
     }
     if let ConnectorSchemaChange::AddColumn { column, .. } = change
-        && column.default.as_ref().is_some_and(|value| {
-            !matches!(
-                value,
-                novarocks_connector_types::ConnectorDefaultValue::Null
-            )
-        })
+        && column.default.is_some()
         && metadata.format_version() != FormatVersion::V3
     {
-        return Err(invalid("Iceberg column defaults require format-version 3"));
+        return Err(defaults_require_v3());
     }
     let mut prepared = prepare_schema_updates(metadata, change)?;
     mapping::prepare(runtime, loaded, change, &mut prepared, context)?;
@@ -3017,7 +3029,7 @@ fn ensure_owner(
 
 fn table_ident(table: &ConnectorTableIdentity) -> Result<TableIdent, String> {
     TableIdent::from_strs([
-        normalize_identifier(&table.namespace)?.as_str(),
+        novarocks_catalog_types::naming::normalize_namespace(&table.namespace)?.as_str(),
         normalize_identifier(&table.table)?.as_str(),
     ])
     .map_err(|error| format!("build Iceberg table identity: {error}"))
@@ -3257,7 +3269,13 @@ fn execute_namespace_publication(
     connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
-    let (frozen, evidence, seed) = match prepare_namespace_publication(connector, request) {
+    let (frozen, evidence, seed) = match connector
+        .runtime()
+        .resources()
+        .catalog_runtime()
+        .block_on(prepare_namespace_publication(connector, request))
+        .map_err(internal)?
+    {
         Ok(prepared) => prepared,
         Err(error) => return Ok(known_uncommitted(error)),
     };
@@ -3266,7 +3284,7 @@ fn execute_namespace_publication(
 
 /// Freeze the original namespace request, operation evidence and receipt
 /// before either execution entry advances the journal.
-fn prepare_namespace_publication(
+async fn prepare_namespace_publication(
     connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
 ) -> Result<
@@ -3288,9 +3306,25 @@ fn prepare_namespace_publication(
         }
     };
     ensure_owner(connector, &namespace.catalog_name)?;
+    let mut resolved = CatalogNamespaceName::new(
+        novarocks_catalog_types::naming::normalize_namespace(&namespace.namespace)
+            .map_err(invalid)?,
+    );
+    let catalog = connector.runtime().novarocks_catalog();
+    if let Some(rest) = catalog.rest_view_endpoints() {
+        let context = crate::rest_protocol::http::RequestContext::from_connector(&request.context);
+        let ident = catalog
+            .listing_admission()
+            .run(
+                &request.context,
+                rest.resolve_namespace(&resolved, &context),
+            )
+            .await?;
+        resolved = CatalogNamespaceName::discovery(ident.to_string());
+    }
     let publication = match &request.operation {
         ConnectorCatalogMutationOperation::CreateNamespace {
-            namespace,
+            namespace: _,
             properties,
             policy,
         } => {
@@ -3303,21 +3337,17 @@ fn prepare_namespace_publication(
                 _ => return Err(internal("Malformed evaluated Iceberg schema properties")),
             };
             CatalogPublicationRequest::CreateNamespace {
-                namespace: CatalogNamespaceName::new(
-                    normalize_identifier(&namespace.namespace).map_err(invalid)?,
-                ),
+                namespace: resolved,
                 properties,
                 no_op_if_exists: *policy == CreatePolicy::NoOpIfExists,
             }
         }
-        ConnectorCatalogMutationOperation::DropNamespace {
-            namespace, policy, ..
-        } => CatalogPublicationRequest::DropNamespace {
-            namespace: CatalogNamespaceName::new(
-                normalize_identifier(&namespace.namespace).map_err(invalid)?,
-            ),
-            no_op_if_missing: *policy == DropPolicy::NoOpIfMissing,
-        },
+        ConnectorCatalogMutationOperation::DropNamespace { policy, .. } => {
+            CatalogPublicationRequest::DropNamespace {
+                namespace: resolved,
+                no_op_if_missing: *policy == DropPolicy::NoOpIfMissing,
+            }
+        }
         _ => {
             return Err(internal(
                 "Namespace publication requires a namespace mutation",
@@ -12329,56 +12359,175 @@ mod tests {
     }
 
     #[test]
-    fn ddl_extra_properties_protect_named_raw_keys_without_claiming_a_writer() {
-        use crate::table_properties::{ExtraPropertyWrite as Op, extra_property_sets};
+    fn ddl_extra_properties_refuse_protected_keys_and_open_table_settings() {
+        use crate::table_properties::{
+            ExtraPropertyWrite as Op, extra_property_sets, extra_property_unsets,
+        };
         use novarocks_connector_types::ConnectorPropertyChange;
         use novarocks_connector_types::DdlPropertyValue as V;
+        const ALL: [Op; 4] = [
+            Op::Create,
+            Op::Alter,
+            Op::CreateMaterializedView,
+            Op::AlterMaterializedView,
+        ];
+        let map = |entries: &[(&str, &str)]| {
+            V::MapVarcharVarchar(
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.to_string(), Some(value.to_string())))
+                    .collect(),
+            )
+        };
         for key in [
+            "comment",
+            "encryption.key-id",
+            "write.orc.bloom.filter.columns",
+            "write.orc.bloom.filter.fpp",
             "format-version",
-            "format_version",
+            "uuid",
+            "snapshot-count",
+            "current-snapshot-summary",
+            "current-snapshot-id",
+            "current-snapshot-timestamp-ms",
+            "current-schema",
+            "default-partition-spec",
+            "default-sort-order",
+            "current-schema-id",
             "write.format.default",
-            "commit.retry.num-retries",
-            "write.metadata.delete-after-commit.enabled",
-            "write.metadata.previous-versions-max",
             "write.parquet.row-group-size-bytes",
             "write.target-file-size-bytes",
             "gc.enabled",
-            "write.data.path",
             "novarocks.maintenance.enabled",
-            "current-schema-id",
             "novarocks.table.key_columns",
             "novarocks.update.mode.future",
-            "write.parquet.compression-codec",
-            "write.object-storage.enabled",
-            "write.parquet.bloom-filter-enabled.column.foo",
+            "format",
+            "format_version",
+            "compression_codec",
+            "partitioning",
+            "sorted_by",
+            "location",
+            "max_commit_retry",
+            "delete_after_commit_enabled",
+            "max_previous_versions",
+            "orc_bloom_filter_columns",
+            "orc_bloom_filter_fpp",
+            "object_store_layout_enabled",
+            "data_location",
+            "gc_enabled",
+            "extra_properties",
+            "parquet_bloom_filter_columns",
+            "target_max_file_size",
+            "parquet_writer_row_group_size",
+            "maintenance_enabled",
         ] {
-            let value = V::MapVarcharVarchar(vec![(key.to_uppercase(), Some("source".into()))]);
-            for operation in [Op::Create, Op::Alter] {
+            let input = map(&[(key.to_uppercase().as_str(), "1")]);
+            for operation in ALL {
                 assert_eq!(
-                    extra_property_sets(&value, operation).unwrap_err().kind(),
+                    extra_property_sets(&input, operation).unwrap_err().kind(),
                     ConnectorErrorKind::InvalidRequest,
-                    "{key}"
+                    "{key} {operation:?}"
                 );
             }
         }
+        // Removal stays wider, so a table can drop a key that an earlier write left.
+        for key in ["comment", "encryption.key-id", "uuid", "compression_codec"] {
+            extra_property_unsets(&[key.into()], false).expect(key);
+        }
+        assert_eq!(
+            extra_property_sets(
+                &map(&[
+                    ("Comment", "x"),
+                    ("my.key", "x"),
+                    ("format-version", "3"),
+                    ("encryption.key-id", "x"),
+                ]),
+                Op::Create,
+            )
+            .unwrap_err()
+            .message(),
+            "Illegal keys in extra_properties: [comment, format-version, encryption.key-id]"
+        );
+
+        let settings: [(&str, &[&str], &[&str]); 7] = [
+            (
+                "commit.retry.num-retries",
+                &["0", "7", "2147483647"],
+                &["abc", "-1", "", "2147483648"],
+            ),
+            (
+                "write.metadata.previous-versions-max",
+                &["5", "0", "-1"],
+                &["abc", "", "1.5"],
+            ),
+            (
+                "write.metadata.delete-after-commit.enabled",
+                &["true", "abc"],
+                &[],
+            ),
+            ("write.data.path", &["s3://b/p", "not a uri", ""], &[]),
+            ("write.object-storage.enabled", &["true", "abc"], &[]),
+            (
+                "write.parquet.bloom-filter-enabled.column.missing",
+                &["true", "abc"],
+                &[],
+            ),
+            (
+                "write.parquet.compression-codec",
+                &["none", "UNCOMPRESSED", "snappy", "gzip", "Zstd", ""],
+                &["lz4", "brotli", "abc"],
+            ),
+        ];
+        for (key, accepted, refused) in settings {
+            let codec = key == "write.parquet.compression-codec";
+            for value in accepted {
+                let input = map(&[(key.to_uppercase().as_str(), *value)]);
+                for operation in ALL {
+                    let actual = extra_property_sets(&input, operation);
+                    if operation == Op::Alter || (operation == Op::Create && !codec) {
+                        assert_eq!(
+                            actual.unwrap(),
+                            [ConnectorPropertyChange::Set {
+                                key: key.into(),
+                                value: (*value).into(),
+                            }]
+                        );
+                    } else {
+                        assert_eq!(
+                            actual.unwrap_err().message(),
+                            format!("Illegal keys in extra_properties: [{key}]")
+                        );
+                    }
+                }
+            }
+            for value in refused {
+                let input = map(&[(key, *value)]);
+                for operation in ALL {
+                    let error = extra_property_sets(&input, operation).unwrap_err();
+                    assert_eq!(
+                        error.kind(),
+                        ConnectorErrorKind::InvalidRequest,
+                        "{key}={value}"
+                    );
+                }
+            }
+            extra_property_unsets(&[key.into()], false).expect(key);
+        }
+
         let keys = [
             "write.row-lineage",
+            "commit.retry.min-wait-ms",
             "novarocks.logical_type.future",
             "novarocks.scalar_integer_domains.v1",
         ];
-        let value = V::MapVarcharVarchar(
-            keys.iter()
-                .map(|key| (key.to_string(), Some("stored".into())))
-                .collect(),
-        );
-        let changes = extra_property_sets(&value, Op::Create).unwrap();
-        assert_eq!(changes.len(), keys.len());
-        for (change, expected) in changes.iter().zip(keys) {
-            let ConnectorPropertyChange::Set { key, value } = change else {
-                panic!()
-            };
-            assert_eq!(key.as_ref(), expected);
-            assert_eq!(value.as_ref(), "stored");
+        for operation in ALL {
+            assert_eq!(
+                extra_property_sets(&map(&keys.map(|key| (key, "stored"))), operation).unwrap(),
+                keys.map(|key| ConnectorPropertyChange::Set {
+                    key: key.into(),
+                    value: "stored".into(),
+                })
+            );
         }
     }
 
@@ -13200,10 +13349,7 @@ mod tests {
             ("gc_enabled".into(), V::Boolean(false)),
             (
                 "extra_properties".into(),
-                V::MapVarcharVarchar(vec![
-                    ("Custom.Key".into(), Some("raw".into())),
-                    ("comment".into(), Some("extra text".into())),
-                ]),
+                V::MapVarcharVarchar(vec![("Custom.Key".into(), Some("raw".into()))]),
             ),
         ]);
         let prepared = prepare(&properties, None, &control).unwrap();
@@ -13217,17 +13363,8 @@ mod tests {
             ]
         );
         assert_eq!(prepared.raw_properties["custom.key"], "raw");
-        assert_eq!(prepared.raw_properties["comment"], "extra text");
         assert_eq!(prepared.raw_properties["gc.enabled"], "false");
         assert_eq!(prepared.raw_properties["write.target-file-size-bytes"], "0");
-        let collision = prepare(&properties, Some("actual clause comment"), &control)
-            .err()
-            .unwrap();
-        assert_eq!(collision.kind(), ConnectorErrorKind::InvalidRequest);
-        assert_eq!(
-            collision.message(),
-            "Duplicate Iceberg raw property 'comment'"
-        );
         let clause = prepare(
             &evaluated_create_property_defaults(),
             Some("actual clause 中"),

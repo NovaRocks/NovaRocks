@@ -18,11 +18,16 @@
 use super::super::super::fixtures::{dop, stats, version};
 use super::super::*;
 use crate::analysis::SortItem;
+use crate::compiler::{
+    ConnectorReadColumnFact, ConnectorReadColumnNeed, ConnectorReadLimitFact, ConnectorReadNeed,
+    ConnectorReadRequestBinding, ConnectorReadStaticContract, ConnectorReadVersionNeed,
+};
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_types::{
     CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorName,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadRelationPayload,
 };
-use novarocks_physical_plan::PhysicalPlan;
+use novarocks_physical_plan::{ConnectorColumnReference, ExactInputVersion, PhysicalPlan};
 
 pub(super) fn literal_int32(value: i64) -> TypedExpr {
     TypedExpr {
@@ -224,6 +229,169 @@ pub(super) fn finish_for_test(
         plan,
         version(),
         dop(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
+        crate::constant::test_constant_policy(),
+        &crate::compiler::SqlCompileControl::unbounded(),
+    )?
+    .finish_observed(&crate::compiler::SqlCompileControl::unbounded())?
+    .plan()
+    .clone())
+}
+
+/// The one connector scan of a plan, read as a single instance.
+pub(super) fn singleton_scan(columns: Vec<OutputColumn>) -> PhysicalPlanNode {
+    let table = crate::planner::table::TableDef {
+        name: "events".to_string(),
+        columns: columns
+            .iter()
+            .map(|column| novarocks_catalog_types::schema::ColumnDef {
+                name: column.name.clone(),
+                data_type: column.value_type.data_type().clone(),
+                nullable: column.value_type.nullable(),
+                write_default: None,
+                logical_type: None,
+            })
+            .collect(),
+        iceberg_row_lineage_metadata_columns: Vec::new(),
+        source: crate::planner::table::ScanSource::Sql(crate::planner::table::SqlScanSource::new(
+            crate::binding::SqlTableBindingId::new_for_test(71),
+            crate::planner::table::SqlTableIdentity::try_new(
+                "iceberg".to_string(),
+                "db".to_string(),
+                "events".to_string(),
+            )
+            .unwrap(),
+            crate::planner::table::SqlScanKind::Data {
+                version: crate::planner::table::SqlTableVersionSelector::Current,
+            },
+        )),
+    };
+    PhysicalPlanNode {
+        kind: PhysicalPlanKind::Scan(
+            crate::planner::physical::PhysicalScanNode::from(
+                crate::planner::payload::PlanScanNode {
+                    database: "db".to_string(),
+                    table,
+                    alias: None,
+                    columns: columns.clone(),
+                    predicates: Vec::new(),
+                    required_columns: None,
+                    mv_rewritten_from: None,
+                },
+            )
+            .finalize_connector_read_occurrence(ConnectorReadOccurrenceId::new(0))
+            .unwrap(),
+        ),
+        children: Vec::new(),
+        output_columns: columns,
+        stats: stats(),
+        probe_runtime_filters: Vec::new(),
+    }
+}
+
+fn singleton_scan_reads(columns: &[OutputColumn]) -> FinalizedConnectorReadSet {
+    let binding = crate::binding::SqlTableBindingId::new_for_test(71);
+    let needs = columns
+        .iter()
+        .enumerate()
+        .map(|(ordinal, column)| {
+            let ty = value_type(column);
+            let connector_type =
+                novarocks_connector_types::connector_type_for_value_type(&ty).unwrap();
+            ConnectorReadColumnNeed::for_test(
+                u32::try_from(ordinal).unwrap(),
+                column.name.clone(),
+                ty,
+                connector_type,
+            )
+        })
+        .collect::<Vec<_>>();
+    let need = ConnectorReadNeed::exact_projection_for_test(
+        binding,
+        ConnectorReadRelationNeed::Data {
+            relation: TableIdentity::new("iceberg", "db", "events"),
+            version: ConnectorReadVersionNeed::Current,
+        },
+        needs,
+    );
+    let connector = ConnectorReadBinding::new(
+        CatalogHandle::new(
+            CatalogName::parse("lakehouse").unwrap(),
+            CatalogVersion::from_bytes([3; 32]),
+        ),
+        ConnectorName::parse("iceberg").unwrap(),
+    );
+    let payload = |category, bytes: Vec<u8>| {
+        ConnectorEncodedPayload::new(
+            ConnectorEnvelopeHeader::new(
+                connector.connector_name().clone(),
+                connector.catalog_handle().clone(),
+                category,
+            ),
+            bytes.into(),
+        )
+    };
+    let contract = ConnectorReadStaticContract {
+        sql_binding: binding,
+        request: ConnectorReadRequestBinding::from_need(&need),
+        read: ConnectorReadReference {
+            binding: connector.clone(),
+            input_version: ExactInputVersion::try_new([9]).unwrap(),
+            relation: ConnectorReadRelationPayload::new(
+                ConnectorReadRelationKind::Table,
+                payload(ConnectorCodecCategory::ReadTable, vec![1]),
+                payload(ConnectorCodecCategory::ReadView, vec![2]),
+            ),
+        },
+        metadata_kind: None,
+        selection_digest: [8; 32],
+        schema: columns
+            .iter()
+            .enumerate()
+            .map(|(ordinal, column)| {
+                let ordinal = u32::try_from(ordinal).unwrap();
+                ConnectorReadColumnFact::new(
+                    ordinal,
+                    ConnectorColumnReference {
+                        column_payload: payload(
+                            ConnectorCodecCategory::ReadColumn,
+                            ordinal.to_be_bytes().to_vec(),
+                        ),
+                    },
+                    value_type(column),
+                )
+            })
+            .collect(),
+        predicates: Box::default(),
+        limit: ConnectorReadLimitFact::NotRequested,
+        provided_properties: ProjectedReadProperties {
+            distribution: ProjectedReadDistribution::Singleton,
+            ordering: Box::default(),
+        },
+        coverage_evidence: Box::default(),
+    };
+    FinalizedConnectorReadSet::single_for_test(binding, ConnectorReadOccurrenceId::new(0), contract)
+}
+
+/// Finish a plan that reads its one [`singleton_scan`].
+pub(super) fn finish_with_scan_for_test(
+    plan: &PhysicalPlanNode,
+) -> Result<PhysicalPlan, ContractLoweringError> {
+    let mut pending = vec![plan];
+    let scan = loop {
+        let node = pending.pop().expect("the plan reads one scan");
+        if matches!(node.kind, PhysicalPlanKind::Scan(_)) {
+            break node;
+        }
+        pending.extend(&node.children);
+    };
+    let installation = installation![Numeric, Value, Collection, Window, Aggregate];
+    Ok(lower_final_physical_plan_with_connector_reads(
+        plan,
+        version(),
+        dop(),
+        singleton_scan_reads(&scan.output_columns),
         crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
         installation.clone(),
         crate::constant::test_constant_policy(),

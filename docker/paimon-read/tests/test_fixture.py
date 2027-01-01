@@ -57,7 +57,6 @@ class WriterInputTest(unittest.TestCase):
         self.assertEqual(int(versions["PAIMON_SPARK_JAR_SIZE"]), source["artifacts"]["paimon-spark.jar"]["bytes"])
 
 
-@unittest.skip("Paimon fixture tests are suspended pending detailed connector design")
 class FixtureContractTest(unittest.TestCase):
     def test_publication_unset_then_exports_load_without_shell_or_ambient_values(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -286,6 +285,55 @@ class FixtureContractTest(unittest.TestCase):
                     entry["value"]["max_snapshot_id"] = 2
             fixture.validate_stage_markers(root, "s2", advanced)
 
+    def test_rename_requires_same_ids_types_order_and_data(self):
+        before = {"snapshot": {"snapshot_id": 1, "schema_id": 0}, "files": {"a": 0},
+                  "schema_id": 0, "fields": [{"name": "id", "id": 0, "type": "INT"},
+                                             {"name": "old_name", "id": 1, "type": "STRING"}]}
+        after = {**before, "schema_id": 1,
+                 "fields": [before["fields"][0], {**before["fields"][1], "name": "name"}]}
+        fixture.check_rename(before, after)
+        for change in ({"schema_id": 0}, {"snapshot": {}}, {"files": {}},
+                       {"fields": list(reversed(after["fields"]))},
+                       {"fields": [after["fields"][0], {**after["fields"][1], "id": 2}]}):
+            with self.subTest(change=change), self.assertRaises(fixture.FixtureError):
+                fixture.check_rename(before, {**after, **change})
+
+    def test_order_change_needs_cross_file_history(self):
+        old = {"base": [(1, 10), (2, 10)]}
+        active = {**old, "update": [(1, 50)], "tombstone": [(2, 10)]}
+        fixture.check_changes("s2", active, old, active)
+        for bad in ({"update": [], "tombstone": []}, {**old, "update": []},
+                    {**old, "update": [], "unrelated": []}):
+            with self.assertRaises(fixture.FixtureError):
+                fixture.check_changes("s2", bad, old, active)
+
+    def test_lower_sequence_and_compaction_need_new_files(self):
+        rows = {"old": [(10, "early-higher")], "late": [(9, "late-lower")]}
+        fixture.check_sequence("s2", rows, rows, {"old"})
+        with self.assertRaises(fixture.FixtureError):
+            fixture.check_sequence("s2", rows, rows, {"old", "late"})
+        with self.assertRaises(fixture.FixtureError):
+            fixture.check_sequence("s2", {"old"}, rows, {"old"})
+        new = {"new": {"level": 1}}
+        fixture.check_compaction("pk", rows, new, {"commit_kind":"COMPACT"})
+        for old, commit in ((new, "COMPACT"), (rows, "APPEND")):
+            with self.assertRaises(fixture.FixtureError):
+                fixture.check_compaction("pk", old, new, {"commit_kind":commit})
+
+    def test_frozen_relations_reject_lost_duplicates_and_type_coercion(self):
+        for stage in fixture.STAGES:
+            rows = fixture.load_expected(stage)
+            sql = fixture.render_stage(stage)
+            self.assertEqual({row["table"] for row in rows},
+                             set(fixture.re.findall(r"NR_ORACLE[|]\w+[|](\w+)[|]", sql)))
+            order = next(row for row in rows if row["table"] == "orders" and row["value"]["id"] == 1)
+            self.assertEqual(rows.count(order), 2)
+            with self.assertRaises(fixture.FixtureError):
+                fixture.verify_oracle(stage, {"oracle": [r for r in rows if r != order] + [order]})
+            order["value"]["id"] = True
+            with self.assertRaises(fixture.FixtureError):
+                fixture.verify_oracle(stage, {"oracle": rows})
+
     def test_command_failure_is_redacted_before_it_is_raised(self) -> None:
         with self.assertRaises(fixture.FixtureError) as caught:
             fixture.run_command(
@@ -312,6 +360,8 @@ class FixtureContractTest(unittest.TestCase):
             output.mkdir()
             fixture.publish_configs(output, runtime, scope)
             fixture.assert_artifacts_secret_free(output, runtime)
+            self.assertFalse((output / "catalog.sql").exists())
+            self.assertNotIn("paimon_", (output / "sql-runner.toml").read_text())
             sidecar = (output / "base-server" / "novarocks.properties").read_text()
             published = sidecar + (output / "sql-runner.toml").read_text()
             self.assertNotIn("test-access", published)
@@ -344,8 +394,7 @@ class FixtureContractTest(unittest.TestCase):
                 fixture.verify_remote_inventory(root, runtime, scope.warehouse_uri)
 
     def test_format_report_comes_from_object_bytes(self) -> None:
-        import fastavro
-        import pyarrow.parquet
+        from types import SimpleNamespace
 
         runtime = self.runtime(Path("/tmp"))
         scope = fixture.make_scope("unit-run", "test-env", "a" * 64)
@@ -405,8 +454,11 @@ class FixtureContractTest(unittest.TestCase):
                 "read_remote_object",
                 side_effect=lambda _runtime, _uri, key: payloads[key],
             ),
-            mock.patch.object(pyarrow.parquet, "ParquetFile", ParquetFile),
-            mock.patch.object(fastavro, "reader", AvroReader),
+            mock.patch.dict(sys.modules, {
+                "pyarrow": SimpleNamespace(parquet=SimpleNamespace(ParquetFile=ParquetFile)),
+                "pyarrow.parquet": SimpleNamespace(ParquetFile=ParquetFile),
+                "fastavro": SimpleNamespace(reader=AvroReader),
+            }),
         ):
             report = fixture.inspect_object_formats(
                 runtime, scope.warehouse_uri, objects
@@ -507,6 +559,54 @@ class FixtureContractTest(unittest.TestCase):
             with self.assertRaises(fixture.FixtureError):
                 fixture.verify_ready(output_dir)
 
+    def test_four_publications_preserve_prior_receipts_and_clean_up(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runtime = self.runtime(root)
+            env = root / "env"
+            env.write_text("NOVA_ENV_ID=test-env\n")
+            runtime.fe_etc_dir.mkdir()
+            (runtime.fe_etc_dir / "config.properties").write_text("coordinator=true\n")
+            runtime.sql_config.write_text('host = "localhost"\n')
+            out = root / "staged"
+            args = Namespace(env_file=str(env), output_dir=str(out), run_id="run",
+                             dry_run=False, stop_after="s1")
+            inventory = []
+
+            def write_stage(_runtime, _versions, _scope, _image, stage):
+                inventory.append({"key": "fixture.db/data/" + stage, "size": 8, "etag": stage})
+                return "ok"
+
+            with (
+                mock.patch.object(fixture, "load_runtime", return_value=runtime),
+                mock.patch.object(fixture, "prepare_writer_image", return_value={"image_id":"image"}) as image,
+                mock.patch.object(fixture, "run_spark_stage", side_effect=write_stage) as writer,
+                mock.patch.object(fixture, "validate_stage_markers"),
+                mock.patch.object(fixture, "validate_layout"),
+                mock.patch.object(fixture, "inspect_object_formats", return_value={"inspected":[]}),
+                mock.patch.object(fixture, "collect_objects",
+                                  side_effect=lambda *_args, **_kw: sorted(inventory, key=lambda x: x["key"])),
+                mock.patch.object(fixture, "cleanup_prefix", side_effect=lambda *_args: inventory.clear()),
+                redirect_stdout(StringIO()),
+            ):
+                fixture.execute_prepare(args)
+                first = (out / "READY").read_bytes()
+                args.stop_after = "schema"
+                fixture.execute_prepare(args)
+                self.assertEqual((out / "history/s1/READY").read_bytes(), first)
+                image.assert_called_once()
+                self.assertEqual(writer.call_count, 4)
+                self.assertEqual(fixture.verify_ready(out)["last_stage"], "schema")
+                self.assertEqual(len(fixture.read_json(out / "stages/s2.json")["publication"]["objects"]), 2)
+                inventory.append({"key":"extra", "size":1, "etag":"changed"})
+                with self.assertRaisesRegex(fixture.FixtureError, "drift"):
+                    fixture.execute_cleanup(args)
+                self.assertTrue((out / "READY").exists())
+                inventory.pop()
+                fixture.execute_cleanup(args)
+                self.assertFalse((out / "READY").exists())
+                self.assertTrue((out / "CLEANED").exists())
+
     def test_prepare_is_idempotent_at_an_exact_ready_stage(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -536,7 +636,8 @@ class FixtureContractTest(unittest.TestCase):
             spark_output = "\n".join(lines)
 
             def publish_configs(target: Path, *_: object) -> None:
-                for name in ("catalog.sql", "base-server/config.properties", "sql-runner.toml"):
+                for name in ("base-server/config.properties", "sql-runner.toml"):
+                    (target / name).parent.mkdir(parents=True, exist_ok=True)
                     (target / name).write_text(f"{name}\n")
 
             args = Namespace(
@@ -555,13 +656,16 @@ class FixtureContractTest(unittest.TestCase):
                 mock.patch.object(
                     fixture,
                     "collect_objects",
-                    return_value=[{"key": "fixture.db/table/schema/schema-0", "size": 1, "etag": "e"}],
+                    side_effect=lambda *args, **kw: [] if kw.get("allow_empty") else [
+                        {"key": "fixture.db/table/schema/schema-0", "size": 1, "etag": "e"}
+                    ],
                 ) as inventory,
                 mock.patch.object(
                     fixture,
                     "inspect_object_formats",
                     return_value={"parquet": {}, "avro_manifest": {}, "inspected": []},
                 ),
+                mock.patch.object(fixture, "validate_layout"),
                 mock.patch.object(fixture, "publish_configs", side_effect=publish_configs),
                 redirect_stdout(StringIO()),
             ):
@@ -569,7 +673,60 @@ class FixtureContractTest(unittest.TestCase):
                 first_ready = (output_dir / "READY").read_text()
                 self.assertEqual(fixture.execute_prepare(args), 0)
                 self.assertEqual((output_dir / "READY").read_text(), first_ready)
-                self.assertEqual(inventory.call_count, 2)
+                self.assertEqual(inventory.call_count, 4)
+                args.dry_run = True
+                with self.assertRaisesRegex(fixture.FixtureError, "empty output"):
+                    fixture.execute_prepare(args)
+                self.assertEqual((output_dir / "READY").read_text(), first_ready)
+                args.dry_run = False
+                args.stop_after = "s2"
+                with mock.patch.object(fixture, "run_spark_stage", side_effect=fixture.FixtureError("test-secret")):
+                    with self.assertRaisesRegex(fixture.FixtureError, "<redacted>"):
+                        fixture.execute_prepare(args)
+                self.assertFalse((output_dir / "READY").exists())
+                self.assertNotIn("test-secret", (output_dir / "FAILED.json").read_text())
+                with self.assertRaisesRegex(fixture.FixtureError, "not READY"):
+                    fixture.execute_prepare(args)
+                inventory.side_effect = [
+                    [{"key": "foreign", "etag": "changed", "size": 1}], [], []
+                ]
+                with mock.patch.object(fixture, "cleanup_prefix") as remove:
+                    with self.assertRaisesRegex(fixture.FixtureError, "inventory drift"):
+                        fixture.execute_cleanup(args)
+                    remove.assert_not_called()
+                    self.assertEqual(fixture.execute_cleanup(args), 0)
+                    remove.assert_called_once()
+                    self.assertTrue((output_dir / "CLEANED").is_file())
+                    with self.assertRaisesRegex(fixture.FixtureError, "already cleaned"):
+                        fixture.execute_cleanup(args)
+
+    def test_lock_is_shared_between_distinct_directories(self):
+        first = fixture.make_scope("one", "env", "definition")
+        other = fixture.make_scope("two", "env", "definition")
+        with fixture.prefix_lock(first.warehouse_uri), fixture.prefix_lock(other.warehouse_uri):
+            with self.assertRaisesRegex(fixture.FixtureError, "busy"):
+                with fixture.prefix_lock(first.warehouse_uri):
+                    self.fail("duplicate writer")
+
+    def test_preexisting_prefix_and_missing_image_never_start_writer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            env = root / "env"
+            env.write_text("NOVA_ENV_ID=test-env\n")
+            args = Namespace(env_file=str(env), output_dir=str(root / "out"),
+                             run_id="run", dry_run=False, stop_after="s1")
+            with (
+                mock.patch.object(fixture, "load_runtime", return_value=self.runtime(root)),
+                mock.patch.object(fixture, "collect_objects", side_effect=[[{"key":"taken"}], []]),
+                mock.patch.object(fixture, "prepare_writer_image", return_value={}) as prepare,
+                mock.patch.object(fixture, "run_spark_stage") as writer,
+            ):
+                with self.assertRaisesRegex(fixture.FixtureError, "already owned"):
+                    fixture.execute_prepare(args)
+                prepare.assert_not_called()
+                with self.assertRaisesRegex(fixture.FixtureError, "image is unknown"):
+                    fixture.execute_prepare(args)
+                writer.assert_not_called()
 
     def test_cleanup_asserts_owned_prefix_is_empty(self) -> None:
         runtime = self.runtime(Path("/tmp"))

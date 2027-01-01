@@ -4,10 +4,10 @@ Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
     producer binding 1, fragment = 1, node = 7, expr = (s.s)
-    consumer binding 1, fragment = 2, node = 10, expr = (b.k), activation = BlockingSnapshot
+    consumer binding 1, fragment = 3, node = 11, expr = (b.k)
   dynamic filter channel 2
     producer binding 2, fragment = 1, node = 5, expr = (b.k)
-    consumer binding 2, fragment = 4, node = 12, expr = (a.k), activation = BlockingSnapshot
+    consumer binding 2, fragment = 2, node = 10, expr = (a.k)
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -17,7 +17,7 @@ PLAN FRAGMENT 0
     Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
-  STAGE PLACEMENT: follow-sources([2,3,4])
+  STAGE PLACEMENT: follow-sources([3,4,2])
   DRIVER DOMAIN: multiple, min=2
   PARTITION: HASH_PARTITIONED (a.k)
   STREAM DATA SINK
@@ -50,41 +50,9 @@ PLAN FRAGMENT 2
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 8
-    PARTITION: HASH_PARTITIONED (b.k)
-10:SCAN ${case_db}.g3_bj_right (alias=b)
-    Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-     TABLE: ${case_db}.g3_bj_right
-     connector-filter scan=cr1 disposition=pruning-only
-       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
-     columns: k, w
-     min-max stats
-     predicates: b.k IS NOT NULL
-PLAN FRAGMENT 3
-  OUTPUT EXPRS: *
-  STAGE PLACEMENT: scan-work
-  DRIVER DOMAIN: auto
-  PARTITION: UNPARTITIONED
-  STREAM DATA SINK
-    EXCHANGE ID: 9
-    PARTITION: HASH_PARTITIONED (s.s)
-11:SCAN ${case_db}.g3_bj_small (alias=s)
-    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-     TABLE: ${case_db}.g3_bj_small
-     connector-filter scan=cr2 disposition=pruning-only
-       connector-constraint occurrence=0 column=s ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
-     columns: s
-     min-max stats
-     predicates: s.s IS NOT NULL
-PLAN FRAGMENT 4
-  OUTPUT EXPRS: *
-  STAGE PLACEMENT: scan-work
-  DRIVER DOMAIN: auto
-  PARTITION: UNPARTITIONED
-  STREAM DATA SINK
     EXCHANGE ID: 6
     PARTITION: HASH_PARTITIONED (a.k)
-12:SCAN ${case_db}.g3_bj_left (alias=a)
+10:SCAN ${case_db}.g3_bj_left (alias=a)
     Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.g3_bj_left
      connector-filter scan=cr0 disposition=pruning-only
@@ -92,3 +60,35 @@ PLAN FRAGMENT 4
      columns: k, v
      min-max stats
      predicates: a.k IS NOT NULL
+PLAN FRAGMENT 3
+  OUTPUT EXPRS: *
+  STAGE PLACEMENT: scan-work
+  DRIVER DOMAIN: auto
+  PARTITION: UNPARTITIONED
+  STREAM DATA SINK
+    EXCHANGE ID: 8
+    PARTITION: HASH_PARTITIONED (b.k)
+11:SCAN ${case_db}.g3_bj_right (alias=b)
+    Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+     TABLE: ${case_db}.g3_bj_right
+     connector-filter scan=cr1 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+     columns: k, w
+     min-max stats
+     predicates: b.k IS NOT NULL
+PLAN FRAGMENT 4
+  OUTPUT EXPRS: *
+  STAGE PLACEMENT: scan-work
+  DRIVER DOMAIN: auto
+  PARTITION: UNPARTITIONED
+  STREAM DATA SINK
+    EXCHANGE ID: 9
+    PARTITION: HASH_PARTITIONED (s.s)
+12:SCAN ${case_db}.g3_bj_small (alias=s)
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+     TABLE: ${case_db}.g3_bj_small
+     connector-filter scan=cr2 disposition=pruning-only
+       connector-constraint occurrence=0 column=s ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+     columns: s
+     min-max stats
+     predicates: s.s IS NOT NULL

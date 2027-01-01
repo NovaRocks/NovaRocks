@@ -1,6 +1,6 @@
 line	rule	alternative	label	clause	sql	gate
 282	corresponding	1		1	TABLE x UNION CORRESPONDING BY ( x ) TABLE x	corresponding
-283	corresponding	1		0	TABLE x UNION CORRESPONDING TABLE x	corresponding
+283	corresponding	1		0	TABLE x UNION CORRESPONDING TABLE x	corresponding_by_name
 347	pivot	1		1	SELECT * FROM x PIVOT ( ? , ? FOR x IN ( ? ) )	pivot
 348	pivot	1		2	SELECT * FROM x PIVOT ( ? FOR x IN ( ? , ? ) )	pivot
 349	pivot	1		3	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) GROUP BY ? )	pivot

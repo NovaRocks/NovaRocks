@@ -88,6 +88,9 @@ if [ "$1" = stop ]; then
     exit 0
 fi
 while [ "$#" -gt 0 ]; do
+    if [ "$1" = --config-dir ] && [ -d "$2/catalog" ] && [ -f "$state/capture-catalogs" ]; then
+        cp -R "$2/catalog" "$state/catalog"
+    fi
     if [ "$1" = --cidfile ] && [ ! -e "$state/never-created" ]; then
         cp "$state/id" "$2"
     fi
@@ -120,6 +123,15 @@ esac
     }
 
     fn start(&self) -> Result<ReferenceRun> {
+        self.start_for(Path::new("/repository"), true, None)
+    }
+
+    fn start_for(
+        &self,
+        root: &Path,
+        rest: bool,
+        hive: Option<&crate::hive_input::PreparedInput>,
+    ) -> Result<ReferenceRun> {
         let script = |name: &str| vec!["sh".into(), self.0.path().join(name).into()];
         let health_timeout = Duration::from_millis(500);
         ReferenceRun::start_with(
@@ -132,10 +144,11 @@ esac
                 // spawn its monitor instead of polling up to the deadline.
                 health_interval: health_timeout / 2,
             },
-            Path::new("/repository"),
-            Some(Path::new("/fixture/env.sh")),
+            root,
+            rest.then_some(Path::new("/fixture/env.sh")),
             &image(Some("sha256:bound")),
             None,
+            hive,
         )
     }
 
@@ -239,6 +252,53 @@ fn started_reference_records_its_identity_and_stops_the_exact_container() {
         serde_json::json!({"reference": "removed", "container_id": CONTAINER})
     );
     fake.assert_stopped_once();
+}
+
+#[test]
+fn hive_uses_the_shared_network_but_installs_rest_only_when_selected() {
+    let mut input = crate::hive_input::tests::prepared();
+    input.env_file = Some("/fixture/env.sh".into());
+    for rest in [false, true] {
+        let fake = FakeTools::new("healthy", trino_server(&["hive", "hive_named"]));
+        let root = fake.0.path();
+        let template = root.join(CONFIG_DIRECTORY).join("catalog");
+        std::fs::create_dir_all(&template).unwrap();
+        std::fs::write(
+            template.join("ice_rest.properties"),
+            "connector.name=iceberg",
+        )
+        .unwrap();
+        fake.write("capture-catalogs", "");
+        let run = fake.start_for(root, rest, Some(&input)).unwrap();
+        let start = &fake.calls()[0];
+        assert_eq!(start.contains("--without-rest"), !rest);
+        assert!(start.contains("--env-file /fixture/env.sh"));
+        let catalog = root.join("catalog");
+        assert!(catalog.join("hive.properties").is_file());
+        assert!(catalog.join("hive_named.properties").is_file());
+        assert_eq!(catalog.join("ice_rest.properties").exists(), rest);
+        assert!(
+            run.require_hive(&input)
+                .unwrap_err()
+                .to_string()
+                .contains("Trino 484")
+        );
+        run.stop().unwrap();
+        fake.assert_stopped_once();
+    }
+}
+
+#[test]
+fn attached_catalog_names_alone_cannot_establish_a_hive_reference() {
+    let port = trino_server(&["hive", "hive_named"]);
+    let run = ReferenceRun::connect(&format!("http://127.0.0.1:{port}")).unwrap();
+    run.require_catalogs(&names(&["hive", "hive_named"]))
+        .unwrap();
+    let error = run
+        .require_hive(&crate::hive_input::tests::prepared())
+        .unwrap_err();
+    assert!(error.to_string().contains("Trino 484"));
+    assert_eq!(run.stop().unwrap(), ReferenceExit::NotOwned);
 }
 
 #[test]
@@ -456,6 +516,26 @@ fn catalog_needs_follow_the_effective_conditions() {
 }
 
 #[test]
+fn ordinary_hive_has_no_implicit_rest_requirement() {
+    let mut case = CaseRequirements::default();
+    case.conditions.hive_prepared_input = Some(true);
+    assert!(!case.requires_rest());
+    assert_eq!(
+        catalog_needs(&case),
+        CatalogNeeds {
+            needed: names(&["hive", "hive_named"]),
+            unprovided: BTreeSet::new(),
+        }
+    );
+    case.conditions.catalogs = Some(vec![CatalogPurpose::RestAddFiles]);
+    assert!(case.requires_rest());
+    assert_eq!(
+        catalog_needs(&case).needed,
+        names(&["hive", "hive_named", "ice_rest_add_files"])
+    );
+}
+
+#[test]
 fn provided_catalogs_are_exactly_the_configured_ones() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -494,7 +574,7 @@ fn mysql_reference_config_keeps_the_template_and_rest_catalogs_separate() {
     };
     for rest in [false, true] {
         let output = root.path().join(if rest { "both" } else { "mysql" });
-        create_config(&source, &output, rest, &catalog).unwrap();
+        create_config(&source, &output, rest, Some(&catalog), None).unwrap();
         assert_eq!(output.join("catalog/ice_rest.properties").exists(), rest);
         assert!(output.join("catalog/mysql.properties").exists());
         assert!(

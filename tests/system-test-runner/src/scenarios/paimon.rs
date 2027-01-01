@@ -25,7 +25,7 @@
 use super::connector::{
     await_resource_convergence, connector_launch_config, require_three_backends, resource_baseline,
 };
-use super::declarations::{DOCKER_ENVIRONMENT, PAIMON_SUSPENDED, PREPARED_DATASET, PRIVATE_REST};
+use super::declarations::{DOCKER_ENVIRONMENT, PREPARED_DATASET, PRIVATE_REST};
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use super::static_catalog_placement::StaticRestCatalogs;
 use super::task_evidence::assert_query_completed_across_boundary;
@@ -85,15 +85,103 @@ const FIXTURE_SETUP_TIMEOUT: Duration = Duration::from_secs(600);
 const FIXTURE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(120);
 const FIXTURE_PROCESS_POLL: Duration = Duration::from_millis(20);
 
+mod cache;
+mod pushdown;
+mod read_faults;
+mod scan_quota;
+
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
+        Box::new(PaimonCatalogDiscovery),
+        Box::new(pushdown::Pushdown),
+        Box::new(read_faults::Faults::default()),
         Box::new(PaimonReadData::default()),
         Box::new(PaimonSnapshotAndSchema::default()),
-        Box::new(PaimonMergeFilterCorrectness),
+        Box::new(PaimonMergeFilterCorrectness::default()),
         Box::new(PaimonCancelAndBudget::default()),
         Box::new(PaimonUnsupportedAndBinding),
         Box::new(IcebergPaimonRead::default()),
     ]
+}
+
+struct PaimonCatalogDiscovery;
+
+fn discovery_input() -> Result<(Fixture, &'static str)> {
+    let input = FIXTURE_MANIFEST_INPUT.read()?;
+    let manifest: Value = serde_json::from_slice(&fs::read(&input)?)?;
+    let (stage, column) = match manifest["last_stage"].as_str() {
+        Some("compacted") => ("compacted", "old_name"),
+        Some("schema") => ("schema", "name"),
+        _ => bail!("Paimon discovery requires a compacted or schema publication"),
+    };
+    let fixture = load_fixture(Path::new(&input), stage)?;
+    verify_fixture(&fixture.root)?;
+    Ok((fixture, column))
+}
+
+impl Scenario for PaimonCatalogDiscovery {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("paimon")
+    }
+    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(super::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PublishedDataset)
+            .with_heavy(PREPARED_DATASET)
+            .with_environment(&SHARED_PAIMON_INPUTS)
+    }
+    fn name(&self) -> &'static str {
+        "connector/paimon-catalog-discovery"
+    }
+    fn is_explicit_stage(&self) -> bool {
+        true
+    }
+    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
+        paimon_launch_config(root, "paimon_catalog", &discovery_input()?.0, None)
+    }
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        require_three_backends(context)?;
+        let (_, column) = discovery_input()?;
+        let mut session = connect(context, "open Paimon discovery session")?;
+        for (sql, expected) in [
+            ("SHOW SCHEMAS FROM paimon_catalog", "fixture"),
+            ("SHOW TABLES FROM paimon_catalog.fixture", "append_rename"),
+        ] {
+            let rows = session.execute(sql)?.rows;
+            ensure!(
+                rows.iter().any(
+                    |row| matches!(row.first(),Some(TrinoValue::Text(name)) if name == expected)
+                ),
+                "missing expected Paimon metadata in {sql}"
+            );
+        }
+        let rows = session
+            .execute("DESCRIBE paimon_catalog.fixture.append_rename")?
+            .rows;
+        let names = rows
+            .iter()
+            .map(|row| match row.first() {
+                Some(TrinoValue::Text(name)) => Ok(name.as_str()),
+                _ => bail!("DESCRIBE has no column name"),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            names == ["id", column],
+            "wrong Paimon field order or rename"
+        );
+        let rows = session
+            .execute("SELECT id FROM paimon_catalog.fixture.append_rename ORDER BY id")
+            .and_then(paimon_integer_rows)?;
+        ensure!(rows == [1, 2], "Paimon discovery lost rows");
+        let orc = session
+            .execute("SELECT id, value FROM paimon_catalog.fixture.unsupported_orc")
+            .and_then(paimon_int_text)?;
+        ensure!(
+            orc == [(1, "orc".into())],
+            "Paimon ORC rows differ from the oracle"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -121,7 +209,7 @@ fn read_data_sqls() -> Vec<String> {
         ),
         format!("SELECT count(*) FROM {catalog}.fixture.empty_append"),
         format!(
-            "SELECT id, CAST(c_decimal AS VARCHAR), HEX(c_binary), CAST(c_timestamp AS VARCHAR) FROM {catalog}.fixture.type_matrix ORDER BY id"
+            "SELECT id FROM {catalog}.fixture.orders WHERE dt=DATE '2026-12-30' AND amount=10 ORDER BY id"
         ),
     ]
 }
@@ -135,7 +223,6 @@ impl Scenario for PaimonReadData {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PublishedDataset)
-            .with_pause(PAIMON_SUSPENDED)
             .with_heavy(PREPARED_DATASET)
             .with_environment(&SHARED_PAIMON_INPUTS)
             .with_observation(ScenarioObservation::Prelaunch("shared scan evidence"))
@@ -150,12 +237,12 @@ impl Scenario for PaimonReadData {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        paimon_launch_config(
-            scenario_root,
-            "paimon_read_data",
-            &load_shared_fixture("schema")?,
-            None,
-        )
+        let fixture = load_shared_fixture("schema")?;
+        let direct = fixture.catalog("paimon_direct", &fixture.endpoint);
+        let mut launch =
+            paimon_launch_config(scenario_root, "paimon_read_data", &fixture, Some(direct))?;
+        super::connector::apply_reader_cache(scenario_root, &mut launch.config_overlay)?;
+        Ok(launch)
     }
 
     fn test_session_plan(
@@ -225,23 +312,12 @@ impl Scenario for PaimonReadData {
         ensure!(empty == [0], "empty Paimon table returned {empty:?}");
 
         let selected = self.intent.take(3)?;
-        let typed: Vec<TypedPaimonRow> =
-            selected_rows(context, &mut control, &selected, paimon_typed)
-                .context("read Paimon scalar type matrix")?;
+        let rows = selected_rows(context, &mut control, &selected, paimon_integer_rows)?;
         ensure!(
-            typed
-                == [
-                    (
-                        1,
-                        Some("12345678901234567890123456789.123456789".to_string()),
-                        Some("00FF10".to_string()),
-                        Some("2024-02-29 12:34:56.123456".to_string()),
-                    ),
-                    (2, None, None, None),
-                ],
-            "Paimon scalar type rows differ from the external oracle: {typed:?}"
+            rows == [1, 1],
+            "Paimon date filtering changed duplicate multiplicity"
         );
-
+        cache::verify(context, &mut control)?;
         wait_for_distributed_reader_lifecycle(context, &before)?;
         await_resource_convergence(context, &baseline, "Paimon read-data queries")?;
 
@@ -264,7 +340,6 @@ impl Scenario for PaimonSnapshotAndSchema {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivatePaimonWithSpark)
-            .with_pause(PAIMON_SUSPENDED)
             .with_heavy(PREPARED_DATASET)
             .with_environment(&[
                 FIXTURE_ENV_FILE_INPUT,
@@ -386,7 +461,19 @@ impl Scenario for PaimonSnapshotAndSchema {
                 .context("read newly published Paimon S2")?;
             ensure!(s2 == [1, 2, 3], "fresh query did not observe S2: {s2:?}");
 
-            advance_owned_fixture(&owned, "schema", context.deadline())?;
+            for (stage, field) in [("compacted", "old_name"), ("schema", "name")] {
+                advance_owned_fixture(&owned, stage, context.deadline())?;
+                verify_fixture(&owned.root)?;
+                let rows = control
+                    .execute(format!(
+                        "SELECT id, {field} FROM {CATALOG}.fixture.append_rename ORDER BY id"
+                    ))
+                    .and_then(paimon_int_text)?;
+                ensure!(
+                    rows == [(1, "before-a".into()), (2, "before-b".into())],
+                    "Paimon rename changed prior rows at {stage}"
+                );
+            }
             context.remaining("read Paimon schema after external fixture advance")?;
             let evolved: Vec<(i64, String, Option<String>)> = control
                 .execute(format!(
@@ -424,7 +511,10 @@ impl Scenario for PaimonSnapshotAndSchema {
     }
 }
 
-struct PaimonMergeFilterCorrectness;
+#[derive(Default)]
+struct PaimonMergeFilterCorrectness {
+    fixture: Mutex<Option<OwnedFixture>>,
+}
 
 impl Scenario for PaimonMergeFilterCorrectness {
     fn features(&self) -> ScenarioFeatures {
@@ -434,10 +524,14 @@ impl Scenario for PaimonMergeFilterCorrectness {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PublishedDataset)
-            .with_pause(PAIMON_SUSPENDED)
+            .with_fixture(ScenarioFixture::PrivatePaimonWithSpark)
             .with_heavy(PREPARED_DATASET)
-            .with_environment(&SHARED_PAIMON_INPUTS)
+            .with_environment(&[
+                FIXTURE_ENV_FILE_INPUT,
+                PAIMON_S3_ACCESS_KEY,
+                PAIMON_S3_SECRET_KEY,
+            ])
+            .with_environment(DOCKER_ENVIRONMENT)
     }
 
     fn name(&self) -> &'static str {
@@ -449,96 +543,170 @@ impl Scenario for PaimonMergeFilterCorrectness {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+        let fixture = prepare_owned_fixture(scenario_root, "s2")?;
+        let root = fixture.root.clone();
+        *self.fixture.lock().expect("Paimon fixture mutex poisoned") = Some(fixture);
         paimon_launch_config(
             scenario_root,
             "paimon_merge",
-            &load_shared_fixture("schema")?,
+            &load_fixture(&root.join("manifest.json"), "s2")?,
             None,
         )
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
+        let fixture = self
+            .fixture
+            .lock()
+            .expect("Paimon fixture mutex poisoned")
+            .clone()
+            .context("missing merge fixture")?;
         let baseline = resource_baseline(context)?;
         let mut control = connect(context, "connect Paimon merge control session")?;
-        const CATALOG: &str = "paimon_merge";
-
-        let compacted: Vec<(i64, i64, String)> = control
-            .execute(format!(
-                "SELECT id, metric, note FROM {CATALOG}.fixture.pk_default ORDER BY id"
-            ))
-            .and_then(paimon_int_int_text)
-            .context("read compacted deduplicate Paimon table")?;
-        ensure!(
-            compacted
-                == [
-                    (1, 21, "new-a".to_string()),
-                    (2, 22, "new-b".to_string()),
-                    (4, 40, "new-d".to_string()),
-                ],
-            "compacted deduplicate result differs from the oracle: {compacted:?}"
-        );
-
-        let uncompact: Vec<(i64, i64, String)> = control
-            .execute(format!(
-                "SELECT id, metric, note FROM {CATALOG}.fixture.pk_dynamic ORDER BY id"
-            ))
-            .and_then(paimon_int_int_text)
-            .context("read uncompact dynamic-bucket deduplicate Paimon table")?;
-        ensure!(
-            uncompact
-                == [
-                    (101, 1111, "d101-new".to_string()),
-                    (102, 1020, "d102".to_string()),
-                    (103, 1030, "d103".to_string()),
-                    (104, 1040, "d104".to_string()),
-                    (105, 1050, "d105".to_string()),
-                ],
-            "uncompact deduplicate result differs from the oracle: {uncompact:?}"
-        );
-
-        let sequence: Vec<(i64, i64, String)> = control
-            .execute(format!(
-                "SELECT id, seq, value FROM {CATALOG}.fixture.pk_sequence ORDER BY id"
-            ))
-            .and_then(paimon_int_int_text)
-            .context("read sequence-field Paimon table")?;
-        ensure!(
-            sequence
-                == [
-                    (1, 11, "seq-11".to_string()),
-                    (3, 1, "seq-1".to_string()),
-                    (4, 7, "equal-second".to_string()),
-                ],
-            "sequence-field winners differ from the oracle: {sequence:?}"
-        );
-
-        let filtered: Vec<(i64, i64)> = control
-            .execute(format!(
-                "SELECT id, metric FROM {CATALOG}.fixture.pk_dynamic \
-                 WHERE (id = 101 OR id = 105) AND metric >= 1050 ORDER BY id LIMIT 2"
-            ))
-            .and_then(paimon_int_int)
-            .context("apply engine predicate and limit after Paimon merge")?;
-        ensure!(
-            filtered == [(101, 1111), (105, 1050)],
-            "filter/limit changed merged Paimon rows: {filtered:?}"
-        );
-        let deleted: Vec<i64> = control
-            .execute(format!(
-                "SELECT count(*) FROM {CATALOG}.fixture.pk_all_deleted"
-            ))
-            .and_then(paimon_integer_rows)
-            .context("read all-deleted Paimon key group")?;
-        ensure!(
-            deleted == [0],
-            "deleted Paimon keys were resurrected: {deleted:?}"
-        );
-
-        await_resource_convergence(context, &baseline, "Paimon merge/filter reads")?;
-
+        for stage in ["s2", "compacted"] {
+            if stage == "compacted" {
+                advance_owned_fixture(&fixture, stage, context.deadline())?;
+            }
+            load_fixture(&fixture.root.join("manifest.json"), stage)?;
+            verify_fixture(&fixture.root)?;
+            context.action(format!("check merged rows at {stage}"));
+            check_merged_rows(&mut control)?;
+            await_resource_convergence(context, &baseline, "Paimon merge/filter reads")?;
+        }
         Ok(())
     }
+    fn teardown(&self) -> Result<()> {
+        let fixture = self
+            .fixture
+            .lock()
+            .expect("Paimon fixture mutex poisoned")
+            .take();
+        if let Some(fixture) = fixture {
+            cleanup_owned_fixture(&fixture)?;
+        }
+        Ok(())
+    }
+}
+
+fn check_merged_rows(control: &mut SqlSession) -> Result<()> {
+    const CATALOG: &str = "paimon_merge";
+    let compacted: Vec<(i64, i64, String)> = control
+        .execute(format!(
+            "SELECT id, metric, note FROM {CATALOG}.fixture.pk_default ORDER BY id"
+        ))
+        .and_then(paimon_int_int_text)
+        .context("read compacted deduplicate Paimon table")?;
+    ensure!(
+        compacted
+            == [
+                (1, 21, "new-a".to_string()),
+                (2, 22, "new-b".to_string()),
+                (4, 40, "new-d".to_string()),
+            ],
+        "compacted deduplicate result differs from the oracle: {compacted:?}"
+    );
+
+    let uncompact: Vec<(i64, i64, String)> = control
+        .execute(format!(
+            "SELECT id, metric, note FROM {CATALOG}.fixture.pk_dynamic ORDER BY id"
+        ))
+        .and_then(paimon_int_int_text)
+        .context("read uncompact dynamic-bucket deduplicate Paimon table")?;
+    ensure!(
+        uncompact
+            == [
+                (101, 1111, "d101-new".to_string()),
+                (102, 1020, "d102".to_string()),
+                (103, 1030, "d103".to_string()),
+                (104, 1040, "d104".to_string()),
+                (105, 1050, "d105".to_string()),
+            ],
+        "uncompact deduplicate result differs from the oracle: {uncompact:?}"
+    );
+
+    let sequence: Vec<(i64, i64, String)> = control
+        .execute(format!(
+            "SELECT id, seq, value FROM {CATALOG}.fixture.pk_sequence ORDER BY id"
+        ))
+        .and_then(paimon_int_int_text)
+        .context("read sequence-field Paimon table")?;
+    ensure!(
+        sequence
+            == [
+                (1, 11, "seq-11".to_string()),
+                (3, 1, "seq-1".to_string()),
+                (4, 7, "equal-second".to_string()),
+                (5, 10, "early-higher".to_string()),
+            ],
+        "sequence-field winners differ from the oracle: {sequence:?}"
+    );
+
+    let filtered: Vec<(i64, i64)> = control
+        .execute(format!(
+            "SELECT id, metric FROM {CATALOG}.fixture.pk_dynamic \
+                 WHERE (id = 101 OR id = 105) AND metric >= 1050 ORDER BY id LIMIT 2"
+        ))
+        .and_then(paimon_int_int)
+        .context("apply engine predicate and limit after Paimon merge")?;
+    ensure!(
+        filtered == [(101, 1111), (105, 1050)],
+        "filter/limit changed merged Paimon rows: {filtered:?}"
+    );
+    let deleted: Vec<i64> = control
+        .execute(format!(
+            "SELECT count(*) FROM {CATALOG}.fixture.pk_all_deleted"
+        ))
+        .and_then(paimon_integer_rows)
+        .context("read all-deleted Paimon key group")?;
+    ensure!(
+        deleted == [0],
+        "deleted Paimon keys were resurrected: {deleted:?}"
+    );
+
+    let visible = control
+        .execute(format!(
+            "SELECT id,amount FROM {CATALOG}.fixture.orders_change ORDER BY id"
+        ))
+        .and_then(paimon_int_int)?;
+    ensure!(
+        visible == [(1, 50), (3, 10)],
+        "stale or deleted order: {visible:?}"
+    );
+    let amounts = control
+        .execute(format!(
+            "SELECT amount FROM {CATALOG}.fixture.orders_change ORDER BY amount"
+        ))
+        .and_then(paimon_integer_rows)?;
+    ensure!(amounts == [10, 50], "projection lost change history");
+    let totals = control
+        .execute(format!(
+            "SELECT count(*),sum(amount) FROM {CATALOG}.fixture.orders_change"
+        ))
+        .and_then(paimon_int_int)?;
+    ensure!(totals == [(2, 60)], "aggregate included stale data");
+    let keys = control
+        .execute(format!(
+            "SELECT id FROM {CATALOG}.fixture.orders_change WHERE amount=10"
+        ))
+        .and_then(paimon_integer_rows)?;
+    ensure!(keys == [3], "non-key predicate resurrected an order");
+    let lower = control
+        .execute(format!(
+            "SELECT count(*) FROM {CATALOG}.fixture.pk_sequence WHERE id=5 AND value='late-lower'"
+        ))
+        .and_then(paimon_count)?;
+    ensure!(lower == [0], "late lower sequence became visible");
+    let higher = control
+        .execute(format!(
+            "SELECT id,value FROM {CATALOG}.fixture.pk_sequence WHERE id=5"
+        ))
+        .and_then(paimon_int_text)?;
+    ensure!(
+        higher == [(5, "early-higher".into())],
+        "missing hidden sequence input"
+    );
+    Ok(())
 }
 
 #[derive(Default)]
@@ -555,15 +723,16 @@ impl Scenario for PaimonCancelAndBudget {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenario::ScenarioDeclaration::container(file!())
-            .with_workers(super::connector::ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PublishedDataset)
-            .with_pause(PAIMON_SUSPENDED)
-            .with_heavy(PREPARED_DATASET)
-            .with_environment(&SHARED_PAIMON_INPUTS)
-            .with_observation(ScenarioObservation::Prelaunch(
-                "reader for the canceled scan",
-            ))
+        super::query_concurrency::quota_inputs(
+            crate::scenario::ScenarioDeclaration::container(file!())
+                .with_workers(super::connector::ACCEPTANCE_WORKERS)
+                .with_fixture(ScenarioFixture::PublishedDataset)
+                .with_heavy(PREPARED_DATASET)
+                .with_environment(&SHARED_PAIMON_INPUTS)
+                .with_observation(ScenarioObservation::Prelaunch(
+                    "reader for the canceled scan",
+                )),
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -575,12 +744,14 @@ impl Scenario for PaimonCancelAndBudget {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        paimon_launch_config(
+        let mut launch = paimon_launch_config(
             scenario_root,
             "paimon_cancel",
             &load_shared_fixture("schema")?,
             None,
-        )
+        )?;
+        launch.role_template_dir = Some(scan_quota::template(scenario_root)?);
+        Ok(launch)
     }
 
     fn test_session_plan(
@@ -592,7 +763,7 @@ impl Scenario for PaimonCancelAndBudget {
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
             vec![reader_spec(
-                "SELECT count(*) FROM paimon_cancel.fixture.pk_dynamic WHERE sleep(60)".into(),
+                "SELECT count(*) FROM paimon_cancel.fixture.split_scale WHERE sleep(60)".into(),
                 cluster_size,
             )],
             &[],
@@ -630,7 +801,7 @@ impl Scenario for PaimonCancelAndBudget {
             let budget_error = control
                 .execute(format!(
                     "WITH SESSION query_max_memory_per_node = '1B' SELECT * \
-                 FROM {CATALOG}.fixture.type_matrix"
+                 FROM {CATALOG}.fixture.split_scale"
                 ))
                 .expect_err("one-byte query memory budget must reject the Paimon read");
             if !(matches!(&budget_error, StatementFailure::Trino(_))
@@ -652,7 +823,8 @@ impl Scenario for PaimonCancelAndBudget {
 
             Ok(())
         })();
-        target.settle(context, operation)
+        target.settle(context, operation)?;
+        scan_quota::verify(context)
     }
 }
 
@@ -667,7 +839,6 @@ impl Scenario for PaimonUnsupportedAndBinding {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PublishedDataset)
-            .with_pause(PAIMON_SUSPENDED)
             .with_heavy(PREPARED_DATASET)
             .with_environment(&SHARED_PAIMON_INPUTS)
     }
@@ -740,36 +911,34 @@ impl Scenario for PaimonUnsupportedAndBinding {
         )?;
 
         for (table, expected) in [
-            (
-                "unsupported_orc",
-                "only paimon parquet data files are supported",
-            ),
-            (
-                "unsupported_avro_data",
-                "only paimon parquet data files are supported",
-            ),
-            ("unsupported_dv", "paimon deletion vectors are unsupported"),
-            (
-                "unsupported_aggregation",
-                "only paimon merge-engine=deduplicate is supported",
-            ),
-            ("unsupported_nested", "paimon column type is unsupported"),
-            (
-                "unsupported_timestamp_ltz",
-                "paimon column type is unsupported",
-            ),
-            (
-                "unsupported_multi_sequence",
-                "multiple paimon sequence fields are unsupported",
-            ),
-            (
-                "unsupported_postpone",
-                "paimon postpone bucket mode is unsupported",
-            ),
+            ("unsupported_orc", vec![(1, String::from("orc"))]),
+            ("unsupported_avro_data", vec![(1, "avro".into())]),
+            ("unsupported_dv", vec![(1, "new".into()), (2, "dv2".into())]),
+            ("pk_first", vec![(1, "first".into()), (2, "second".into())]),
         ] {
+            let rows = control
+                .execute(format!(
+                    "SELECT id,value FROM {CATALOG}.fixture.{table} ORDER BY id"
+                ))
+                .and_then(paimon_int_text)?;
+            ensure!(rows == expected, "{table} did not match its oracle");
+        }
+        let aggregate = control
+            .execute(format!(
+                "SELECT id,metric FROM {CATALOG}.fixture.unsupported_aggregation"
+            ))
+            .and_then(paimon_int_int)?;
+        ensure!(
+            aggregate == [(1, 3)],
+            "aggregate merge engine output differs"
+        );
+        for table in ["unsupported_nested", "unsupported_timestamp_ltz"] {
             expect_error_any(
                 control.execute(format!("SELECT * FROM {CATALOG}.fixture.{table}")),
-                &[expected],
+                &[
+                    "unsupported paimon read layout",
+                    "paimon requires a supported ordinary",
+                ],
                 table,
             )?;
         }
@@ -815,7 +984,7 @@ struct IcebergPaimonRead {
 }
 
 fn cross_connector_sql() -> String {
-    "SELECT p.id, p.note, i.label FROM paimon_cross.fixture.pk_default p JOIN iceberg_cross.fixture.dim i ON p.id = i.id ORDER BY p.id".into()
+    "SELECT p.id, CAST(p.amount AS VARCHAR), i.label FROM paimon_cross.fixture.orders p JOIN iceberg_cross.fixture.dim i ON p.id = i.id ORDER BY p.id".into()
 }
 
 impl Scenario for IcebergPaimonRead {
@@ -827,7 +996,6 @@ impl Scenario for IcebergPaimonRead {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PublishedDatasetWithPrivateLocalWarehouseRest)
-            .with_pause(PAIMON_SUSPENDED)
             .with_heavy(PRIVATE_REST)
             .with_environment(&SHARED_PAIMON_INPUTS)
             .with_environment(DOCKER_ENVIRONMENT)
@@ -911,8 +1079,9 @@ impl Scenario for IcebergPaimonRead {
         ensure!(
             joined
                 == [
-                    (1, "new-a".to_string(), "ice-a".to_string()),
-                    (4, "new-d".to_string(), "ice-d".to_string()),
+                    (1, "10".to_string(), "ice-a".to_string()),
+                    (1, "10".to_string(), "ice-a".to_string()),
+                    (4, "10".to_string(), "ice-d".to_string()),
                 ],
             "cross-connector join returned {joined:?}"
         );
@@ -1066,36 +1235,6 @@ fn paimon_text_int_text(
         })
         .collect()
 }
-type TypedPaimonRow = (i64, Option<String>, Option<String>, Option<String>);
-
-fn paimon_typed(
-    result: StatementResult,
-) -> std::result::Result<Vec<TypedPaimonRow>, StatementFailure> {
-    paimon_shape(
-        &result,
-        &[
-            PaimonColumn::Integer,
-            PaimonColumn::Text,
-            PaimonColumn::Text,
-            PaimonColumn::Text,
-        ],
-    )?;
-    result
-        .rows
-        .into_iter()
-        .map(|row| match row.as_slice() {
-            [TrinoValue::Integer(a), b, c, d] => Ok((
-                *a,
-                paimon_optional_text(b)?,
-                paimon_optional_text(c)?,
-                paimon_optional_text(d)?,
-            )),
-            _ => Err(StatementFailure::Protocol(format!(
-                "Paimon tuple cell mismatch: {row:?}"
-            ))),
-        })
-        .collect()
-}
 fn paimon_int_text_optional(
     result: StatementResult,
 ) -> std::result::Result<Vec<(i64, String, Option<String>)>, StatementFailure> {
@@ -1237,8 +1376,7 @@ fn selected_rows<T>(
 
 type QueryActor = ScanActor<Vec<i64>>;
 
-/// Catalog source retained for the paused Paimon test scenarios. Connector
-/// support and these scenarios must be restored together.
+/// Both roles resolve their own storage references from the static declaration.
 pub(super) fn dormant_paimon_catalog(
     name: &str,
     warehouse: &str,
@@ -1255,9 +1393,16 @@ pub(super) fn dormant_paimon_catalog(
             ("warehouse".into(), warehouse.into()),
             ("s3.endpoint".into(), endpoint.into()),
             ("s3.region".into(), region.into()),
-            ("s3.path.style.access".into(), "true".into()),
-            ("s3.access-key".into(), format!("${{ENV:{access_key_env}}}")),
-            ("s3.secret-key".into(), format!("${{ENV:{secret_key_env}}}")),
+            ("fs.s3.enabled".into(), "true".into()),
+            ("s3.path-style-access".into(), "true".into()),
+            (
+                "s3.aws-access-key".into(),
+                format!("${{ENV:{access_key_env}}}"),
+            ),
+            (
+                "s3.aws-secret-key".into(),
+                format!("${{ENV:{secret_key_env}}}"),
+            ),
         ]),
         extension: None,
         trino_compatible: false,
@@ -1303,6 +1448,11 @@ fn paimon_launch_config_with_credentials(
         child.insert(SECRET_KEY_ENV.to_owned(), secret.clone());
     }
     let mut catalogs = vec![fixture.catalog(name, &fixture.endpoint)];
+    if name == "paimon_read_data" {
+        catalogs[0]
+            .properties
+            .insert("fs.cache.enabled".into(), "true".into());
+    }
     catalogs.extend(iceberg);
     for (target, role) in [(RoleTarget::Fe, "fe"), (RoleTarget::AllBe, "be")] {
         PreparedRoleCatalogDirectory::prepare(
@@ -1330,8 +1480,9 @@ fn load_fixture(path: &Path, expected_stage: &str) -> Result<Fixture> {
     let value: Value = serde_json::from_str(&raw)
         .with_context(|| format!("decode Paimon fixture manifest {}", path.display()))?;
     ensure!(
-        value.get("fixture_kind").and_then(Value::as_str) == Some(FIXTURE_KIND),
-        "{} is not a PAI-1 fixture manifest",
+        value.get("fixture_kind").and_then(Value::as_str) == Some(FIXTURE_KIND)
+            && value.get("publication_version").and_then(Value::as_u64) == Some(2),
+        "{} is not a Paimon publication v2",
         path.display()
     );
     ensure!(
@@ -1368,8 +1519,8 @@ fn load_fixture(path: &Path, expected_stage: &str) -> Result<Fixture> {
         metadata_binding
             .get("consumer_role")
             .and_then(Value::as_str)
-            == Some("coordinator"),
-        "Paimon metadata credential binding is not coordinator-owned"
+            == Some("frontend"),
+        "Paimon metadata credential binding is not frontend-owned"
     );
     ensure!(
         data_binding.get("consumer_role").and_then(Value::as_str) == Some("backend"),
@@ -1439,7 +1590,7 @@ fn prepare_owned_fixture(scenario_root: &Path, stage: &str) -> Result<OwnedFixtu
         .as_nanos();
     let fixture = OwnedFixture {
         root: scenario_root.join("paimon-fixture"),
-        run_id: format!("pai1-snapshot-{}-{now:x}", std::process::id()),
+        run_id: format!("pai2-stage-{}-{now:x}", std::process::id()),
         env_file: fixture_env_file(),
     };
     if let Err(error) =
@@ -1751,8 +1902,7 @@ fn expect_error_any<T>(
     Ok(())
 }
 
-// Retained while Paimon-dependent scenario tests are suspended.
-#[cfg(all(test, any()))]
+#[cfg(test)]
 mod tests {
     use super::{
         Fixture, SqlIntentOwner, paimon_launch_config_with_credentials, read_data_sqls,
@@ -1911,8 +2061,8 @@ mod tests {
         .unwrap();
         assert!(backend.contains("connector.name=paimon"));
         assert!(backend.lines().any(|line| line.starts_with("warehouse=")));
-        assert!(backend.contains(r"s3.access-key=${ENV\:AWS_S3_ACCESS_KEY_ID}"));
-        assert!(backend.contains(r"s3.secret-key=${ENV\:AWS_S3_SECRET_ACCESS_KEY}"));
+        assert!(backend.contains(r"s3.aws-access-key=${ENV\:AWS_S3_ACCESS_KEY_ID}"));
+        assert!(backend.contains(r"s3.aws-secret-key=${ENV\:AWS_S3_SECRET_ACCESS_KEY}"));
         assert!(!backend.contains("test-access"));
         assert!(!backend.contains("test-secret"));
         assert_eq!(

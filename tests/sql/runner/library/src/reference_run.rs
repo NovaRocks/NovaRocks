@@ -121,13 +121,19 @@ pub(crate) fn catalog_needs(requirements: &CaseRequirements) -> CatalogNeeds {
         needed.insert(dataset.dataset.catalog_and_namespace().0.to_owned());
     }
     needed.extend(reference_catalog(conditions.default_catalog.as_deref()).map(str::to_owned));
+    let hive = conditions.hive_prepared_input == Some(true);
+    if hive {
+        needed.extend(crate::hive_input::CATALOGS.map(str::to_owned));
+    }
     let unprovided = needed
         .iter()
         .filter(|name| {
-            !requirements
-                .catalogs()
-                .iter()
-                .any(|purpose| purpose.is_mysql() && purpose.name() == name.as_str())
+            let provided_by_hive = hive && crate::hive_input::CATALOGS.contains(&name.as_str());
+            !provided_by_hive
+                && !requirements
+                    .catalogs()
+                    .iter()
+                    .any(|purpose| purpose.is_mysql() && purpose.name() == name.as_str())
                 && !PROVIDED_CATALOGS
                     .iter()
                     .any(|provided| provided.name() == name.as_str())
@@ -184,8 +190,9 @@ impl ReferenceRun {
         env_file: Option<&Path>,
         image: &TrinoImageRef,
         mysql: Option<&crate::mysql::Catalogs<'_>>,
+        hive: Option<&crate::hive_input::PreparedInput>,
     ) -> Result<Self> {
-        Self::start_with(Tools::new(root), root, env_file, image, mysql)
+        Self::start_with(Tools::new(root), root, env_file, image, mysql, hive)
     }
 
     fn start_with(
@@ -194,9 +201,10 @@ impl ReferenceRun {
         env_file: Option<&Path>,
         image: &TrinoImageRef,
         mysql: Option<&crate::mysql::Catalogs<'_>>,
+        hive: Option<&crate::hive_input::PreparedInput>,
     ) -> Result<Self> {
         let image_id = image.bound_id()?.to_owned();
-        let mut container = tools.launch(root, env_file, &image_id, mysql)?;
+        let mut container = tools.launch(root, env_file, &image_id, mysql, hive)?;
         let ready = (|| {
             container.wait_healthy()?;
             let (host, port) = container.published_http()?;
@@ -285,6 +293,46 @@ impl ReferenceRun {
         Ok(())
     }
 
+    pub(crate) fn require_hive(&self, input: &crate::hive_input::PreparedInput) -> Result<()> {
+        let version = match &self.identity {
+            ReferenceIdentity::Started { version, .. }
+            | ReferenceIdentity::Connected { version, .. } => version,
+        };
+        ensure!(
+            version == "484",
+            "Hive reference requires Trino 484, got {version}"
+        );
+        let client = TrinoClient::new(ClientConfig {
+            host: self.host.clone(),
+            port: self.port,
+            user: USER.into(),
+            source: USER.into(),
+        })?;
+        for alias in crate::hive_input::CATALOGS {
+            for (table, root) in input.table_locations(alias) {
+                let sql = format!("SHOW CREATE TABLE {alias}.{}.{table}", input.receipt.schema);
+                let result = client.execute(
+                    &mut ClientSession::new("UTC"),
+                    &sql,
+                    Instant::now() + REQUEST_TIMEOUT,
+                )?;
+                ensure!(
+                    result.rows.len() == 1,
+                    "expected a single Hive table definition for {alias}"
+                );
+                let [TrinoValue::Text(ddl)] = result.rows[0].as_slice() else {
+                    bail!("expected the Hive table definition for {alias}");
+                };
+                ensure!(
+                    ddl.contains(&format!("external_location = '{root}'"))
+                        || ddl.contains(&format!("external_location = '{root}/'")),
+                    "reference {alias}.{table} does not point to the prepared location"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// The target's logical session on this server. `logical.db` must already
     /// be a namespace of the reference run identity.
     pub(crate) fn client_connection(&self, logical: &ConnectionConfig) -> ConnectionConfig {
@@ -366,6 +414,7 @@ impl Tools {
         env_file: Option<&Path>,
         image_id: &str,
         mysql: Option<&crate::mysql::Catalogs<'_>>,
+        hive: Option<&crate::hive_input::PreparedInput>,
     ) -> Result<OwnedContainer> {
         let directory = tempfile::tempdir().context("prepare reference launch directory")?;
         // Docker writes the ID here before the helper can report it.
@@ -375,11 +424,25 @@ impl Tools {
         let template = root.join(CONFIG_DIRECTORY);
         let mut config = template.clone();
         let mut extra = Vec::<&OsStr>::new();
-        if let Some(catalogs) = mysql {
+        if mysql.is_some() || hive.is_some() {
             config = directory.path().join("etc");
-            create_config(&template, &config, env_file.is_some(), catalogs)?;
+            create_config(&template, &config, env_file.is_some(), mysql, hive)?;
+        }
+        if let Some(catalogs) = mysql {
             extra.extend([OsStr::new("--mysql-network"), OsStr::new(catalogs.network)]);
         }
+        let env_file = match (env_file, hive) {
+            (None, Some(input)) => {
+                extra.push(OsStr::new("--without-rest"));
+                Some(
+                    input
+                        .env_file
+                        .as_deref()
+                        .context("missing checked Hive environment")?,
+                )
+            }
+            (path, _) => path,
+        };
         if let Some(path) = env_file {
             extra.extend([OsStr::new("--env-file"), path.as_os_str()]);
         }
@@ -533,7 +596,8 @@ fn create_config(
     template: &Path,
     output: &Path,
     rest: bool,
-    mysql: &crate::mysql::Catalogs<'_>,
+    mysql: Option<&crate::mysql::Catalogs<'_>>,
+    hive: Option<&crate::hive_input::PreparedInput>,
 ) -> Result<()> {
     use std::fs;
     let dir = output.join("catalog");
@@ -550,6 +614,10 @@ fn create_config(
             fs::copy(entry.path(), dir.join(entry.file_name()))?;
         }
     }
+    if let Some(input) = hive {
+        input.install(&dir)?;
+    }
+    let Some(mysql) = mysql else { return Ok(()) };
     for (name, properties) in &mysql.properties {
         fs::write(
             dir.join(format!("{name}.properties")),

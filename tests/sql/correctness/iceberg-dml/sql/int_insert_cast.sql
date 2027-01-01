@@ -91,3 +91,14 @@ SELECT 6, CASE WHEN FALSE THEN ARRAY[] ELSE NULL END;
 -- query 22
 SELECT id, v, items
 FROM ${case_db}.t_nullable_source_cast ORDER BY id;
+
+-- query 23
+-- Constant rows are paired by name too.
+-- @expect_update_count=2
+INSERT INTO ${case_db}.t_int_insert_regression
+SELECT 4 AS id, 40 AS v UNION ALL CORRESPONDING SELECT 50 AS v, 'unused' AS note, 5 AS id;
+
+-- query 24
+SELECT id, v
+FROM ${case_db}.t_int_insert_regression
+ORDER BY id;

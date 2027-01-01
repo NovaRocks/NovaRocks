@@ -164,7 +164,7 @@ impl IcebergCatalogControlState {
 
     pub fn invalidate_table_cache(&self, namespace_name: &str, table_name: &str) {
         if let (Ok(namespace), Ok(table)) = (
-            normalize_identifier(namespace_name),
+            novarocks_catalog_types::naming::normalize_namespace(namespace_name),
             normalize_identifier(table_name),
         ) {
             self.invalidate_table(&namespace, &table);

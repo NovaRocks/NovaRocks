@@ -81,6 +81,7 @@ pub(crate) struct StagedPathJournal {
     paths: Arc<Mutex<Vec<StagedPath>>>,
     total_accepted_bytes: Arc<AtomicU64>,
     managed: bool,
+    table_bucket: bool,
     cleanup: Arc<OnceLock<CleanupRequest>>,
     stream_cleanup: Arc<Mutex<Vec<ConnectorIoCleanupFuture>>>,
     stream_exit_failures: StreamExitFailures,
@@ -123,6 +124,24 @@ impl std::fmt::Debug for StagedPathJournal {
 }
 
 impl StagedPathJournal {
+    pub(crate) fn for_table(mut self, location: &str) -> Self {
+        self.table_bucket = crate::catalog_control::statistics::is_s3_tables_location(location);
+        self
+    }
+
+    pub(crate) fn table_bucket(&self) -> bool {
+        self.table_bucket
+    }
+
+    pub(crate) fn retained_count(&self) -> usize {
+        self.paths
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|entry| entry.owner == ObjectOwner::Ours)
+            .count()
+    }
+
     pub(crate) fn managed() -> Self {
         Self {
             managed: true,

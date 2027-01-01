@@ -18,6 +18,31 @@
 CREATE NAMESPACE IF NOT EXISTS {{CATALOG}}.{{DATABASE}};
 USE {{CATALOG}}.{{DATABASE}};
 
+CREATE TABLE orders (id INT, amount INT, dt DATE) PARTITIONED BY (dt)
+TBLPROPERTIES ('file.format' = 'parquet', 'write-only' = 'true');
+INSERT INTO orders VALUES (1, 10, DATE '2026-12-30'), (2, NULL, DATE '2026-12-30');
+INSERT INTO orders VALUES (1, 10, DATE '2026-12-30'), (3, 50, DATE '2026-12-30'),
+  (4, 10, DATE '2026-12-31');
+
+CREATE TABLE orders_limit (order_id INT, amount INT, dt DATE) PARTITIONED BY (dt)
+TBLPROPERTIES ('file.format'='parquet', 'write-only'='true',
+  'source.split.target-size'='1 mb', 'source.split.open-file-cost'='1 mb');
+INSERT INTO orders_limit VALUES (1,50,DATE '2026-12-30'),(2,NULL,DATE '2026-12-30');
+INSERT INTO orders_limit VALUES (3,10,DATE '2026-12-30'),(4,10,DATE '2026-12-30');
+
+CREATE TABLE orders_wide (order_id INT, payload STRING, dt DATE) PARTITIONED BY (dt)
+TBLPROPERTIES ('file.format'='parquet', 'file.compression'='uncompressed', 'write-only'='true');
+INSERT INTO orders_wide SELECT CAST(id + 1 AS INT), repeat(sha2(CAST(id AS STRING), 256), 4096),
+  IF(id < 2,DATE '2026-12-30',DATE '2026-12-31') FROM range(4);
+
+CREATE TABLE append_rename (id INT, old_name STRING)
+TBLPROPERTIES ('file.format' = 'parquet', 'write-only' = 'true');
+INSERT INTO append_rename VALUES (1, 'before-a'), (2, 'before-b');
+
+CREATE TABLE split_scale (id BIGINT, shard INT) PARTITIONED BY (shard)
+TBLPROPERTIES ('file.format' = 'parquet', 'write-only' = 'true');
+INSERT INTO split_scale SELECT id, CAST(id % 32 AS INT) FROM range(4096);
+
 CREATE TABLE append_none (id INT, value STRING)
 TBLPROPERTIES (
   'file.format' = 'parquet',
@@ -109,7 +134,7 @@ TBLPROPERTIES (
   'write-only' = 'true'
 );
 INSERT INTO pk_sequence VALUES
-  (1, 10, 'seq-10'), (2, 5, 'seq-5'), (4, 7, 'equal-first');
+  (1, 10, 'seq-10'), (2, 5, 'seq-5'), (4, 7, 'equal-first'), (5, 10, 'early-higher');
 
 CREATE TABLE pk_all_deleted (id INT, value STRING)
 TBLPROPERTIES (
@@ -285,6 +310,29 @@ TBLPROPERTIES (
 );
 INSERT INTO unsupported_multi_sequence VALUES (1, 1, 1, 'multi-sequence');
 
+CREATE TABLE orders_change (id INT, amount INT)
+TBLPROPERTIES ('primary-key'='id','bucket'='1','file.format'='parquet','write-only'='true','deletion-vectors.enabled'='false');
+INSERT INTO orders_change VALUES (1,10),(2,10),(3,10);
+
+CREATE TABLE pk_first (id INT, value STRING)
+TBLPROPERTIES ('primary-key'='id','bucket'='1','merge-engine'='first-row','write-only'='true');
+INSERT INTO pk_first VALUES (1,'first');
+
+CREATE TABLE pk_partial (id INT, a INT, b INT)
+TBLPROPERTIES ('primary-key'='id','bucket'='1','merge-engine'='partial-update','write-only'='true');
+INSERT INTO pk_partial VALUES (1,11,20);
+
+CREATE TABLE pk_history (id INT, seq BIGINT)
+TBLPROPERTIES ('primary-key'='id','bucket'='1','sequence.field'='seq','write-only'='true');
+INSERT INTO pk_history SELECT 1, id FROM range(32768);
+
+CREATE TABLE mixed_append (id BIGINT)
+TBLPROPERTIES ('file.format'='parquet','write-only'='true');
+INSERT INTO mixed_append VALUES (-1);
+
+CREATE TABLE negative_time (id INT, t TIMESTAMP_NTZ) TBLPROPERTIES ('file.format'='parquet');
+INSERT INTO negative_time VALUES (1,TIMESTAMP '1969-12-31 23:59:59.999999'), (2,NULL);
+
 SELECT concat('NR_ORACLE|s1|append_none|', to_json(named_struct('id', id, 'value', value)))
 FROM append_none ORDER BY id;
 SELECT concat('NR_ORACLE|s1|append_snappy|', to_json(named_struct('id', id, 'value', value)))
@@ -339,33 +387,26 @@ FROM unsupported_postpone;
 SELECT concat('NR_ORACLE|s1|unsupported_multi_sequence|', to_json(named_struct('id', id, 'seq1', seq1, 'seq2', seq2, 'value', value)))
 FROM unsupported_multi_sequence ORDER BY id;
 
-SELECT concat('NR_SNAPSHOT|s1|pk_default|', to_json(named_struct(
-  'snapshot_id', snapshot_id, 'schema_id', schema_id, 'commit_kind', commit_kind,
-  'total_record_count', total_record_count)))
-FROM `pk_default$snapshots` ORDER BY snapshot_id;
-SELECT concat('NR_SNAPSHOT|s1|pk_sequence|', to_json(named_struct(
-  'snapshot_id', snapshot_id, 'schema_id', schema_id, 'commit_kind', commit_kind,
-  'total_record_count', total_record_count)))
-FROM `pk_sequence$snapshots` ORDER BY snapshot_id;
-SELECT concat('NR_SCHEMA|s1|schema_evolution|', to_json(named_struct(
-  'schema_id', schema_id, 'fields', fields, 'partition_keys', partition_keys,
-  'primary_keys', primary_keys, 'options', options)))
-FROM `schema_evolution$schemas` ORDER BY schema_id;
-SELECT concat('NR_FILE|s1|pk_default|', to_json(named_struct(
-  'partition', CAST(partition AS STRING), 'bucket', bucket, 'file_path', file_path,
-  'file_format', file_format, 'schema_id', schema_id, 'level', level,
-  'record_count', record_count, 'file_size_in_bytes', file_size_in_bytes,
-  'min_sequence_number', min_sequence_number, 'max_sequence_number', max_sequence_number)))
-FROM `pk_default$files` ORDER BY file_path;
-SELECT concat('NR_MANIFEST|s1|append_snappy|', to_json(named_struct(
-  'file_name', file_name, 'file_size', file_size, 'num_added_files', num_added_files,
-  'num_deleted_files', num_deleted_files, 'schema_id', schema_id)))
-FROM `append_snappy$manifests` ORDER BY file_name;
-SELECT concat('NR_MANIFEST|s1|append_none|', to_json(named_struct(
-  'file_name', file_name, 'file_size', file_size, 'num_added_files', num_added_files,
-  'num_deleted_files', num_deleted_files, 'schema_id', schema_id)))
-FROM `append_none$manifests` ORDER BY file_name;
-SELECT concat('NR_MANIFEST|s1|append_zstd|', to_json(named_struct(
-  'file_name', file_name, 'file_size', file_size, 'num_added_files', num_added_files,
-  'num_deleted_files', num_deleted_files, 'schema_id', schema_id)))
-FROM `append_zstd$manifests` ORDER BY file_name;
+SELECT concat('NR_ORACLE|s1|orders|', to_json(named_struct(
+  'dt', CAST(dt AS STRING), 'id', id, 'amount', amount)))
+FROM orders ORDER BY dt, id, amount;
+SELECT concat('NR_ORACLE|s1|split_scale|', to_json(named_struct(
+  'count', count(*), 'distinct_ids', count(DISTINCT id), 'shards', count(DISTINCT shard),
+  'first', min(id), 'last', max(id), 'total', sum(id), 'misplaced', sum(IF(shard = id % 32, 0, 1)))))
+FROM split_scale;
+SELECT concat('NR_ORACLE|s1|append_rename|', to_json(named_struct('id', id, 'old_name', old_name)))
+FROM append_rename ORDER BY id;
+SELECT concat('NR_ORACLE|s1|pk_sequence_late_lower|', to_json(named_struct('count', count(*))))
+FROM pk_sequence WHERE id = 5 AND value = 'late-lower';
+
+SELECT concat('NR_ORACLE|s1|orders_change|', to_json(named_struct('id', id, 'amount', amount))) FROM orders_change ORDER BY id;
+SELECT concat('NR_ORACLE|s1|pk_first|', to_json(named_struct('id', id, 'value', value))) FROM pk_first ORDER BY id;
+SELECT concat('NR_ORACLE|s1|pk_partial|', to_json(named_struct('id', id, 'a', a, 'b', b))) FROM pk_partial ORDER BY id;
+SELECT concat('NR_ORACLE|s1|pk_history|', to_json(named_struct('id', id, 'seq', seq))) FROM pk_history ORDER BY id;
+SELECT concat('NR_ORACLE|s1|mixed_append|', to_json(named_struct('n', count(*), 'total', sum(id), 'distinct', count(DISTINCT id)))) FROM mixed_append;
+SELECT concat('NR_ORACLE|s1|negative_time|', to_json(named_struct('id', id,'t', coalesce(CAST(t AS STRING),'null')))) FROM negative_time ORDER BY id;
+
+SELECT concat('NR_ORACLE|s1|orders_limit|', to_json(named_struct('order_id', order_id,
+  'amount', amount, 'dt', CAST(dt AS STRING)))) FROM orders_limit ORDER BY order_id;
+SELECT concat('NR_ORACLE|s1|orders_wide|', to_json(named_struct('order_id', order_id,
+  'length', length(payload), 'dt', CAST(dt AS STRING)))) FROM orders_wide ORDER BY order_id;

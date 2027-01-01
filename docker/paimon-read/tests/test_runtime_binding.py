@@ -57,7 +57,12 @@ class RuntimeBindingTests(unittest.TestCase):
             (output/"manifest.json").write_text(json.dumps(saved)); (output/"READY").touch()
             args=SimpleNamespace(output_dir=str(output),env_file=str(root/"env.sh"),dry_run=False,
                                  stop_after=fixture.STAGES[0],fixture_store="unused",run_id="human-label")
-            runtime=object()
+            runtime=SimpleNamespace(env_id="worktree", minio_endpoint_host="host",
+                                    minio_endpoint_container="container", compose_project="project",
+                                    credential_name="name", credential_generation="generation")
+            saved.update(fixture_kind=fixture.FIXTURE_KIND, publication_version=2,
+                         binding=fixture.runtime_binding(runtime))
+            (output/"manifest.json").write_text(json.dumps(saved))
             with patch.object(fixture,"load_versions",return_value={}), \
                     patch.object(fixture,"fixture_definition_sha256",return_value="definition"), \
                     patch.object(fixture,"parse_env_file",return_value={"NOVA_ENV_ID":"worktree"}), \
@@ -68,6 +73,12 @@ class RuntimeBindingTests(unittest.TestCase):
                     patch.object(fixture,"run_spark_stage") as writer, \
                     patch.object(fixture,"cleanup_and_assert_empty") as cleanup:
                 self.assertEqual(fixture.execute_prepare(args),0)
+                with patch.object(fixture, "parse_env_file", return_value={"NOVA_ENV_ID":"different"}):
+                    with self.assertRaisesRegex(fixture.FixtureError, "environment"):
+                        fixture.execute_prepare(args)
+                runtime.credential_generation = "changed"
+                with self.assertRaisesRegex(fixture.FixtureError, "binding"):
+                    fixture.execute_prepare(args)
             inventory.assert_called_once_with(output.resolve(),runtime,saved["warehouse_uri"])
             writer.assert_not_called(); cleanup.assert_not_called()
             self.assertEqual(json.loads((output/"manifest.json").read_text()),saved)

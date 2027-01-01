@@ -372,7 +372,6 @@ mod tests {
             let mut names: Vec<_> = registry
                 .iter()
                 .filter(|scenario| wanted(scenario.as_ref()))
-                .inspect(|scenario| assert!(scenario.is_explicit_stage(), "{}", scenario.name()))
                 .map(|scenario| scenario.name())
                 .collect();
             names.sort_unstable();
@@ -384,6 +383,7 @@ mod tests {
                 "oauth/migration-edge-ui",
                 "oauth/web-ui-jwt",
                 "oauth/web-ui-oauth2",
+                "scan/build-before-probe",
                 "web-ui/authentication",
                 "web-ui/execution-diagnostics",
                 "web-ui/installation",
@@ -403,6 +403,11 @@ mod tests {
                 "web-ui/installation"
             ]
         );
+        // The default regression runs without the official package.
+        for name in package {
+            let scenario = registry.iter().find(|scenario| scenario.name() == name);
+            assert!(scenario.unwrap().is_explicit_stage(), "{name}");
+        }
     }
 
     #[test]

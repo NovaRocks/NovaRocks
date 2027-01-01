@@ -56,11 +56,14 @@ Its production runtime is the NovaRocks FE/BE role model:
 
 - **Sealed external connectors**
   - Server sealed manifest 注册 Iceberg、MySQL 和 Paimon。Iceberg 保持既有读写能力。
+  - Iceberg REST 由 `novarocks/connector/iceberg/src/catalog/rest/names.rs` 按身份解析远端名称。
+    `catalog_control/catalog_mutation/rest_handoff.rs` 准备原生改名和注册，注销与普通删表共用删除路径，仅后者请求服务清理。
+    重试保留原发布证据，见 [ADR-0475](docs/adr/ADR-0475-resolve-rest-names-and-publish-native-table-transfers.md)。
   - 可选关系下推分两轮处理。逻辑改写后处理单输入，成本搜索后沿获选连接树处理完整操作。编译器只保留位置引用，FE 冻结最终读取，见 ADR-0460。
   - MySQL 使用角色本地静态目录。FE 按原语句解释元数据，BE 按冻结的关系和首批动态条件以单个 Split 流式读取。MySQL 方言与实时估计见 `novarocks/connector/mysql/src/{read/push,metadata/estimates}.rs`，目录表函数和过程经入口授权后可执行原生 SQL。默认 INSERT 和 CTAS 由 BE 批量写共享暂存表，FE 按成功标识导入。默认 CTAS 提前公开正式表，失败补偿可能删除其他会话写入的数据。精确修改可由 FE 单次执行。开启按键修改后，BE 用原主键执行变更，写入效果通过 Task 状态独立上报。查询凭据随原语句按目录选取，仅通过有认证的 TLS 通道交给实际节点。见 ADR-0458、ADR-0459、ADR-0463、ADR-0464、ADR-0465、ADR-0468。
-  - Paimon 读取已暂停：catalog 配置与投影保留，目录和读取操作明确返回 Unsupported，
-    不进入 pure catalogue。恢复须待 paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，
-    并重新满足 ADR-0138 的授权读取边界；见 ADR-0204。
+  - Paimon 通过静态 S3 Filesystem Catalog 和受控 FileIO 提供异步元数据。
+    未安装存储的投影与数据扫描仍拒绝。同步编译只使用已捕获定义。
+    paimon-rust 与 Mosaic 的临时来源和退出要求见 ADR-0483。
   - StarRocks is retired. Its source remains for reference. The server
     registers no StarRocks connector or read capability.
 
@@ -228,7 +231,8 @@ SQL client
   `novarocks/server/coordinator/src/server/web_ui/node.rs` 在打开节点页时用 `GetNodeStatus` 读取一次，内存池取现有样本并按查询权限过滤，见 [ADR-0466](docs/adr/ADR-0466-read-node-details-on-demand-and-name-process-memory-as-heap.md)。
   `web_ui/stage.rs` 用同一次读数投影当前输出图，计划图在获准读取时才由 `novarocks/sql/planner/src/explain/distributed_json/display.rs` 渲染。
   `web_ui/task.rs` 核对查询权限与节点后，用 `GetTaskInfo` 向原 Worker 进程读一次。Worker 在 `novarocks/coordination/worker/src/coordination/task_info.rs`
-  按 `task.info.max-age` 单独保留公开明细。公开阶段号、流水线号与两种保留期见 [ADR-0471](docs/adr/ADR-0471-read-task-details-from-the-original-worker-and-split-diagnostic-periods.md)。
+  按 `task.info.max-age` 单独保留公开明细。流水线号与两种保留期见 [ADR-0471](docs/adr/ADR-0471-read-task-details-from-the-original-worker-and-split-diagnostic-periods.md)。
+  公开阶段号从计划的根片段起编，根为 0，由 `novarocks/sql/planner/src/explain/distributed_json/identity.rs::FragmentNumbers` 给出，见 [ADR-0476](docs/adr/ADR-0476-number-public-stages-from-the-root-of-the-plan.md)。
   安装根有 `web-ui/` 时 FE 启用界面，`infoUri` 随之指向页面，原生详情始终在 `/v1/query/{id}`。见 [ADR-0432](docs/adr/ADR-0432-serve-the-trino-web-ui-from-the-coordinator.md)。
 
 - `novarocks/server/http-security/src/auth.rs` 的 `RoleAuthentication` 认证请求并从 `GroupSource` 取组。
@@ -346,12 +350,13 @@ SQL client
 
 - `novarocks/sql/planner/src/analyzer/nearest.rs` 绑定候选作用域、方向比较和提升前的排序键。
   `planner/logical/build/nearest.rs` 在连接前给左行赋 UUID，连接后按该键分区取首行。
-  候选侧子查询的补空与过滤见 [ADR-0476](docs/adr/ADR-0476-rank-nearest-candidates-by-left-occurrence.md)。
+  候选侧子查询的补空与过滤见 [ADR-0486](docs/adr/ADR-0486-rank-nearest-candidates-by-left-occurrence.md)。
 
 - `novarocks/sql/planner/src/analyzer/subquery.rs` 在原作用域绑定每次子查询。
   `planner/logical/build/subquery/placement.rs` 按消费位置放置，`decorrelation/consumer.rs` 与 LATERAL 共享去相关。
   `optimizer/rewrite/rules/subquery/consumers.rs` 在可选优化之前确定过滤比较。相关标记和空值感知反连接的
   `partition_keys()` 只返回相关分区键。见 [ADR-0473](docs/adr/ADR-0473-plan-subqueries-at-their-consuming-relation.md)。
+  `planner/logical/build/read_columns.rs` 判断哪些输出有人读，没人读的子查询不进入计划，见 [ADR-0478](docs/adr/ADR-0478-plan-only-subqueries-whose-results-are-read.md)。
 
 - `novarocks/sql/planner/src/optimizer/**`
   Logical/physical optimization: `rewrite/rules/**` and `cascades_rules/**` for
@@ -414,6 +419,8 @@ SQL client
   ANALYZE 按要求清单的原序号交付。写入共用聚合通道时，每个目标按本目标的有序列表选取最终列，
   Root 记录携带目标和目标内序号。FE 从原清单恢复产物身份，见
   [ADR-0372](docs/adr/ADR-0372-deliver-statistics-in-manifest-order.md)。
+  选列按语句解析到的表定义，行来自锁定的快照，两个编号由 `StatisticsReadVersion` 一起传递，见
+  [ADR-0477](docs/adr/ADR-0477-keep-column-statistics-through-schema-changes.md)。
   scoped CPU 作者在 `novarocks/query/statistics/src/decoded.rs`，准备访问保管在
   `novarocks/query/statistics/src/collection/preparation.rs`。普通业务拒绝、actual quiescence 与 raw health 分别保留，
   不能用其中一项代替另一项；这些源码入口不证明整族或分布式验收完成。
@@ -592,6 +599,9 @@ SQL client
   [ADR-0391](docs/adr/ADR-0391-derive-runtime-filter-completion-from-join-distribution.md)。
   普通 Join 的 Driver 跨批收集完整分区。Worker 在 `runtime_filter/domain/session/membership.rs` 按分区和原 Task 锁外取并。
   广播副本只向远端交付可用产物。FE 首批等待与 Split 读取共用同一份投影，见 [ADR-0426](docs/adr/ADR-0426-collect-join-membership-by-task.md)。
+  只有 FE 为可选过滤等待，且只等来源能用的列。BE 按批读取最新的完整结果。`novarocks/coordination/host/src/split/supply.rs`
+  推进首等，并按 `phased` 推迟探测侧取 Split，见 [ADR-0481](docs/adr/ADR-0481-wait-for-runtime-filters-once-before-the-first-split.md)
+  和 [ADR-0480](docs/adr/ADR-0480-order-scans-by-withholding-their-splits.md)。各扫描的等待由同目录 `split/observation.rs` 记录，供查询详情和 EXPLAIN ANALYZE 读取。
   每条广播成员通道只选一个本地生产 Task 向 FE 反馈。Worker 按通道保留，FE 按原 Task 整份读取和确认，见 [ADR-0415](docs/adr/ADR-0415-deliver-runtime-filter-feedback-by-original-task.md)。
   `compiled_scan_binding.rs`、`compiled_writer_binding.rs` 和 `compiled_runtime_filter.rs`
   分别承接这些角色本地投影；`type_decode.rs` 是 RF 等消费者共用的类型解码 owner。
@@ -649,8 +659,10 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   同目录 `history.rs` 保管分段历史，`../compiled_window_batch.rs` 在展开前选段。见 [ADR-0427](docs/adr/ADR-0427-advance-windows-by-row-and-frame-readiness.md)。
   有序窗口 DISTINCT 在 `novarocks/scalar/aggregate-functions/src/aggregate_window_adapter_tracked.rs` 按实参和保留的函数排序键一起选行，见 [ADR-0462](docs/adr/ADR-0462-include-retained-order-keys-in-window-distinct.md)。
   窗口 COUNT 与 COUNT_IF 的 DISTINCT 由 `novarocks/scalar/aggregate-functions/src/aggregate_count_window/distinct.rs`
-  按当前帧维护。共享键写入和可删除次数表分别在 `aggregate_distinct_key.rs` 与 `aggregate_window_distinct.rs`。
-  见 [ADR-0430](docs/adr/ADR-0430-count-distinct-values-in-retained-window-frames.md)。
+  按当前帧维护。共享键写入在 `novarocks/scalar/functions/src/aggregate_distinct_key.rs`，
+  可删除次数表在 `aggregate_window_distinct.rs`。见 [ADR-0430](docs/adr/ADR-0430-count-distinct-values-in-retained-window-frames.md)。
+  分组聚合的 DISTINCT 由 `novarocks/scalar/functions/src/aggregate_distinct_input.rs` 统一包装，新增语义时在
+  `aggregate_maintenance.rs` 的 `distinct_mode` 表态，见 [ADR-0479](docs/adr/ADR-0479-wrap-grouped-aggregates-for-distinct-input.md)。
   去重统计窗口在 `aggregate_basic/window.rs` 按绑定类型读取代表行，见 [ADR-0453](docs/adr/ADR-0453-bind-statistical-arguments-before-window-deduplication.md)。
   布尔和极值窗口按保留段原序折叠。BY 在 `aggregate_by_core.rs` 只在键严格胜出时更新可空载荷，见 [ADR-0461](docs/adr/ADR-0461-reuse-strict-winners-for-distinct-extrema-windows.md)。
   `novarocks/scalar/aggregate-functions/src/aggregate_window_adapter.rs` 依原帧和内核能力选择追加、撤回或重建。
@@ -1017,7 +1029,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   所有 Iceberg 写会话共用紧凑接收、滚动写出与条目覆盖。收敛后的接收与提交规则见
   [ADR-0262](docs/adr/ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md)。
   - `novarocks/connector/iceberg/src/commit/file_layout.rs` 绑定数据文件排序、Bloom 列与路径设置。
-    `commit/data_writer/streaming.rs` 在分区内遇到逆序时滚动文件。`distributed_rewrite/selection.rs` 判断能否按整文件整理，
+    `commit/data_writer/streaming.rs` 按分区攒页后一起排序，缓冲写满后遇到逆序才另开文件，见 [ADR-0482](docs/adr/ADR-0482-sort-buffered-pages-before-writing-iceberg-files.md)。`distributed_rewrite/selection.rs` 判断能否按整文件整理，
     `distributed_rewrite.rs::select_removals` 保留共享删除并分别核对删除向量。见 [ADR-0473](docs/adr/ADR-0473-freeze-iceberg-file-layout-and-rewrite-scope.md)。
   - `novarocks/connector/iceberg/src/commit/write_stack/receiving.rs` 保管所有 flavor 的接收状态。
     `novarocks/connector/iceberg/src/commit/write_stack/receiving/validation.rs` 核对片段的准确身份与归属。
@@ -1039,9 +1051,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   - `novarocks/connector/iceberg/src/commit/write_stack/execution/cleanup.rs`：原 unsealed writer actor 持有准确 staged journal，首次清理启用现有 Connector 独立时间预算，保留原 scope、凭据与 I/O 能力；只在实际 DELETE 成功后移除原路径。Work 停止不取消已存在的清理义务，sealed 产物与 Unknown 仍保留原所有权及真实退出要求。
 
 - `novarocks/connector/paimon/**`
-  Paimon Connector 已暂停；保留配置、合约与私有 wire codec，catalog materialize 成功，
-  目录与读取入口返回带恢复条件的 Unsupported，BE bind 明确拒绝。恢复须待 paimon-rust
-  及其依赖支持 Arrow 60 与 zstd 0.14，再按 ADR-0138 恢复授权读取；见 ADR-0204。
+  静态 Filesystem Catalog 的目录和表定义由 FE 经受管 S3 读取。当前字段与 SDK 数据快照分别固定，
+  跨主体重绑只沿用首次输入，各自授权。BE 数据扫描尚未启用，见 ADR-0483 与 ADR-0484。
 
 - `novarocks/storage/fs/**`
   Connector-neutral authorized object-store access. Its process-local
@@ -1061,9 +1072,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 1. A Trino client submits SQL to the `coordinator` HTTP statement entrypoint.
 2. The frontend owns session admission, catalog resolution, planning, and
    supervised statement orchestration and common logical execution assembly.
-3. 持久表属于外部 Connector。Iceberg 拥有 catalog 与 mutation 真相；Paimon 保留注册
-   与 catalog 投影，读取已暂停。恢复须待上游闭包支持 Arrow 60 与 zstd 0.14，
-   并重新满足授权读取边界，见 ADR-0204。
+3. 持久表属于外部 Connector。Iceberg 拥有 catalog 与 mutation 真相；Paimon 仅支持静态 S3
+   Filesystem 元数据，数据扫描尚未启用。依赖与受管访问边界见 ADR-0483 和 ADR-0484。
 4. Frontend 将完成的物理计划冻结成 compiled packages，连同准确的 Connector facts
    经 gRPC 提交到一个或多个 `worker` 进程。
 5. BE hosts bind installed Connector execution instances and run Arrow batches
@@ -1310,7 +1320,7 @@ and [role deployment](docs/guides/zh/user-guide/getting-started/local-testing.md
   primary HTTP and HTTPS listeners. The client supplies the username. The original
   statement owns the effective user, groups and public URI through delivery.
   Both roles classify public probes, management reads and internal calls separately.
-  Each role installs its own catalog and credentials. Paimon read remains paused.
+  Each role installs its own catalog and credentials. Paimon currently supports filesystem metadata only.
 
 ### 7.3 Local Test Environment (Iceberg REST + MinIO + Spark)
 
@@ -1749,8 +1759,8 @@ the guide differ.
   `novarocks/sql/planner/src/optimizer/**` and `novarocks/sql/planner/src/planner/**`.
   完成物理计划的 C/B 等待图、输入消费分类与 SCC 的单一作者是
   `novarocks/execution/physical-plan/src/wait_graph.rs`；SQL 原 `distributed/build/wait_graph.rs`
-  保留 facade，`contract_lowering.rs` 在冻结前解除可选 RF 等待或准确拒绝必需数据环。
-  FrozenPlan 验证使用同一作者重新核对实际 activation，不静默解除等待；观察式入口的图阶段
+  保留 facade，`contract_lowering.rs` 在冻结前确定 CTE 留存，并准确拒绝必需数据环。可选过滤的 FE 首等与 `phased` 的
+  扫描次序由 FE 在同一张图上逐组试加，成环的组撤回。FrozenPlan 验证使用同一作者重新核对；观察式入口的图阶段
   沿原调用者 checkpoint，不能回落到 plain 验证或宣称其他 legacy 验证遍历也已受控。
 - **表达式单元契约/编译**：先读
   [ADR-0238](docs/adr/ADR-0238-self-contained-expression-units-and-explicit-environments.md)，
@@ -1865,7 +1875,7 @@ the guide differ.
   [ADR-0370](docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)。
 
 - **Connector behavior**：读取 `novarocks/connector/**` 与 `novarocks/storage/fs/**`。
-  sealed manifest 注册 Iceberg、MySQL 和 Paimon。MySQL 支持元数据、当前读取、对象管理、分阶段写入与行级变更，Paimon 能力已暂停。
+  sealed manifest 注册 Iceberg、MySQL 和 Paimon。MySQL 支持元数据、当前读取、对象管理、分阶段写入与行级变更，Paimon 仅启用静态 S3 Filesystem 元数据。
   恢复须待上游支持 Arrow 60 与 zstd 0.14，并满足 ADR-0138，见 ADR-0204。
   StarRocks is retired and must not be restored through a local-binding config
   or runtime fallback.

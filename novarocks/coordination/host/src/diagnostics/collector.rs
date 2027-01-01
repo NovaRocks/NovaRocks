@@ -27,6 +27,7 @@ use super::{
     TaskResultTransport, profile::*, rollup::*,
 };
 use crate::delivery::ComputationReadyToken;
+use crate::split::observation::ScanObservation;
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use novarocks_attempt::{
     config::TaskUpdateRetryPolicy,
@@ -69,7 +70,7 @@ pub enum CollectorInput {
 pub struct CollectorParts {
     pub execution: QueryExecutionId,
     /// Every Task in graph order.
-    pub tasks: Box<[(TaskIdentity, u32)]>,
+    pub tasks: Box<[TaskOrigin]>,
     /// The node executions that carry a runtime filter.
     pub nodes: Box<[NodeExecutionRef]>,
     pub transport: Arc<dyn TaskResultTransport>,
@@ -79,6 +80,8 @@ pub struct CollectorParts {
     pub rollup: Option<oneshot::Sender<RuntimeFilterTerminalRollupSnapshot>>,
     /// Absent if the plan has no split source.
     pub split: Option<oneshot::Receiver<ProfileSplitDiagnostic>>,
+    /// Read when the snapshot is taken, so a late filter outcome counts.
+    pub scans: Option<Arc<ScanObservation>>,
 }
 
 /// One logical read. Every attempt addresses the same frozen Worker record.
@@ -101,7 +104,7 @@ enum Row<T> {
 
 struct TaskRow {
     task: TaskIdentity,
-    fragment: u32,
+    origin: TaskOrigin,
     /// False once the Task is known never to have been taken by a Worker.
     taken: bool,
     stop: Option<FinalTaskInfoKey>,
@@ -152,6 +155,7 @@ pub struct Collector {
     rollup: Option<oneshot::Sender<RuntimeFilterTerminalRollupSnapshot>>,
     split_source: Option<oneshot::Receiver<ProfileSplitDiagnostic>>,
     split: ProfileSplitDiagnostic,
+    scans: Option<Arc<ScanObservation>>,
     ready: Option<ComputationReadyToken>,
     /// No read outlives it. Unknown while the attempt still runs.
     deadline: Option<Instant>,
@@ -174,9 +178,9 @@ impl Collector {
         let tasks: Box<[_]> = parts
             .tasks
             .into_iter()
-            .map(|(task, fragment)| TaskRow {
-                task,
-                fragment,
+            .map(|origin| TaskRow {
+                task: origin.task,
+                origin,
                 taken: true,
                 stop: None,
                 state: Row::Waiting,
@@ -206,6 +210,7 @@ impl Collector {
             rollup: parts.rollup,
             split_source: parts.split,
             split,
+            scans: parts.scans,
             ready: None,
             deadline: None,
             expired: false,
@@ -673,22 +678,24 @@ impl Collector {
             }
         }
         // The action may have stopped waiting. The value is then dropped here.
+        let selected_at = self.clock.now();
         let _ = snapshot.send(Some(Arc::new(ProfileDiagnosticSnapshot {
             ready,
             closure,
-            selected_at: self.clock.now(),
+            selected_at,
             runtime_filters: NodeExecutionRuntimeFilterContributions::from_selected_diagnostics(
                 contributions,
                 complete,
                 self.nodes.len(),
             ),
             split: self.split,
+            scans: self
+                .scans
+                .as_ref()
+                .map(|scans| scans.snapshot_at(selected_at))
+                .unwrap_or_default(),
             tasks,
-            fragments: self
-                .tasks
-                .iter()
-                .map(|row| (row.task, row.fragment))
-                .collect(),
+            origins: self.tasks.iter().map(|row| row.origin).collect(),
         })));
         self.release_content();
     }

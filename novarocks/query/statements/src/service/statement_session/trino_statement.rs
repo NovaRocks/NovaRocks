@@ -155,6 +155,7 @@ impl CoordinatorQuerySession {
                         _ => unreachable!(),
                     };
                     let kind = plan.admission.kind;
+                    let creates_execution = plan.creates_query_execution();
                     let (statement, state, deadline) =
                         self.admit_command(&source, &plan, group).await?;
                     let decision = statement.decision().clone();
@@ -170,6 +171,7 @@ impl CoordinatorQuerySession {
                                     statement,
                                     state,
                                     deadline,
+                                    creates_execution,
                                 )
                                 .await?
                             {
@@ -254,6 +256,7 @@ impl CoordinatorQuerySession {
         mut statement: GovernedQueryStatementOwner,
         state: SessionSqlState,
         deadline: Option<Instant>,
+        creates_execution: bool,
     ) -> Result<CommandStart, QueryServiceError> {
         #[cfg(novarocks_dev_controls)]
         let observation = match self
@@ -294,12 +297,22 @@ impl CoordinatorQuerySession {
             optimizer.optimizer_query_mem_limit_bytes =
                 Some(self.service.optimizer_query_mem_limit_bytes as f64);
         }
+        statement
+            .decision()
+            .freeze_connector_session(&properties, statement_time.zone.name());
         statement.freeze_memory_limits(settings.cluster_memory_limits());
         if let Some(limit) = settings.query_max_planning_time() {
             statement.decision().freeze_planning_limit(limit.clone());
         }
         let options = query_options_from_session_settings(&settings);
         let entered = (|| {
+            let policy = if creates_execution {
+                settings
+                    .execution_policy()
+                    .map_err(|error| internal_error(error.to_string()))?
+            } else {
+                Default::default()
+            };
             let window = statement
                 .result_window_alias()
                 .ok_or_else(|| internal_error("typed statement has no admitted result capacity"))?;
@@ -323,7 +336,8 @@ impl CoordinatorQuerySession {
                     presentation,
                 )
                 .with_session_property_inputs(properties)
-                .with_session_memory_limit(&settings),
+                .with_session_memory_limit(&settings)
+                .with_execution_policy(policy),
             )
             .with_prepared_parameters(parameters)
             .with_result_capacity(capacity)

@@ -340,9 +340,10 @@ enum QueryTerminalRuntimeFilterSubscriptionTerminalV1 {
   QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_UNSPECIFIED = 0;
   QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_PENDING = 1;
   QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_ACQUIRED = 2;
-  QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_TIMED_OUT = 3;
+  reserved 3, 5;
+  reserved "QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_TIMED_OUT",
+    "QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_UNSUPPORTED";
   QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_UNAVAILABLE = 4;
-  QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_UNSUPPORTED = 5;
   QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_CANCELLED = 6;
   QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_COMPLETED = 7;
   QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_COMPLETED_WITHOUT_ARTIFACT = 8;
@@ -556,8 +557,8 @@ message QueryOptions {
   reserved "pipeline_dop";
   optional int32 task_concurrency = 33;
   optional int32 max_drivers_per_task = 34;
-  optional int64 runtime_filter_scan_wait_time_ms = 7;
-  optional int32 runtime_filter_wait_timeout_ms = 8;
+  reserved 7, 8;
+  reserved "runtime_filter_scan_wait_time_ms", "runtime_filter_wait_timeout_ms";
   reserved 9, 10, 11, 12;
   reserved "allow_throw_exception", "group_concat_max_len", "enable_spill", "spill_options";
   reserved 13;
@@ -1557,6 +1558,9 @@ message TaskOperatorStats {
   optional uint64 output_bytes = 13;
   optional uint64 instances = 14;  // drivers that ran this operator
   TaskOperatorTimes times = 15;
+  // The operator ends a pipeline that hands its rows to another pipeline of
+  // this Task. Its output is not yet the output of its plan node.
+  bool local_handoff = 16;
 }
 
 // Sums over every instance of one operator.

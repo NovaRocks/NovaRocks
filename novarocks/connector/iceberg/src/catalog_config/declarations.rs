@@ -26,11 +26,11 @@ use novarocks_config_declaration::{
 use novarocks_config_value::{parse_boolean, parse_duration, parse_enum};
 
 use super::{
-    ADD_FILES_ENABLED, COMPRESSION_CODEC, EXPIRE_SNAPSHOTS_MIN_RETENTION,
-    EXTENDED_STATISTICS_COLLECT_ON_WRITE, INCREMENTAL_REFRESH_ENABLED, IcebergCatalogKind,
-    IcebergRestSession, MAX_PARTITIONS_PER_WRITER, PARQUET_MAX_READ_BLOCK_ROW_COUNT,
-    PARQUET_MAX_READ_BLOCK_SIZE, PARQUET_USE_COLUMN_INDEX, PLANNING_THREADS,
-    PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, QUERY_PARTITION_FILTER_REQUIRED,
+    ADD_FILES_ENABLED, COMPRESSION_CODEC, DYNAMIC_FILTERING_WAIT_TIMEOUT,
+    EXPIRE_SNAPSHOTS_MIN_RETENTION, EXTENDED_STATISTICS_COLLECT_ON_WRITE,
+    INCREMENTAL_REFRESH_ENABLED, IcebergCatalogKind, IcebergRestSession, MAX_PARTITIONS_PER_WRITER,
+    PARQUET_MAX_READ_BLOCK_ROW_COUNT, PARQUET_MAX_READ_BLOCK_SIZE, PARQUET_USE_COLUMN_INDEX,
+    PLANNING_THREADS, PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, QUERY_PARTITION_FILTER_REQUIRED,
     QUERY_PARTITION_FILTER_REQUIRED_SCHEMAS, REFRESH_MAX_SNAPSHOTS, REFRESH_SNAPSHOT_RETENTION,
     REGISTER_TABLE_ENABLED, REMOVE_ORPHAN_FILES_MIN_RETENTION,
     REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY, REST_SERVER_ROUTING_HEADERS_PROPERTY,
@@ -52,6 +52,17 @@ pub const REST_URI: &str = "iceberg.rest-catalog.uri";
 pub const REST_SECURITY: &str = "iceberg.rest-catalog.security";
 pub const REST_SESSION: &str = "iceberg.rest-catalog.session";
 pub const REST_SESSION_TIMEOUT: &str = "iceberg.rest-catalog.session-timeout";
+pub const REST_NESTED: &str = "iceberg.rest-catalog.nested-namespace-enabled";
+pub const REST_MATCH: &str = "iceberg.rest-catalog.case-insensitive-name-matching";
+pub const REST_CACHE_TTL: &str = "iceberg.rest-catalog.case-insensitive-name-matching.cache-ttl";
+pub const REST_CACHE_MAX: &str =
+    "iceberg.rest-catalog.case-insensitive-name-matching.cache-max-size";
+pub const REST_LIST_CACHE: &str =
+    "iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.enabled";
+pub const REST_LIST_MAX: &str =
+    "iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.max-size";
+pub const REST_CONNECT: &str = "iceberg.rest-catalog.connection-timeout";
+pub const REST_SOCKET: &str = "iceberg.rest-catalog.socket-timeout";
 pub(super) const DEFAULT_SESSION_TIMEOUT: &str = "1h";
 pub const REST_VENDING: &str = "iceberg.rest-catalog.vended-credentials-enabled";
 pub const REST_HTTP_HEADERS: &str = "iceberg.rest-catalog.http-headers";
@@ -308,7 +319,7 @@ pub fn access_control<'a>(
     }
 }
 
-pub(super) const S3_AUTH_TYPES: &[&str] = &["DEFAULT", "IAM_ROLE", "WEB_IDENTITY", "ANONYMOUS"];
+use novarocks_storage_deployment::S3_AUTH_TYPES;
 const REST_SECURITY_VALUES: &[&str] = &["NONE", "OAUTH2", "SIGV4"];
 pub const REST_SIGNING_NAME: &str = "iceberg.rest-catalog.signing-name";
 pub const REST_MAX_RETRIES: &str = "iceberg.rest-catalog.max-retries";
@@ -417,6 +428,25 @@ const RULES: &[Rule] = rules! {
         "Select shared or per-user REST catalog sessions"
         => check(Check::RestSession, Canonicalization::RestSession)
         => digest(DigestDefault::Rest);
+    REST_NESTED, REST, Supported(Boolean), Trino("false"), Role(Fe),
+        "Enable multi-level Iceberg namespaces"
+        => check(Check::Boolean, Canonicalization::Boolean);
+    REST_MATCH, REST, Supported(Boolean), Trino("false"), Role(Fe),
+        "Resolve visible namespace and table names without regard to case"
+        => check(Check::Boolean, Canonicalization::Boolean);
+    REST_CACHE_TTL, REST, Supported(Duration), Trino("1m"), Role(Fe),
+        "Keep resolved names for this long after insertion";
+    REST_CACHE_MAX, REST, Supported(Text), Trino("10000"), Role(Fe),
+        "Maximum number of cached name mappings";
+    REST_LIST_CACHE, REST, Supported(Boolean), Trino("true"), Role(Fe),
+        "Reuse visible namespace and table listings for name resolution"
+        => check(Check::Boolean, Canonicalization::Boolean);
+    REST_LIST_MAX, REST, Supported(Text), Trino("10000"), Role(Fe),
+        "Maximum combined weight of cached listings";
+    REST_CONNECT, REST, Supported(Duration), Unavailable, Role(Both),
+        "Maximum time to establish a REST connection";
+    REST_SOCKET, REST, Supported(Duration), Unavailable, Role(Both),
+        "Maximum wait between REST response reads";
     REST_SESSION_TIMEOUT, REST, Supported(Duration), Trino(DEFAULT_SESSION_TIMEOUT), Role(Both),
         "Duration to keep an idle REST authentication session in cache"
         => digest(DigestDefault::Rest);
@@ -556,7 +586,7 @@ const RULES: &[Rule] = rules! {
         "Literal scope file for Iceberg data access"
         => private_source(Extension, Some(S3_ENABLED))
         => binding(Binding::S3);
-    REGISTER_TABLE_ENABLED, GLUE, Supported(Boolean), Trino("false"), Role(Fe),
+    REGISTER_TABLE_ENABLED, &["REST", "GLUE"], Supported(Boolean), Trino("false"), Role(Fe),
         "Enable the register_table procedure"
         => canonicalize(Canonicalization::Boolean);
     ADD_FILES_ENABLED, ALL, Supported(Boolean), Trino("false"), Role(Fe),
@@ -594,6 +624,8 @@ QUERY_PARTITION_FILTER_REQUIRED_SCHEMAS, ALL, Supported(Text), Trino(""), Role(F
         "Collect extended statistics during writes";
     INCREMENTAL_REFRESH_ENABLED, ALL, Supported(Boolean), Fixed("true"), Role(Fe),
         "Enable incremental materialized-view refresh";
+    DYNAMIC_FILTERING_WAIT_TIMEOUT, ALL, Supported(Duration), Trino("1s"), Role(Fe),
+        "Duration to wait for completion of dynamic filters during split generation";
     PARQUET_MAX_READ_BLOCK_ROW_COUNT, ALL, Supported(Text), Trino("8192"), Role(Fe),
         "Maximum rows in a Parquet read block";
     PARQUET_MAX_READ_BLOCK_SIZE, ALL, Supported(ValueSyntax::DataSize), Trino("16MB"), Role(Fe),

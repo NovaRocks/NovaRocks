@@ -57,6 +57,7 @@ pub trait AttemptRuntime: Send + Sync + 'static {
 }
 
 pub struct AttemptLaunch<B> {
+    pub(crate) connector_session: Option<Arc<crate::sql::session::registry::SessionPropertyInputs>>,
     pub(crate) query_credentials: crate::session::StatementCredentials,
     pub template: PreparedDistributedAttemptTemplate,
     pub identity: novarocks_connector_types::OperationIdentity,
@@ -166,6 +167,10 @@ impl<R: AttemptRuntime> LogicalExecutionLauncher for StatementLauncher<R> {
                 .ok_or_else(|| refused("Missing Read statement identity"))?;
             let (description, template, options) = read.take().unwrap().into_parts();
             let attempts = self.runtime.prepare(AttemptLaunch {
+                connector_session: original
+                    .decision
+                    .as_ref()
+                    .and_then(|d| d.connector_session()),
                 query_credentials: original
                     .decision
                     .as_ref()
@@ -311,6 +316,10 @@ impl<R: AttemptRuntime> LogicalExecutionLauncher for StatementLauncher<R> {
                 initial_credentials,
             } = computation.take().unwrap();
             let attempts = self.runtime.prepare(AttemptLaunch {
+                connector_session: original
+                    .decision
+                    .as_ref()
+                    .and_then(|d| d.connector_session()),
                 query_credentials: original
                     .decision
                     .as_ref()

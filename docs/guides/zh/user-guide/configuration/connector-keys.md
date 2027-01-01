@@ -67,6 +67,54 @@ REST 初始路径前缀，核对服务端期望的表路由，避免将桶路径
 
 `catalog/*.properties` · FE · 文本 · 没有默认值。示例为 `iceberg.rest-catalog.prefix=tenant_a`。
 
+### `iceberg.rest-catalog.nested-namespace-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 默认只接受单层命名空间。设置为 `true` 后，表名 `lake."org.sales".orders` 指向 `org` 下的 `sales`。传给目录过程的 Schema 名写作 `'org.sales'`。默认 `false`。
+
+### `iceberg.rest-catalog.case-insensitive-name-matching`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 按当前访问身份列举可见名称，忽略大小写查找唯一匹配项，再用目录中的拼写访问。若同时可见 `Orders` 和 `ORDERS`，查找会报歧义。默认 `false`。
+
+### `iceberg.rest-catalog.case-insensitive-name-matching.cache-ttl`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 从写入缓存时开始计算名称映射和可见列表的有效期，默认 `1m`。其他客户端改名后，旧拼写可能在这段时间内仍被使用。非负时长，设为 `0ms` 停用两种缓存。
+
+### `iceberg.rest-catalog.case-insensitive-name-matching.cache-max-size`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 最多缓存多少条已解析的名称映射。正整数，默认 `10000`。与可见列表的容量分开设置。
+
+### `iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+忽略大小写查找时，FE 可复用相同身份、相同父级下的命名空间或表列表。默认 `true`。设为 `false` 后仍可缓存单个名称的映射。
+
+### `iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.max-size`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 缓存的可见列表总权重上限，正整数，默认 `10000`。每份列表按条目数加一计权。超过容量的列表仍可用于本次解析。
+
+### `iceberg.rest-catalog.connection-timeout`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 和 BE 建立 REST 连接的等待时长。非负时长，默认未设置。示例为 `5s`。设为 `0ms` 关闭此计时器，语句期限仍生效。
+
+### `iceberg.rest-catalog.socket-timeout`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 和 BE 等待 REST 响应相邻两次读取的最长间隔。非负时长，默认未设置。示例为 `30s`。设为 `0ms` 关闭此计时器，语句期限仍生效。
+
 ### `iceberg.rest-catalog.session`
 
 <!-- doc:config catalog/*.properties -->
@@ -258,6 +306,12 @@ FE 为新建表设置对象存储布局的默认值，默认 `false`。已有表
 <!-- doc:config catalog/*.properties -->
 
 FE 默认开启排序写入。会话属性 `sorted_writing_enabled` 可覆盖该值。关闭后写入无序文件，保留表的排序定义。
+
+### `iceberg.dynamic-filtering.wait-timeout`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 上每个扫描在分派首批数据前最多等动态过滤多久，非负时长，默认 `1s`。从允许这个扫描分派数据时起算，只等能减少读取的列，没有这样的列时不等。到期后照常读取，晚到的过滤仍会用在后面的数据上。`0s` 不等待。会话属性 [`dynamic_filtering_wait_timeout`](session-usage.md#dynamic_filtering_wait_timeout) 可覆盖该值。
 
 ### `iceberg.query-partition-filter-required`
 
@@ -661,7 +715,7 @@ Parquet 读取块大小设置。与分区、文件和网络请求大小分别观
 
 <!-- doc:config novarocks/catalog/*.properties -->
 
-非负时长，默认 `20s`。仅在存在可用目标时等待首批。显式设置的 [FE 上限](runtime-keys.md#novarocksruntimeconnector-split-initial-dynamic-filter-wait-cap-ms) 仍生效。
+非负时长，默认 `20s`。从允许放置 Split 时起算，等待能用于远端读取的过滤列。没有这样的列时不等待，到期后按已知条件读取。`0s` 不等待。
 
 ### `experimental.join-pushdown.automatic.max-join-to-tables-ratio`
 

@@ -322,7 +322,7 @@ impl PublicationPreparer for CreatePublisher {
             expected_snapshot_id,
             final_metadata_path: metadata_path.map(str::to_owned),
             handle_digest: self.prepared.handle_digest,
-            namespace: ident.namespace.to_url_string(),
+            namespace: ident.namespace.to_string(),
             table: ident.name.clone(),
             facts,
         })

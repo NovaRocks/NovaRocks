@@ -20,6 +20,7 @@
 
 use super::connector::{create_catalog, create_warehouse, with_cleanup};
 use super::exchange_flow::{await_fault_exit, await_flow_idle, capture_healthy};
+use super::native_stages::NativeStages;
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{self, SqlSession, TrinoValue};
 use crate::actors::trino_protocol::{RawResponse, TrinoClient};
@@ -458,8 +459,6 @@ struct JsonPathEdge {
     edge: u32,
     source_fragment: u32,
     destination_fragment: u32,
-    source_stage: u32,
-    destination_stage: u32,
     node: i32,
     source_value: u32,
     destination_value: u32,
@@ -474,15 +473,6 @@ fn explain_json_path_edge(plan: &str) -> Result<JsonPathEdge> {
             Ok((id.parse()?, body))
         })
         .collect::<Result<_>>()?;
-    let stage = |fragment| -> Result<u32> {
-        Ok(u32::try_from(
-            fragments
-                .keys()
-                .position(|&id| id == fragment)
-                .context("unknown fragment")?
-                + 1,
-        )?)
-    };
     let mut matched = Vec::new();
     for (&destination, &body) in &fragments {
         let receiver = PathLineage::read(body);
@@ -530,8 +520,6 @@ fn explain_json_path_edge(plan: &str) -> Result<JsonPathEdge> {
                         edge: edge.parse()?,
                         source_fragment: source,
                         destination_fragment: destination,
-                        source_stage: stage(source)?,
-                        destination_stage: stage(destination)?,
                         node: node.parse()?,
                         source_value: from,
                         destination_value: to,
@@ -653,11 +641,11 @@ fn json_path_exchange(
     std::fs::write(root.join("source-plan.txt"), &contract)?;
     let edge = explain_json_path_edge(&contract)?;
     write_json(&root, "edge.json", &edge)?;
-    successful_json_path(context, &root, &success, edge)?;
+    let stages = successful_json_path(context, &root, &success, edge)?;
     context.action(
         "verified a nonempty cross-BE JSON path route and the original typed terminal page",
     );
-    cancel_json_path(context, &root, &cancelled, edge, fault)?;
+    cancel_json_path(context, &root, &cancelled, edge, stages, fault)?;
     context.action(
         "verified original continuation cancellation and held Data RPC exit before release",
     );
@@ -729,7 +717,7 @@ fn successful_json_path(
     root: &Path,
     selected: &SelectedStatement,
     edge: JsonPathEdge,
-) -> Result<()> {
+) -> Result<[u32; 2]> {
     let client = TrinoClient::new(
         context.trino_port(),
         context.sql_user(),
@@ -739,7 +727,7 @@ fn successful_json_path(
     let (initial, observation, query_id, next) = start_json_path(context, &client, selected)?;
     let current = Mutex::new(Some(next.clone()));
     let deadline = context.deadline();
-    let primary = (|| -> Result<()> {
+    let primary = (|| -> Result<_> {
         let mut pages = vec![initial];
         pages.extend(read_json_path_continuations(
             &client, &query_id, next, &current,
@@ -775,6 +763,11 @@ fn successful_json_path(
             terminal.worker_node_executions_converged,
             "original successful attempt did not converge"
         );
+        let stages = NativeStages::read(context, &client.query_details(&query_id))?;
+        let stages = [
+            stages.get(edge.source_fragment)?,
+            stages.get(edge.destination_fragment)?,
+        ];
         verify_json_path_route(
             context,
             root,
@@ -785,7 +778,9 @@ fn successful_json_path(
                 .as_deref()
                 .context("success has no original execution ID")?,
             edge,
-        )
+            stages,
+        )?;
+        Ok(stages)
     })();
     let cleanup = {
         let cancel = if let Some(uri) = current.into_inner().expect("original continuation lock") {
@@ -840,9 +835,9 @@ fn verify_json_path_route(
     query_id: &str,
     execution_id: &str,
     edge: JsonPathEdge,
+    stages: [u32; 2],
 ) -> Result<()> {
-    let source_stage = edge.source_stage.to_string();
-    let destination_stage = edge.destination_stage.to_string();
+    let [source_stage, destination_stage] = stages.map(|stage| stage.to_string());
     let node = edge.node.to_string();
     loop {
         let mut custody = BTreeSet::new();
@@ -931,6 +926,7 @@ fn arm_json_path_fault(
     fault: &RootReplyFaultControl,
     selected: &SelectedStatement,
     edge: JsonPathEdge,
+    [source_stage, destination_stage]: [u32; 2],
 ) -> Result<ExchangeFaultCandidate> {
     loop {
         let remaining = context.remaining("bind the original JSON path Data RPC")?;
@@ -947,8 +943,8 @@ fn arm_json_path_fault(
                         == context
                             .handle()
                             .worker_process_id(candidate.backend_index)?
-                    && source.stage_id().get() == edge.source_stage
-                    && destination.stage_id().get() == edge.destination_stage
+                    && source.stage_id().get() == source_stage
+                    && destination.stage_id().get() == destination_stage
                     && stream.destination_node().get() == edge.node,
                 "captured Data RPC does not match the explained cross-BE JSON path cut {edge:?}: {candidate:?}"
             );
@@ -1002,6 +998,8 @@ fn cancel_json_path(
     root: &Path,
     selected: &SelectedStatement,
     edge: JsonPathEdge,
+    // The stages of the same statement in its first run.
+    stages: [u32; 2],
     fault: &RootReplyFaultControl,
 ) -> Result<()> {
     let client = TrinoClient::new(
@@ -1019,8 +1017,8 @@ fn cancel_json_path(
         ExchangeFaultAction::HoldDataBeforeForward,
         ExchangeFaultSelector {
             destination_node: Some(edge.node),
-            source_stage: Some(StageId::new(edge.source_stage)?),
-            destination_stage: Some(StageId::new(edge.destination_stage)?),
+            source_stage: Some(StageId::new(stages[0])?),
+            destination_stage: Some(StageId::new(stages[1])?),
             cross_backend_only: true,
             ..Default::default()
         },
@@ -1034,7 +1032,7 @@ fn cancel_json_path(
                 scope.spawn(|| read_json_path_continuations(&client, &query_id, next, &current));
             let mut delete_sent = false;
             let outcome = (|| -> Result<_> {
-                let candidate = arm_json_path_fault(context, fault, selected, edge)?;
+                let candidate = arm_json_path_fault(context, fault, selected, edge, stages)?;
                 loop {
                     let remaining =
                         context.remaining("observe the exact unforwarded JSON path Data RPC")?;
@@ -1387,12 +1385,10 @@ fn ordered_aggregate_pages(
     std::fs::write(root.join("source.sql"), &query)?;
     std::fs::write(root.join("source-plan.txt"), &plan)?;
     let mut fragment = 0;
-    let mut fragments = BTreeSet::new();
     let mut routes = Vec::new();
     for line in plan.lines() {
         if let Some(header) = line.strip_prefix("PLAN FRAGMENT ") {
             fragment = header.parse::<u32>()?;
-            fragments.insert(fragment);
         }
         if line.trim_start().starts_with("inbound edge")
             && line.contains("destination-distribution=hash")
@@ -1411,7 +1407,6 @@ fn ordered_aggregate_pages(
     let [(source, destination, node)] = routes.as_slice() else {
         anyhow::bail!("expected one hash exchange of full raw ordered rows: {routes:?}");
     };
-    let stage = |f| (fragments.range(..f).count() + 1).to_string();
     let pages = if let Some(selected) = selected {
         observe_statement(context, &client, selected, &query)?
     } else {
@@ -1437,10 +1432,12 @@ fn ordered_aggregate_pages(
         "ordered raw-row aggregate changed its group, FILTER, or order: {rows:?}"
     );
     if let Some(selected) = selected {
+        let stages = NativeStages::read(context, &client.bind_query_details(&pages[0])?)?;
+        let [source, destination] = [stages.get(*source)?, stages.get(*destination)?];
         verify_ordered_input_routes(
             context,
             selected,
-            (&stage(*source), &stage(*destination), node),
+            (&source.to_string(), &destination.to_string(), node),
             &root,
             false,
         )?;
@@ -1750,17 +1747,6 @@ fn deep_wide_pages(
         .and_then(|tail| tail.split_once(','))
         .map(|(fragment, _)| fragment)
         .context("the compiled plan has no root fragment")?;
-    let fragments: BTreeSet<u32> = plan_text
-        .lines()
-        .filter_map(|line| line.strip_prefix("PLAN FRAGMENT "))
-        .map(str::parse)
-        .collect::<std::result::Result<_, _>>()?;
-    let stage = |fragment: &str| -> Result<String> {
-        let fragment = fragment.parse::<u32>()?;
-        // Scheduling assigns stage IDs in increasing fragment ID order.
-        ensure!(fragments.contains(&fragment), "unknown fragment {fragment}");
-        Ok((fragments.range(..fragment).count() + 1).to_string())
-    };
     let root_header = format!("PLAN FRAGMENT {root_fragment}\n");
     let root_plan = plan_text
         .split_once(&root_header)
@@ -1785,8 +1771,7 @@ fn deep_wide_pages(
             .find_map(|word| word.strip_prefix(prefix))
     };
     let destination_node = import_field("destination=n").context("target cut has no node")?;
-    let sender_stage = stage(import_field("source=f").context("target cut has no source")?)?;
-    let root_stage = stage(root_fragment)?;
+    let sender_fragment = import_field("source=f").context("target cut has no source")?;
     let mut pool_references = BTreeSet::new();
     if selected.is_some() {
         let mut deep_references = BTreeSet::new();
@@ -1861,11 +1846,17 @@ fn deep_wide_pages(
             .and_then(|(_, tail)| tail.split_once(','))
             .map(|(fragment, _)| fragment)
             .context("no VALUES fragment in the compiled plan")?;
+        let stages = NativeStages::read(context, &client.bind_query_details(&pages[0])?)?;
+        let stage = |fragment: &str| anyhow::Ok(stages.get(fragment.parse()?)?.to_string());
         verify_deep_type_observations(
             context,
             selected,
-            (sender_stage.as_str(), root_stage.as_str(), destination_node),
-            source_fragment,
+            (
+                &stage(sender_fragment)?,
+                &stage(root_fragment)?,
+                destination_node,
+            ),
+            &stage(source_fragment)?,
             &pool_references,
             &root,
         )?;
@@ -1944,7 +1935,7 @@ fn verify_deep_type_observations(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
     target_route: (&str, &str, &str),
-    source_fragment: &str,
+    source_stage: &str,
     pool_references: &BTreeSet<(u32, usize)>,
     artifact_root: &Path,
 ) -> Result<()> {
@@ -1975,7 +1966,7 @@ fn verify_deep_type_observations(
 
             for source in scoped.iter().copied().filter(|line| {
                 (line.contains(TASK_VALUES_SOURCE) || line.contains(TASK_VALUES_CAST_SOURCE))
-                    && marker_field(line, "fragment") == Some(source_fragment)
+                    && marker_field(line, "stage") == Some(source_stage)
             }) {
                 let same_task = |other: &str| {
                     ["backend", "stage", "task"]
@@ -1995,7 +1986,6 @@ fn verify_deep_type_observations(
                     let record_present = scoped.iter().copied().any(|record| {
                         record.contains(TASK_CONSTANT_IPC_RECORD)
                             && same_task(record)
-                            && marker_field(record, "fragment") == Some(source_fragment)
                             && marker_field(record, "pool_id") == marker_field(source, "pool_id")
                             && marker_field(record, "rows")
                                 .and_then(|value| value.parse::<usize>().ok())
@@ -2306,7 +2296,7 @@ PLAN FRAGMENT 7
     fn json_path_cut_connects_actual_producer_and_consumer_values() {
         let edge = explain_json_path_edge(CONTRACT).expect("connected JSON path cut");
         assert_eq!((edge.edge, edge.node), (5, 21));
-        assert_eq!((edge.source_stage, edge.destination_stage), (1, 2));
+        assert_eq!((edge.source_fragment, edge.destination_fragment), (4, 7));
         assert_eq!((edge.source_value, edge.destination_value), (8, 11));
         let unrelated = CONTRACT.replace("n25:e0 = v11", "n25:e0 = v13");
         assert!(explain_json_path_edge(&unrelated).is_err());

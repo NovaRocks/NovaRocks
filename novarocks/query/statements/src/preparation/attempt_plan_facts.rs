@@ -19,7 +19,7 @@
 
 use crate::query_control::StatementDetailPlanNode;
 use novarocks_coordination::manifest::FragmentId;
-use novarocks_sql::compiler::PlanDisplayDraft;
+use novarocks_sql::compiler::{FragmentNumbers, PlanDisplayDraft};
 use std::{collections::BTreeMap, sync::Arc};
 
 use novarocks_connector_api::connector::read_stack::{
@@ -113,6 +113,8 @@ pub struct AttemptScanFacts {
     pub dynamic_filters: Vec<(u32, ConnectorReadColumnHandle)>,
     pub constraint: ConnectorReadConstraint,
     pub split_samples: Box<[f64]>,
+    /// See [`super::package_reads::FrozenReadEncoding::session`].
+    pub session: novarocks_connector_api::connector::read_stack::ConnectorSession,
 }
 
 /// One exchange edge, as the pieces that place and connect tasks read it.
@@ -172,6 +174,7 @@ pub struct AttemptPlanFacts {
     runtime_filters: AttemptRuntimeFilterFacts,
     submission: super::submission::SubmissionPlanFacts,
     write_root: Option<WriteRootFacts>,
+    numbers: FragmentNumbers,
     detail_nodes: Option<Arc<StatementDetailNodes>>,
 }
 
@@ -184,6 +187,7 @@ impl AttemptPlanFacts {
         submission: super::submission::SubmissionPlanFacts,
         runtime_filters: AttemptRuntimeFilterFacts,
         write_root: Option<WriteRootFacts>,
+        numbers: FragmentNumbers,
     ) -> Self {
         Self {
             scheduling,
@@ -192,6 +196,7 @@ impl AttemptPlanFacts {
             runtime_filters,
             submission,
             write_root,
+            numbers,
             detail_nodes: None,
         }
     }
@@ -203,6 +208,11 @@ impl AttemptPlanFacts {
 
     pub fn detail_nodes(&self) -> Option<Arc<StatementDetailNodes>> {
         self.detail_nodes.clone()
+    }
+
+    /// The public stage number of each fragment.
+    pub const fn numbers(&self) -> &FragmentNumbers {
+        &self.numbers
     }
 
     pub fn plan_display(&self) -> Option<&PlanDisplayDraft> {

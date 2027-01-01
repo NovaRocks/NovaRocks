@@ -202,6 +202,8 @@ impl Scenario for CorrelatedMembership {
                     format!("SET SESSION join_distribution_type = '{policy}'"),
                     "SET SESSION task_concurrency = 4".into(),
                     "SET SESSION enable_dynamic_filtering = false".into(),
+                    // A merging receiver does not log what it hands on.
+                    "SET SESSION distributed_sort = false".into(),
                 ];
                 let plan = explain_with_settings(context, &selected.sql, &settings)?;
                 let actual = plan.join_distribution()?;

@@ -55,7 +55,7 @@ SELECT ARRAY[1,2] || ARRAY[3], 'A' || CAST(12 AS VARCHAR);
 
 ## 范围、集合和文本
 
-- `x BETWEEN lo AND hi` 同时包含端点，不交换反向边界。`NOT BETWEEN` 对判断取反。纯常量形式的当前限制见[范围端点](predicates.md#比较范围与空值)。
+- `x BETWEEN lo AND hi` 同时包含端点，不交换反向边界。端点次序不定时写 `BETWEEN SYMMETRIC`，见[范围端点](predicates.md#比较范围与空值)。`NOT BETWEEN` 对判断取反。
 - `x IN (...)` 找到任一相等项就为真。没有命中且有未知比较时得到 NULL。`NOT IN` 对结果取反，不能将未知变为真。行值也可以逐项匹配，如 `(1,2) IN ((1,2),(3,4))`。
 - `LIKE` 匹配完整字符串，`ESCAPE` 指定转义字符。查找内部片段可以使用两端的百分号。正则定位返回位置，见[正则](../functions/strings.md)。
 

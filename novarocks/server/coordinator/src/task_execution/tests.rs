@@ -48,6 +48,15 @@ use std::sync::Arc;
 
 /// The SAME frozen graph used by the old unstarted Harness::new(&[0], &[0], 64).
 /// This creates no Task execution, round, status source or protocol work.
+/// The public stage numbers of the chain, whose last fragment is the root.
+pub(crate) fn chain_numbers() -> novarocks_sql::compiler::FragmentNumbers {
+    novarocks_sql::compiler::FragmentNumbers::in_order(
+        [ROOT_FRAGMENT, MIDDLE_FRAGMENT, LEAF_FRAGMENT]
+            .map(novarocks_physical_plan::FragmentId::new)
+            .into(),
+    )
+}
+
 pub(crate) fn unstarted_chain_graph() -> TaskGraph {
     let schedule = chain_schedule(&[0], &[0]);
     build_graph(&schedule, &chain_edges(), &backends(1), 64)
@@ -563,7 +572,8 @@ fn multicast_sink_edges_bind_actual_graph_ids_and_endpoint_changes_only_deployme
     let processes = backends(3);
     let schedule = chain_schedule(&[0, 1], &[1]);
     let graph = multicast_graph(&schedule, &processes);
-    let statement_stages = novarocks_query::preparation::statement_plan::statement_stages(&graph);
+    let statement_stages =
+        novarocks_query::preparation::statement_plan::statement_stages(&graph, &chain_numbers());
     let leaf_stage = graph
         .tasks()
         .find(|task| task.fragment_id() == LEAF_FRAGMENT)

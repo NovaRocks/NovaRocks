@@ -189,7 +189,6 @@ impl Context<'_> {
             NodeKind::ExchangeSource { edge, .. } => {
                 let edge = super::display::bound_edge(self.symbols.plan, edge)?;
                 let source = edge.source.fragment;
-                desc.put("sourceFragmentIds", format!("[{}]", source.get()));
                 for &(from, to) in &edge.destination.receive_mapping {
                     desc.assignment(self.symbol(to)?, self.symbols.name(source, from)?);
                 }

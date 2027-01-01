@@ -65,6 +65,7 @@ pub struct DriverFactory {
     dop: i32,
     work_pages: WorkPages,
     shape: PipelineShape,
+    task_output: bool,
 }
 
 impl DriverFactory {
@@ -75,11 +76,19 @@ impl DriverFactory {
             dop,
             work_pages: WorkPages::ENGINE,
             shape: PipelineShape::Serial,
+            task_output: false,
         }
     }
 
     pub(crate) fn with_shape(mut self, shape: PipelineShape) -> Self {
         self.shape = shape;
+        self
+    }
+
+    /// Whether this pipeline delivers the output of its Task. The end of any
+    /// other pipeline hands its rows to a pipeline beside it.
+    pub(crate) fn with_task_output(mut self, task_output: bool) -> Self {
+        self.task_output = task_output;
         self
     }
 
@@ -211,7 +220,7 @@ impl DriverFactory {
                             .measurement_operator_name()
                             .unwrap_or(&identity.label),
                         &identity.label,
-                        !factory.is_sink(),
+                        factory.is_sink() && !self.task_output,
                     )
                 });
                 let binding = ctx.runtime_state().query_memory().cloned().map(|binding| {
@@ -368,13 +377,19 @@ mod lane_tests {
     use super::*;
     use crate::exec::operators::{NoopSinkOperatorFactory, ValuesSourceFactory};
     use crate::exec::pipeline::driver::DriverState;
-    use crate::exec::pipeline::operator::Operator;
+    use crate::exec::pipeline::driver_step::DriverStep;
+    use crate::exec::pipeline::input::{PreparedInput, RawInput};
+    use crate::exec::pipeline::operator::{InputEncodingPolicy, Operator, OperatorLifecycle};
     use crate::exec::pipeline::operator_exit::test_support::poll_driver_exit;
+    use crate::exec::pipeline::shape::{SinkKernel, SinkStep, Transform};
+    use crate::exec::pipeline::step::{AdmissionNext, NextStep, WaitFact, WaitReason};
+    use crate::runtime::observable::Observable;
     use crate::runtime::operator_stats::project_operator_stats_with_lanes;
     use crate::runtime::profile::{CompiledOperatorProfile, Profiler};
     use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
     use novarocks_execution_types::{LaneInputStats, TaskFailurePhase};
     use novarocks_local_program::DiagnosticSourceNodeId;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     struct Endpoint {
@@ -401,6 +416,140 @@ mod lane_tests {
         fn is_source(&self) -> bool {
             self.inner.is_source()
         }
+    }
+
+    /// Refuses its first input once. The driver keeps that batch and offers it
+    /// again.
+    struct RefuseOnce {
+        opened: Arc<AtomicBool>,
+    }
+
+    impl OperatorLifecycle for RefuseOnce {
+        fn name(&self) -> &str {
+            "REFUSE_ONCE"
+        }
+    }
+
+    impl InputEncodingPolicy for RefuseOnce {}
+
+    impl SinkKernel for RefuseOnce {
+        fn admission(
+            &self,
+            _: &mut DriverStep<'_>,
+            _: &RawInput,
+        ) -> ExecutionResult<Option<AdmissionNext>> {
+            if self.opened.swap(true, Ordering::AcqRel) {
+                return Ok(None);
+            }
+            let changed = Arc::new(Observable::new());
+            let observed_generation = changed.generation();
+            changed.notify_observers();
+            Ok(Some(AdmissionNext::Wait(WaitFact {
+                reason: WaitReason::Output,
+                observable: changed,
+                observed_generation,
+                deadline: None,
+            })))
+        }
+
+        fn consume(
+            &mut self,
+            _: &mut DriverStep<'_>,
+            _: PreparedInput,
+        ) -> ExecutionResult<SinkStep> {
+            Ok(SinkStep::new(NextStep::NeedInput, 0))
+        }
+
+        fn poll(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
+            unreachable!("every input is consumed at once")
+        }
+
+        fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
+            Ok(SinkStep::new(NextStep::Finished, 0))
+        }
+    }
+
+    #[derive(Default)]
+    struct RefuseOnceFactory {
+        opened: Arc<AtomicBool>,
+    }
+
+    impl OperatorFactory for RefuseOnceFactory {
+        fn name(&self) -> &str {
+            "REFUSE_ONCE"
+        }
+        fn create(&self, _: i32, _: i32) -> Box<dyn Operator> {
+            Box::new(Transform::hydrating(RefuseOnce {
+                opened: Arc::clone(&self.opened),
+            }))
+        }
+        fn is_sink(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_batch_the_last_operator_refused_first_counts_once_on_both_sides() {
+        let chunk = crate::exec::chunk::typed_fixture::columns(
+            &["value"],
+            &[novarocks_local_program::SlotId::new(1)],
+            &[novarocks_scalar_types::FunctionValueType::new(
+                arrow::datatypes::DataType::Int32,
+                false,
+            )],
+            vec![Arc::new(arrow::array::Int32Array::from(vec![1, 2, 3]))],
+            3,
+        );
+        let sink = RefuseOnceFactory::default();
+        let refused = Arc::clone(&sink.opened);
+        let factory = DriverFactory::new(
+            1,
+            vec![
+                Box::new(ValuesSourceFactory::new(chunk, 21)),
+                Box::new(Endpoint {
+                    inner: Box::new(sink),
+                    identity: Arc::new(CompiledOperatorProfile {
+                        sources: Box::from([DiagnosticSourceNodeId::new(4)]),
+                        label: "sink".to_owned(),
+                    }),
+                }),
+            ],
+            1,
+        )
+        .with_task_output(true);
+        let owner = crate::runtime::task_control::test_support::Owner::new_measured();
+        let view = owner.view(TaskFailurePhase::Execution);
+        let control = Arc::new(RuntimeErrorState::for_task(Arc::new(
+            owner.view(TaskFailurePhase::Execution),
+        )));
+        let runtime = Arc::new(RuntimeState::new(None, None, None, None, control));
+        let ctx = Arc::new(TaskContext::new(None, runtime, None, None, None));
+        let mut driver = factory.instantiate_drivers(&ctx).unwrap().pop().unwrap();
+        let row = || view.execution_measurements().unwrap().operator_snapshot().0[0].clone();
+        while !refused.load(Ordering::Acquire) {
+            assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+        }
+        assert_eq!(
+            (row().input_rows(), row().output_rows()),
+            (Some(0), Some(0))
+        );
+        let state = (0..16)
+            .map(|_| driver.process(Duration::ZERO))
+            .find(|state| *state != DriverState::Ready);
+        assert_eq!(state, Some(DriverState::Finished));
+        assert_eq!(
+            (row().input_rows(), row().output_rows()),
+            (Some(3), Some(3))
+        );
+        assert_eq!(
+            (row().input_bytes(), row().output_bytes()),
+            (Some(12), Some(12))
+        );
+        assert!(
+            !row().local_handoff(),
+            "this pipeline delivers the Task output"
+        );
+        assert!(poll_driver_exit(&mut driver).is_ready());
     }
 
     #[test]
@@ -496,10 +645,10 @@ mod lane_tests {
                 assert_eq!(row.input_rows(), Some(6));
                 assert_eq!(row.input_bytes(), Some(24));
             }
-            // Nobody takes rows from a sink.
-            assert_eq!(rows[0].output_rows(), None);
-            assert_eq!(rows[1].output_rows(), Some(6));
-            assert_eq!(rows[1].output_bytes(), Some(24));
+            // A sink passes on what it takes, here to no output of the Task.
+            assert!(rows[0].local_handoff() && !rows[1].local_handoff());
+            assert!(rows.iter().all(|row| row.output_rows() == Some(6)));
+            assert!(rows.iter().all(|row| row.output_bytes() == Some(24)));
             // Every driver left, so the totals are all that remains.
             assert!(measurements.details().1.is_empty());
             assert_eq!(

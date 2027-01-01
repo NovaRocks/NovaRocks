@@ -19,6 +19,7 @@
 use super::connector::{create_catalog, create_warehouse, with_cleanup};
 use super::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use super::distributed_writer::{local_file_path, writer_file_row_counts};
+use super::native_stages::NativeStages;
 use super::observation_records::{num, records};
 use super::query_output::{
     observe_bound_statement, read_typed_pages, require_three_backends, verify_ordered_input_routes,
@@ -651,8 +652,8 @@ fn queries() -> Vec<Case> {
 }
 
 struct Route {
-    source: String,
-    destination: String,
+    source: u32,
+    destination: u32,
     node: String,
 }
 
@@ -686,7 +687,6 @@ fn window_routes(plan: &str, distribution: Distribution) -> Result<Vec<Route>> {
             edges.push((source, id, node));
         }
     }
-    let stage = |f| (fragments.range(..f).count() + 1).to_string();
     edges
         .into_iter()
         .map(|(source, destination, node)| {
@@ -710,8 +710,8 @@ fn window_routes(plan: &str, distribution: Distribution) -> Result<Vec<Route>> {
             );
             ensure!(fragments.contains_key(&source));
             Ok(Route {
-                source: stage(source),
-                destination: stage(destination),
+                source,
+                destination,
                 node,
             })
         })
@@ -822,26 +822,22 @@ impl OrderedWindow {
             return Ok(());
         }
         let detail = client.bind_query_details(&pages[0])?;
+        let stages = NativeStages::read(context, &detail)?;
         let mut receivers = BTreeSet::new();
         for route in routes {
-            let edge = root.join(format!(
-                "{}-{}-{}",
-                route.source, route.destination, route.node
-            ));
+            let source = stages.get(route.source)?;
+            let destination = stages.get(route.destination)?;
+            let edge = root.join(format!("{source}-{destination}-{}", route.node));
             fs::create_dir_all(&edge)?;
             let tasks = verify_ordered_input_routes(
                 context,
                 &selected,
-                (&route.source, &route.destination, &route.node),
+                (&source.to_string(), &destination.to_string(), &route.node),
                 &edge,
                 case.distribution == Distribution::DistributedHash,
             )?;
             for (process, task) in tasks {
-                receivers.insert((
-                    route.destination.parse::<u64>()?,
-                    process,
-                    task.parse::<u64>()?,
-                ));
+                receivers.insert((u64::from(destination), process, task.parse::<u64>()?));
             }
         }
         // The detail belongs to this exact POST. Sum only the original

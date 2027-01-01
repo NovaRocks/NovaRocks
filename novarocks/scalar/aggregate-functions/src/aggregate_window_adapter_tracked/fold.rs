@@ -24,6 +24,10 @@ pub(crate) trait FrameFold: PreparedAggregateKernel {
     fn window_finalization(&self) -> WindowFinalization {
         WindowFinalization::Reusable
     }
+    /// A repeated tuple cannot change the result, so DISTINCT keeps no keys.
+    fn ignores_repeated_rows(&self) -> bool {
+        false
+    }
     fn window_add(
         &self,
         state: &mut Self::State,
@@ -178,6 +182,10 @@ impl<K: FrameFold> WindowAccumulator for Running<K> {
 impl<K: FrameFold> Strategy for Arc<K> {
     fn finalization(&self) -> WindowFinalization {
         self.window_finalization()
+    }
+
+    fn ignores_repetitions(&self) -> bool {
+        self.as_ref().ignores_repeated_rows()
     }
 
     fn stream(

@@ -168,7 +168,12 @@ async fn assemble_rest_generation(
 ) -> Result<RestGeneration, String> {
     let persistent =
         crate::rest_protocol::auth::PersistentRestConfig::from_properties(&properties)?;
-    let http = crate::rest_protocol::http::RestHttpClient::new()?;
+    let http = match &access {
+        RestGenerationAccess::Legacy(_) => crate::rest_protocol::http::RestHttpClient::new()?,
+        RestGenerationAccess::Deployed(access) => {
+            crate::rest_protocol::http::RestHttpClient::configured(access.client)?
+        }
+    };
     use crate::rest_protocol::auth::RestAuthOwner;
     let (owner, deployment_access) = match access {
         RestGenerationAccess::Legacy(identity) => (

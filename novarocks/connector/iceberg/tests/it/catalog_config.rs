@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use novarocks_iceberg::catalog_config::{
-    IcebergCatalogDeploymentSettings, IcebergCatalogMaintenanceConfig, IcebergDeploymentText,
-    REFRESH_MAX_SNAPSHOTS, REFRESH_SNAPSHOT_RETENTION, prepare_rest_deployment_configuration,
+    DYNAMIC_FILTERING_WAIT_TIMEOUT, IcebergCatalogDeploymentSettings,
+    IcebergCatalogMaintenanceConfig, IcebergDeploymentText, REFRESH_MAX_SNAPSHOTS,
+    REFRESH_SNAPSHOT_RETENTION, parse_catalog_configuration, prepare_rest_deployment_configuration,
 };
 
 #[test]
@@ -61,22 +62,76 @@ fn refresh_expiry_validates_properties_and_deployment_at_load_time() {
     }
 }
 
+#[test]
+fn dynamic_filter_wait_validates_properties_and_deployment_at_load_time() {
+    for (wait, expected) in [
+        (None, Some(1_000)),
+        (Some("0s"), Some(0)),
+        (Some("499us"), Some(0)),
+        (Some("500us"), Some(1)),
+        (Some("1.5s"), Some(1_500)),
+        (Some("20s"), Some(20_000)),
+        (Some("1h"), Some(3_600_000)),
+        (Some("-1s"), None),
+        (Some("1"), None),
+        (Some("1second"), None),
+        (Some("9223372036854777856ms"), None),
+    ] {
+        let mut properties = vec![
+            ("iceberg.catalog.type".to_owned(), "rest".to_owned()),
+            ("uri".to_owned(), "https://lake.example".to_owned()),
+        ];
+        properties
+            .extend(wait.map(|text| (DYNAMIC_FILTERING_WAIT_TIMEOUT.to_owned(), text.to_owned())));
+        let parsed = parse_catalog_configuration("lake", &properties);
+        assert_eq!(
+            parsed.ok().and_then(|config| config
+                .session
+                .dynamic_filtering_wait_timeout
+                .rounded_millis()),
+            expected,
+            "{wait:?}"
+        );
+        let mut config = prepare_rest_deployment_configuration(
+            IcebergDeploymentText {
+                value: "https://lake.example",
+                sensitive: false,
+            },
+            None,
+        )
+        .unwrap();
+        let applied = config.apply_deployment_settings(IcebergCatalogDeploymentSettings {
+            dynamic_filtering_wait_timeout: wait,
+            ..Default::default()
+        });
+        assert_eq!(
+            applied.ok().and_then(|()| config
+                .session
+                .dynamic_filtering_wait_timeout
+                .rounded_millis()),
+            expected,
+            "{wait:?}"
+        );
+    }
+}
+
 mod s3 {
     use novarocks_cluster_types::ClusterRole;
     use novarocks_fs::AliyunEcsStorageScope;
     use novarocks_iceberg::catalog_config::{
-        IcebergEcsStorageScopes, IcebergS3DeploymentAuthority, IcebergS3DeploymentInput,
-        prepare_s3_deployment,
+        EcsStorageScopes, S3DeploymentAuthority, S3DeploymentInput, prepare_s3_deployment,
     };
 
-    fn inputs() -> IcebergS3DeploymentInput<'static> {
-        IcebergS3DeploymentInput {
+    fn inputs() -> S3DeploymentInput<'static> {
+        S3DeploymentInput {
             role: ClusterRole::Coordinator,
             enabled: true,
             vended: false,
+            rest_signing: false,
             endpoint: None,
             region: None,
             path_style_access: None,
+            cross_region_access: None,
             protocol: None,
             auth_type: None,
             iam_role: None,
@@ -95,7 +150,7 @@ mod s3 {
 
     #[test]
     fn admits_a_static_pair_without_inventing_an_endpoint() {
-        let local = prepare_s3_deployment(IcebergS3DeploymentInput {
+        let local = prepare_s3_deployment(S3DeploymentInput {
             access_key: Some("configured-access"),
             secret_key: Some("configured-secret"),
             session_token: Some("configured-session"),
@@ -107,7 +162,7 @@ mod s3 {
         assert_eq!(local.endpoint(), None);
         assert_eq!(local.region(), Some("us-west-2"));
         assert!(!local.path_style_access());
-        let IcebergS3DeploymentAuthority::Static(key) = local.authority() else {
+        let S3DeploymentAuthority::Static(key) = local.authority() else {
             panic!("expected the configured static pair");
         };
         assert_eq!(key.access_key_id.expose_secret(), "configured-access");
@@ -121,14 +176,14 @@ mod s3 {
     fn rejects_partial_static_credentials_and_conflicting_sources() {
         for (input, key) in [
             (
-                IcebergS3DeploymentInput {
+                S3DeploymentInput {
                     access_key: Some("private-access"),
                     ..inputs()
                 },
                 "s3.aws-secret-key",
             ),
             (
-                IcebergS3DeploymentInput {
+                S3DeploymentInput {
                     vended: true,
                     access_key: Some("private-access"),
                     ..inputs()
@@ -136,7 +191,7 @@ mod s3 {
                 "iceberg.rest-catalog.vended-credentials-enabled",
             ),
             (
-                IcebergS3DeploymentInput {
+                S3DeploymentInput {
                     credential_source: Some("aliyun-ecs-ram-role"),
                     secret_key: Some("private-secret"),
                     ..inputs()
@@ -152,12 +207,12 @@ mod s3 {
 
     #[test]
     fn binds_only_the_frozen_scope_for_the_local_role() {
-        let scopes = IcebergEcsStorageScopes {
+        let scopes = EcsStorageScopes {
             metadata: AliyunEcsStorageScope::try_new(&["s3://bucket/metadata/".into()]).unwrap(),
             data: AliyunEcsStorageScope::try_new(&["s3://bucket/data/".into()]).unwrap(),
         };
         for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
-            let deployment = prepare_s3_deployment(IcebergS3DeploymentInput {
+            let deployment = prepare_s3_deployment(S3DeploymentInput {
                 role,
                 credential_source: Some("aliyun-ecs-ram-role"),
                 role_name: Some("test-role"),
@@ -166,7 +221,7 @@ mod s3 {
             })
             .unwrap()
             .unwrap();
-            let IcebergS3DeploymentAuthority::Ecs(ecs) = deployment.authority() else {
+            let S3DeploymentAuthority::Ecs(ecs) = deployment.authority() else {
                 panic!("expected the configured ECS role");
             };
             assert_eq!(ecs.scope_prefixes(), scopes.for_role(role).prefixes());
@@ -175,10 +230,10 @@ mod s3 {
 
     #[test]
     fn chooses_local_s3_identity_before_any_credential_lookup() {
-        use IcebergS3DeploymentAuthority as Authority;
+        use S3DeploymentAuthority as Authority;
         for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
             let prepare = |auth_type| {
-                prepare_s3_deployment(IcebergS3DeploymentInput {
+                prepare_s3_deployment(S3DeploymentInput {
                     role,
                     auth_type,
                     role_session_name: Some("session"),
@@ -196,7 +251,7 @@ mod s3 {
                 prepare(Some("WEB_IDENTITY")).authority(),
                 Authority::WebIdentity
             ));
-            let assumed = prepare_s3_deployment(IcebergS3DeploymentInput {
+            let assumed = prepare_s3_deployment(S3DeploymentInput {
                 role,
                 auth_type: Some("IAM_ROLE"),
                 iam_role: Some("arn:aws:iam::123456789012:role/test"),
@@ -228,25 +283,25 @@ mod s3 {
     #[test]
     fn rejects_ambiguous_s3_identities_without_disclosing_values() {
         for input in [
-            IcebergS3DeploymentInput {
+            S3DeploymentInput {
                 auth_type: Some("IAM_ROLE"),
                 ..inputs()
             },
-            IcebergS3DeploymentInput {
+            S3DeploymentInput {
                 iam_role: Some("private-role"),
                 ..inputs()
             },
-            IcebergS3DeploymentInput {
+            S3DeploymentInput {
                 auth_type: Some("WEB_IDENTITY"),
                 external_id: Some("private-external"),
                 ..inputs()
             },
-            IcebergS3DeploymentInput {
+            S3DeploymentInput {
                 auth_type: Some("ANONYMOUS"),
                 sts_endpoint: Some("private-sts"),
                 ..inputs()
             },
-            IcebergS3DeploymentInput {
+            S3DeploymentInput {
                 auth_type: Some("private-type"),
                 ..inputs()
             },

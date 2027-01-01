@@ -58,7 +58,7 @@ Glue 身份按以下次序选择。文件访问不会继承 Glue 的角色或静
 2. 否则，配置 `hive.metastore.glue.iam-role` 时，由初始身份向 STS 请求该角色。可同时指定 `hive.metastore.glue.external-id`。
 3. 初始身份或直接调用身份使用成对配置的 `hive.metastore.glue.aws-access-key` 和 `hive.metastore.glue.aws-secret-key`。未配齐时使用默认凭据链。请通过环境变量引用密钥。
 
-已有表可用 [register_table 和 unregister_table](procedures.md#登记与注销-glue-基表) 交接。选择接收方 Catalog 后，在它的角色目录定义中加入 `iceberg.register-table-procedure.enabled=true`。该开关默认关闭，没有会话覆盖。登记前须确认 FE 可直接读取元数据文件，未指定文件名时还须能列举目录。BE 需要自己的数据访问凭据。
+已有表可用 [register_table 和 unregister_table](procedures.md#登记与注销-iceberg-基表) 交接。选择接收方 Catalog 后，在它的角色目录定义中加入 `iceberg.register-table-procedure.enabled=true`。该开关默认关闭，没有会话覆盖。登记前须确认 FE 可直接读取元数据文件，未指定文件名时还须能列举目录。BE 需要自己的数据访问凭据。
 
 `hive.metastore.glue.skip-archive` 默认 true。设为 false 时，请求 Glue 在更新表时归档旧版本。它独立于 [Iceberg 元数据历史](table-properties.md#max_previous_versions)。
 
@@ -74,6 +74,22 @@ SELECT snapshot_id FROM orders_native.scratch."receipts$snapshots";
 新空表带有初始快照。表 `location` 优先，其次是库的 `location`，再其次是仓库下的 `<库名>.db`。`iceberg.unique-table-location` 默认 true，自动生成的位置带随机后缀，显式指定的位置保持原样。删除前先读[文件责任](lifecycle.md#删除-glue-基表)。
 
 混合目录可列出其他表和视图。直接读取要求 Iceberg 基表，不会跳转到其他 Connector。展示时被拒绝或已消失的库可能没有表名，不能据此认定库为空。基表还支持 [INSERT 与 CTAS](dml.md#native-glue-写入)、修改列和表属性。暂不支持 Native 视图管理或 Lake Formation 授权。真实 AWS 上的跨账号授权和清理效果需要另行验收。
+
+## REST 名称和建表位置
+
+以下设置放在相应的 Catalog properties 文件中，按[配置矩阵](../../configuration/config-support.md)所列角色部署。仅在需要交接的接收目录启用注册。
+
+```properties
+iceberg.rest-catalog.nested-namespace-enabled=true
+iceberg.rest-catalog.case-insensitive-name-matching=true
+iceberg.register-table-procedure.enabled=true
+```
+
+- 嵌套命名空间默认关闭。开启后 `lake."org.sales".events` 对应 `org` 下的 `sales`，过程参数写作 `'org.sales'`。
+- 忽略大小写默认关闭。开启时按当前身份可见的分页列表找唯一拼写，同名歧义报错。外部改名可能要等缓存过期。属性前缀为 `iceberg.rest-catalog.case-insensitive-name-matching.`。映射的 `cache-ttl` 默认 1 分钟，设为 0ms 可停用缓存，`cache-max-size` 默认 10000。列表的 `namespace-cache.enabled` 默认 true，`namespace-cache.max-size` 默认 10000。每份列表按条目数加一计权，超限只影响缓存。
+- `iceberg.register-table-procedure.enabled` 默认 false。注册需要 FE 直接访问已有文件，不能与 REST 下发存储凭据同时启用。接管前先读[交接步骤](lifecycle.md#交接-rest-基表)。
+- `iceberg.rest-catalog.server-assigned-table-location-enabled` 默认 false。显式位置优先。未指定位置时，默认从 Schema 位置派生，开启后交给服务。普通建表已知位置时走暂存，位置需由服务决定时先创建可见表再加载。缺表替换始终需要暂存支持，已有表替换保留原位置。
+- `iceberg.rest-catalog.connection-timeout` 控制建连，`iceberg.rest-catalog.socket-timeout` 控制相邻读取的等待时间。可用 `5s`、`30s` 等时长，显式 0ms 关闭对应计时器，语句期限仍然生效。`iceberg.rest-catalog.max-retries` 默认 5，最小为 1，计首次请求之后允许的重试。服务协商结果也会影响重试次数。写操作结果未知且服务没有有效的请求重放保障时，客户端停止重发。
 
 ## REST 本地测试
 
@@ -105,7 +121,7 @@ SELECT id FROM ice_rest.sales.orders LIMIT 1;
 
 ## 开启文件登记
 
-文件登记默认关闭。确认 Catalog 支持写入后，在协调节点的 `catalog/<名称>.properties` 中设置 `iceberg.add-files-procedure.enabled=true`。登记要求 Parquet 带嵌入式 field ID。文件缺少 ID 时在准备阶段返回 `NOT_SUPPORTED`。用法与清理边界见 [`add_files`](dml.md#登记已有-parquet-文件)。
+将外部文件追加到已有表时，须在协调节点的 `catalog/<名称>.properties` 中设置 `iceberg.add-files-procedure.enabled=true`，默认关闭。该开关只允许调用 [`add_files`](dml.md#登记已有-parquet-文件)。目标必须可写。完整 ID 和整份无 ID 的 Parquet 可以同批登记，单份文件只有部分字段带 ID 时整批失败。接管已有 Iceberg 表则使用 [`register_table`](procedures.md#登记与注销-iceberg-基表)，两项开关独立。
 
 ## REST 认证
 
@@ -138,13 +154,17 @@ SHOW SCHEMAS FROM orders_rest;
 SHOW TABLES FROM orders_rest.sales;
 ```
 
-`warehouse` 选择服务端目录。使用已接入 Glue 的 S3 Tables 时填对应的目录标识，确认服务授予了目标表桶权限。上述路径由受控服务验证。真实 AWS 上的权限、端点和表桶行为仍需验收。
+`warehouse` 选择服务端目录。普通 Glue 使用账号 ID。通过 Glue 访问已集成的 S3 Tables 时，例如将这一行改为 `iceberg.rest-catalog.warehouse=123456789012:s3tablescatalog/orders-bucket`。沿用 Glue 的 URI 和签名服务名，确认各角色获准访问目标表桶。这里不支持直连 S3 Tables 目录。上述路径由受控服务验证。真实 AWS 上的权限、端点和表桶行为仍需验收。
 
 - `iceberg.rest-catalog.signing-name` 只在 `SIGV4` 下使用，默认 `execute-api`。访问 Glue 时显式填 `glue`。签名区域取必填的 `s3.region`。
 - `s3.iam-role` 指定角色时先经 STS 换取身份。可配置 `s3.external-id`、`s3.sts.region`、`s3.sts.endpoint`。未指定角色时优先使用完整静态密钥对，否则使用默认身份链。文件系统允许匿名访问也必须提供目录签名身份。
-- 默认 `session=NONE`。只有授权服务支持用户令牌交换时才设置 `iceberg.rest-catalog.session=USER`。目录请求会同时携带 AWS 签名和受签的原始授权。用户令牌不会改变 IAM 角色。当前 `SIGV4` 需要角色本地文件凭据，不能同时开启目录下发的文件凭据。
+- 默认 `session=NONE`。只有授权服务支持用户令牌交换时才设置 `iceberg.rest-catalog.session=USER`。目录请求会同时携带 AWS 签名和受签的原始授权。用户令牌不会改变 IAM 角色。
 - `iceberg.rest-catalog.max-retries` 为正整数，默认 5，另计首次发送。服务可以在发现响应中覆盖。遇限流时按有效等待时间或指数退避重试，每次重新签名。变更结果未知时需要服务支持在有效期内按原操作键重放。它与 Iceberg 提交冲突重试分别计数。
 - `iceberg.rest-catalog.server-assigned-table-location-enabled` 默认 `false`。开启后，普通新表未指定或继承位置时由服务选址。请先阅读[建表可见性和删除](lifecycle.md#rest-建表与删除)。
+
+要让目录签发临时文件凭据，在每个角色的上述配置中加入 `iceberg.rest-catalog.vended-credentials-enabled=true`。各角色仍要能签署目录请求，并能访问目标对象端点。此时 `s3.aws-access-key` 和 `s3.aws-secret-key` 可以提供签名身份。文件读写仅用[原表授予的凭据](#每次表访问如何取得文件凭据)。目录签名失效、用户交换被拒和文件凭据过期需要分别排查。
+
+使用独立凭据端点时，`SIGV4` 对最终 GET 签名。`session=USER` 还需要端点自己的授权，不能借用原表的用户令牌。若只有 FE 能使用该授权，BE 无法读写相应范围。可让已发布表按原用户重取表授权。暂存表不能按名称重取。
 
 ### 按用户访问 REST 目录
 
@@ -218,7 +238,7 @@ iceberg.rest.allowed-credential-origins=https://credentials.example
 
 - `client.refresh-credentials-endpoint` 可以是受信的绝对地址或相对目录 URI 基础路径的 `v1/...`。独立 GET 在 OAuth2 下优先使用合并后的 `token`，缺少时才用非空 `credential` 申请。BE 无法使用 FE 专有的表或前缀令牌，也不能用更宽的服务权限替代用户授权。`security=NONE` 不从文件属性推断 OAuth2。
 - `client.refresh-credentials-enabled` 默认 `true`。关闭后 BE 仍会首次取权，材料到期后停止使用。`s3.session-token-expires-at-ms` 是可选的有符号 Unix 毫秒值。省略时不预取。
-- 已发布表没有独立端点时，按原表重新取权并核对 UUID。暂存 `CREATE TABLE AS` 需要独立端点。如果暂存后才发现缺少授权，请核对目录的暂存结果。启用委派时不支持普通空表 `CREATE TABLE`。
+- 已发布表没有独立端点时，按原表重新取权并核对 UUID。暂存 `CREATE TABLE AS` 需要独立端点。如果暂存后才发现缺少授权，请核对目录的暂存结果。启用委派后，普通空表 `CREATE TABLE` 要求 `SIGV4`。如果服务立即创建了表却只返回元数据，FE 按原访问重新加载，核对 UUID 和位置后取得首份授权。已返回但不完整或不匹配的授权直接报错。
 
 ### 请求头与公开路由
 

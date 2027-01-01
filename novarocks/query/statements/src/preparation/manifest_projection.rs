@@ -43,6 +43,7 @@ use std::{
 pub struct ManifestAttemptInputs {
     pub plan: PlanSeal,
     pub graph: TaskGraph,
+    pub fragment_numbers: novarocks_sql::compiler::FragmentNumbers,
     pub transport: FrozenTransportLimits,
     pub writers: BTreeSet<TaskIdentity>,
     pub summary_sources: PerKind<BTreeSet<TaskIdentity>>,
@@ -95,6 +96,7 @@ impl ManifestAttemptInputs {
         Ok(Self {
             plan: manifest.plan(),
             graph,
+            fragment_numbers: manifest.fragment_numbers().clone(),
             transport,
             writers,
             summary_sources,
@@ -134,13 +136,19 @@ impl ManifestAttemptInputs {
     }
 }
 
+/// A graph whose statistics could not be retained, for its original writer.
+pub struct UnobservedAttempt {
+    pub writer: crate::query_control::StatementExecutionWriter,
+    pub execution: novarocks_execution_types::QueryExecutionId,
+    pub stages: crate::query_control::RefusedStages,
+}
+
 pub struct ManifestPublications {
     #[cfg(novarocks_dev_controls)]
     pub usage_observation: Option<crate::preparation_diagnostics::UsageObservation>,
     pub protocol: AttemptProtocolFactsPublisher,
     pub protocol_facts: Option<AttemptProtocolFactsReceiver>,
-    /// Paired with the last fragment when this graph produces the output.
-    pub unobserved_statement: Option<(crate::query_control::StatementExecutionWriter, Option<u32>)>,
+    pub unobserved_statement: Option<UnobservedAttempt>,
 }
 
 pub struct PreparedManifestAttempt {
@@ -183,16 +191,23 @@ impl PreparedManifestAttempt {
         observation: &StatementExecutionProjection,
         deadline: Option<std::time::Instant>,
     ) -> Result<bool, crate::query_control::StatementExecutionError> {
-        use crate::query_control::{StatementExecutionError, StatementExecutionWriter};
+        use crate::query_control::{
+            RefusedStages, StatementExecutionError, StatementExecutionWriter,
+        };
 
         let graph = self.graph();
         let root = graph.root_identity();
+        let stages = super::statement_plan::statement_stages(graph, &self.inputs.fragment_numbers);
+        let refused = if observation.output {
+            RefusedStages::output(&stages)
+        } else {
+            RefusedStages::Auxiliary
+        };
         let result = (|| {
             let retention = observation
                 .retention
                 .as_ref()
                 .ok_or(StatementExecutionError::RetentionCapacity)?;
-            let stages = super::statement_plan::statement_stages(graph);
             let bytes = StatementExecutionWriter::attempt_retention_bytes(
                 stages.len(),
                 stages
@@ -242,11 +257,11 @@ impl PreparedManifestAttempt {
                 Ok(true)
             }
             Err(StatementExecutionError::RetentionCapacity) => {
-                let last = self.graph().tasks().map(|task| task.fragment_id()).max();
-                self.publications.unobserved_statement = Some((
-                    observation.writer.clone(),
-                    last.filter(|_| observation.output),
-                ));
+                self.publications.unobserved_statement = Some(UnobservedAttempt {
+                    writer: observation.writer.clone(),
+                    execution: root.query_execution_id(),
+                    stages: refused,
+                });
                 tracing::debug!(
                     ?root,
                     "Original statement execution statistics could not retain graph backing"

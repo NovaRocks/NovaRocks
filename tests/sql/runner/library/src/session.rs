@@ -942,6 +942,64 @@ mod splitter_tests {
     }
 
     #[test]
+    fn read_only_hive_guards_the_first_submission_for_cases_and_hooks() {
+        use crate::namespace_guard::{CatalogFacts, NamespaceGuard};
+        use crate::types::ConnectionConfig;
+        use std::net::TcpListener;
+        use std::time::Instant;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let connection = ConnectionConfig {
+            time_zone: "UTC".into(),
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port().to_string(),
+            user: "root".into(),
+            catalog: None,
+            db: None,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let guard =
+            NamespaceGuard::new("nr_sql_test", CatalogFacts::default(), &connection).read_only();
+        guard
+            .prepare_trino("SELECT amount FROM hive.sales.orders", false)
+            .unwrap();
+        let mut session =
+            super::TrinoCaseSession::new_with_deadline(&connection, Some(deadline)).unwrap();
+        session.set_namespace_guard(guard.clone());
+        for sql in [
+            "CALL hive.system.flush_metadata_cache()",
+            "DROP TABLE hive.sales.orders",
+            "INSERT INTO hive.sales.orders VALUES (1,2)",
+            "EXPLAIN ANALYZE DELETE FROM hive.sales.orders",
+        ] {
+            let outcome =
+                session.execute_statement(1, 1, sql, false, |_, _, _| panic!("unexpected send"));
+            assert!(!outcome.submission_started);
+            assert!(!outcome.failures.is_empty());
+            let error = super::run_trino_sql_scoped_until(
+                &connection,
+                1,
+                sql,
+                Some(deadline),
+                Some(guard.for_cleanup(deadline)),
+            )
+            .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("only permits read-only SQL"),
+                "{sql}: {error:#}"
+            );
+        }
+        let outcome =
+            session.execute_statement(1, 1, "CALL (", true, |_, _, _| panic!("unexpected send"));
+        assert!(!outcome.submission_started && !outcome.failures.is_empty());
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
     fn case_cleanup_rejects_another_case_before_opening_the_session() {
         use crate::namespace_guard::{CatalogFacts, NamespaceGuard};
         use crate::types::ConnectionConfig;

@@ -1,3 +1,5 @@
+#[path = "rest_handoff.rs"]
+mod rest_handoff;
 #[path = "storage_control_plan.rs"]
 mod storage_control_plan;
 
@@ -127,6 +129,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(CatalogFeRestartCache::default()),
         Box::new(CatalogReadyLifecycle::default()),
         Box::new(CatalogReadWriteRuntime::default()),
+        Box::new(rest_handoff::RestHandoff::default()),
         Box::new(VendedRestReadWritePem::default()),
         Box::new(VendedRestRefreshPem::default()),
         Box::new(VendedCredentialFaultPem::new(

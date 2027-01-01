@@ -128,6 +128,11 @@ const TIME: u8 = 13;
 const UTC_TIMESTAMP: u8 = 14;
 const LOCAL_TIMESTAMP: u8 = 15;
 const UUID: u8 = 16;
+const LARGE_DOUBLE: u8 = 17;
+
+/// Trino compares a floating point value with exact numbers only below this
+/// magnitude. A larger one equals nothing but the same floating point value.
+const EXACT_DOUBLE_BOUND: f64 = 1e38;
 
 #[derive(Clone, Copy)]
 struct Word {
@@ -359,6 +364,9 @@ fn floating(value: f64) -> Part<'static> {
         return Part::Word(Word::new(tag, &[]));
     }
     let bits = value.to_bits();
+    if value.abs() >= EXACT_DOUBLE_BOUND {
+        return Part::Word(Word::new(LARGE_DOUBLE, &bits.to_le_bytes()));
+    }
     let exponent = ((bits >> 52) & 0x7ff) as i16;
     let fraction = bits & ((1 << 52) - 1);
     let (mantissa, power) = if exponent == 0 {
@@ -424,6 +432,10 @@ mod tests {
         .unwrap()
     }
 
+    fn probe(value: VariantRef<'_>) -> u64 {
+        probe_hash(value, &Global, &mut |_| Ok(())).unwrap()
+    }
+
     #[test]
     fn exact_values_use_one_key_across_primitive_widths() {
         let half = numeric(7, 0.5_f64.to_le_bytes());
@@ -438,6 +450,41 @@ mod tests {
             root(&[12, 0]),
             root(&numeric(7, (-0.0f64).to_le_bytes()))
         ));
+    }
+
+    #[test]
+    fn wide_doubles_never_equal_exact_numbers() {
+        for sign in [1, -1] {
+            let coefficient = sign * 127605887595351923798765477786913079296_i128;
+            let mut payload = vec![0];
+            payload.extend_from_slice(&coefficient.to_le_bytes());
+            let decimal = numeric(10, payload);
+            // The conversion is exact, so only the magnitude separates them.
+            let double = numeric(7, (coefficient as f64).to_le_bytes());
+            assert_eq!(coefficient as f64 as i128, coefficient);
+            assert!(!equal(root(&decimal), root(&double)));
+            assert_ne!(hash(root(&decimal)), hash(root(&double)));
+            assert!(equal(root(&decimal), root(&decimal)));
+
+            let float = numeric(14, (coefficient as f32).to_le_bytes());
+            assert!(equal(root(&double), root(&float)));
+            assert_eq!(hash(root(&double)), hash(root(&float)));
+            assert_eq!(probe(root(&double)), probe(root(&float)));
+
+            let opposite = numeric(7, (-coefficient as f64).to_le_bytes());
+            assert!(!equal(root(&double), root(&opposite)));
+        }
+        let bound = numeric(7, 1e38_f64.to_le_bytes());
+        let below = 1e38_f64.next_down();
+        let mut payload = vec![0];
+        payload.extend_from_slice(&(below as i128).to_le_bytes());
+        assert!(equal(
+            root(&numeric(7, below.to_le_bytes())),
+            root(&numeric(10, payload))
+        ));
+        let mut payload = vec![0];
+        payload.extend_from_slice(&(1e38_f64 as i128).to_le_bytes());
+        assert!(!equal(root(&bound), root(&numeric(10, payload))));
     }
 
     #[test]

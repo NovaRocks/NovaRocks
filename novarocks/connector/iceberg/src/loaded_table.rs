@@ -654,6 +654,88 @@ pub(crate) enum EndpointAuthValue {
     Credential(SecretValue),
 }
 
+/// Use the CREATE response first. Only a *published* table with no grant
+/// can be read by name, and that read supplies credentials, never metadata.
+pub(crate) async fn create_delegation(
+    catalog: &crate::rest_protocol::endpoints::RestEndpoints,
+    table: &IcebergLoadedTableMaterialization,
+    delegation: crate::rest_protocol::deferred::RestDelegation,
+    immediate: bool,
+    request: &novarocks_connector_api::connector::ConnectorRequestContext,
+) -> Result<IcebergVendedCredentialLeaseSeed, ConnectorError> {
+    use crate::rest_protocol::deferred::RestDelegation;
+    use crate::rest_protocol::http::RequestContext;
+
+    let (properties, entries) = delegation.into_parts();
+    let binding = catalog
+        .established_binding()
+        .ok_or_else(|| invalid("Missing REST creation session"))?;
+    let defaults = FileProperties {
+        catalog: &binding.file_defaults,
+        catalog_has_token: false,
+        table: &properties,
+        prefix: None,
+    };
+    let has_material = entries.len() != 0
+        || [
+            S3_ACCESS_KEY_ID,
+            S3_SECRET_ACCESS_KEY,
+            S3_SESSION_TOKEN,
+            S3_SESSION_TOKEN_EXPIRES_AT_MS,
+        ]
+        .iter()
+        .any(|key| defaults.get(key).is_some());
+    let context = RequestContext::from_connector(request);
+    let seed = |access: IcebergAccessDelegation| {
+        access
+            .into_vended_lease_seed()
+            .ok_or_else(|| invalid("Missing REST file grant"))
+    };
+    if !catalog.owner().is_signed() || has_material {
+        return seed(catalog.parse_table_delegation(
+            RestDelegation::new(entries).with_file_properties(properties),
+        )?);
+    }
+    let refresh = defaults.refresh_enabled()?;
+    if let Some(endpoint) = defaults.get(CLIENT_REFRESH_CREDENTIALS_ENDPOINT) {
+        let auth = defaults.endpoint_auth();
+        let credentials = catalog
+            .load_credentials_in(endpoint, &context.for_credentials(auth.clone()))
+            .await?;
+        // A GET must return complete new keys. Keep the initial route and
+        // its authorization, even if the endpoint suggests a different one.
+        let mut acquired = seed(parse_rest_delegation(credentials)?)?;
+        for item in &mut acquired.credentials {
+            item.refresh_endpoint = Some(Arc::from(endpoint));
+            item.endpoint_auth = auth.clone();
+            item.refresh_enabled &= refresh;
+        }
+        return Ok(acquired);
+    }
+    if !immediate {
+        return Err(invalid(
+            "Unpublished REST table did not provide file credentials or a credentials endpoint",
+        ));
+    }
+    let (observed, delegation) = catalog
+        .initial_table_grant(table.identifier(), &context)
+        .await?;
+    if observed.metadata().uuid() != table.metadata().uuid()
+        || observed.metadata().location() != table.metadata().location()
+    {
+        return Err(invalid(
+            "REST table identity changed before initial file credential acquisition",
+        ));
+    }
+    let mut acquired = seed(catalog.parse_table_delegation(delegation)?)?;
+    if !refresh {
+        for item in &mut acquired.credentials {
+            item.refresh_enabled = false;
+        }
+    }
+    Ok(acquired)
+}
+
 /// Parse without any ambient defaults. In particular the standalone endpoint
 /// must supply all S3 signing material itself.
 pub(crate) fn parse_rest_delegation(
@@ -767,6 +849,16 @@ impl FileProperties<'_> {
             .all(|key| self.get(key).is_some())
     }
 
+    fn refresh_enabled(&self) -> Result<bool, ConnectorError> {
+        let refresh_enabled = match self.get(CLIENT_REFRESH_CREDENTIALS_ENABLED) {
+            None => true,
+            Some(value) if value.eq_ignore_ascii_case("true") => true,
+            Some(value) if value.eq_ignore_ascii_case("false") => false,
+            Some(_) => return Err(invalid("vended S3 credential refresh setting")),
+        };
+        Ok(refresh_enabled)
+    }
+
     fn candidate(
         &self,
         prefix: StorageCredentialScope,
@@ -782,12 +874,7 @@ impl FileProperties<'_> {
             .map(str::parse::<i64>)
             .transpose()
             .map_err(|_| invalid("vended S3 credential expiration"))?;
-        let refresh_enabled = match self.get(CLIENT_REFRESH_CREDENTIALS_ENABLED) {
-            None => true,
-            Some(value) if value.eq_ignore_ascii_case("true") => true,
-            Some(value) if value.eq_ignore_ascii_case("false") => false,
-            Some(_) => return Err(invalid("vended S3 credential refresh setting")),
-        };
+        let refresh_enabled = self.refresh_enabled()?;
         Ok(IcebergVendedS3Credential {
             prefix,
             material: ObjectStoreSecretMaterial {
@@ -826,6 +913,9 @@ pub struct IcebergPhysicalTable {
 /// FileIO, cancellation scope, storage resolver, or resource ledger.
 #[derive(Clone)]
 pub(crate) struct IcebergAttemptTableAccess {
+    // A resolved REST identifier may have different case and multiple levels.
+    // Keep the spelling admitted by SQL for frame comparisons only.
+    sql_name: Option<crate::iceberg::TableIdent>,
     pub(crate) glue: Option<Arc<crate::catalog::glue::GlueBaseline>>,
     identifier: crate::iceberg::TableIdent,
     metadata: crate::iceberg::spec::TableMetadataRef,
@@ -860,6 +950,7 @@ impl IcebergAttemptTableAccess {
 
     pub(crate) fn freeze(table: IcebergPhysicalTable) -> Self {
         Self {
+            sql_name: None,
             identifier: table.table.identifier().clone(),
             metadata: table.table.metadata_ref(),
             metadata_location: table.table.metadata_location().map(str::to_owned),
@@ -871,6 +962,18 @@ impl IcebergAttemptTableAccess {
 
     pub(crate) fn identifier(&self) -> &crate::iceberg::TableIdent {
         &self.identifier
+    }
+
+    pub(crate) fn bind_sql_name(mut self, namespace: &str, table: &str) -> Self {
+        let id = crate::iceberg::TableIdent::new(
+            crate::iceberg::NamespaceIdent::new(namespace.to_owned()),
+            table.to_owned(),
+        );
+        self.sql_name = (id != self.identifier).then_some(id);
+        self
+    }
+    pub(crate) fn sql_name(&self) -> &crate::iceberg::TableIdent {
+        self.sql_name.as_ref().unwrap_or(&self.identifier)
     }
 
     pub(crate) fn metadata_location(&self) -> Option<&str> {
@@ -1050,7 +1153,7 @@ impl IcebergPhysicalTableCache {
 
 fn cache_key(namespace_name: &str, table_name: &str) -> Result<(String, String), String> {
     Ok((
-        normalize_identifier(namespace_name)?,
+        novarocks_catalog_types::naming::normalize_namespace(namespace_name)?,
         normalize_identifier(table_name)?,
     ))
 }

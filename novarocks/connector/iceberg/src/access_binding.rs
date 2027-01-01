@@ -46,7 +46,7 @@ use novarocks_cluster_types::ClusterRole;
 use novarocks_scalar_types::CanonicalFactWriter;
 use sha2::{Digest, Sha256};
 
-use crate::catalog_config::{IcebergS3Deployment, IcebergS3DeploymentAuthority};
+use crate::catalog_config::{S3Deployment, S3DeploymentAuthority};
 
 use novarocks_fs::file_system_cache::disk::DiskScope;
 use novarocks_fs::file_system_cache::{MemoryScope, MemoryStore, MetadataKey};
@@ -167,7 +167,7 @@ enum IcebergStorageAccess {
         owner: novarocks_connector_types::CatalogHandle,
         access_domain: StorageAccessDomainId,
         endpoint_config: ObjectStoreEndpointConfig,
-        material: DeploymentS3Material,
+        material: S3Material,
     },
     VendedObjectStore {
         owner: novarocks_connector_types::CatalogHandle,
@@ -188,13 +188,7 @@ enum IcebergStorageAccess {
     },
 }
 
-#[derive(Clone)]
-enum DeploymentS3Material {
-    Aws(Arc<dyn novarocks_fs::AwsSigningProvider>),
-    Anonymous,
-    Static(ObjectStoreSecretMaterial),
-    Ecs(AliyunEcsRamRoleConfig),
-}
+use novarocks_storage_deployment::S3Material;
 
 #[derive(Clone)]
 pub struct IcebergReadBinding {
@@ -523,7 +517,7 @@ impl IcebergReadBinding {
     pub fn bind_role_deployment(
         &self,
         properties: &CatalogProperties,
-        storage: Option<&IcebergS3Deployment>,
+        storage: Option<&S3Deployment>,
     ) -> Result<Self, ConnectorError> {
         if self.deployment_catalog.is_some()
             || self.development_catalogs
@@ -545,7 +539,7 @@ impl IcebergReadBinding {
             && (authority.handle() != owner
                 || !storage.is_some_and(|storage| {
                     storage.role() == ClusterRole::Worker
-                        && matches!(storage.authority(), IcebergS3DeploymentAuthority::Vended)
+                        && matches!(storage.authority(), S3DeploymentAuthority::Vended)
                 }))
         {
             return Err(invalid(
@@ -573,52 +567,33 @@ impl IcebergReadBinding {
     fn install_deployment_s3(
         &mut self,
         properties: &CatalogProperties,
-        storage: &IcebergS3Deployment,
+        storage: &S3Deployment,
     ) -> Result<(), ConnectorError> {
         let owner = properties.handle();
         self.credential_purpose = match storage.role() {
             ClusterRole::Coordinator => CatalogCredentialPurpose::ObjectStoreMetadata,
             ClusterRole::Worker => CatalogCredentialPurpose::ObjectStoreData,
         };
-        let (kind, material) = match storage.authority() {
-            IcebergS3DeploymentAuthority::DefaultChain
-            | IcebergS3DeploymentAuthority::WebIdentity
-            | IcebergS3DeploymentAuthority::AssumeRole { .. } => (
-                "aws",
-                DeploymentS3Material::Aws(
-                    storage
-                        .aws
-                        .clone()
-                        .ok_or_else(|| invalid("AWS storage identity is not installed"))?,
-                ),
-            ),
-            IcebergS3DeploymentAuthority::Anonymous => {
-                ("anonymous", DeploymentS3Material::Anonymous)
+        if matches!(storage.authority(), S3DeploymentAuthority::Unbound) {
+            return Ok(());
+        }
+        if matches!(storage.authority(), S3DeploymentAuthority::Vended) {
+            if storage.role() == ClusterRole::Worker && self.execution_rest_authority.is_none() {
+                return Err(invalid(
+                    "Iceberg BE vended storage requires an exact local REST authority",
+                ));
             }
-            IcebergS3DeploymentAuthority::Unbound => return Ok(()),
-            IcebergS3DeploymentAuthority::Static(material) => {
-                ("static", DeploymentS3Material::Static(material.clone()))
-            }
-            IcebergS3DeploymentAuthority::Ecs(definition) => {
-                ("ecs", DeploymentS3Material::Ecs(definition.clone()))
-            }
-            IcebergS3DeploymentAuthority::Vended => {
-                if storage.role() == ClusterRole::Worker && self.execution_rest_authority.is_none()
-                {
-                    return Err(invalid(
-                        "Iceberg BE vended storage requires an exact local REST authority",
-                    ));
-                }
-                self.data_credential_vending_declared = true;
-                self.storage_access = Some(IcebergStorageAccess::VendedObjectStore {
-                    owner: owner.clone(),
-                    endpoint_config: deployment_s3_endpoint(storage)?,
-                    catalog_definition: Arc::new(Vec::new()),
-                    vending_reference: None,
-                });
-                return Ok(());
-            }
-        };
+            self.data_credential_vending_declared = true;
+            self.storage_access = Some(IcebergStorageAccess::VendedObjectStore {
+                owner: owner.clone(),
+                endpoint_config: storage.endpoint_config().map_err(file_error)?,
+                catalog_definition: Arc::new(Vec::new()),
+                vending_reference: None,
+            });
+            return Ok(());
+        }
+        let material = storage.material().map_err(file_error)?;
+        let kind = material.kind();
         let mut domain = CanonicalFactWriter::new("novarocks.iceberg.deployment-storage-access", 1);
         domain.text(owner.catalog_name().as_str());
         domain.bytes(owner.version().as_bytes());
@@ -632,7 +607,7 @@ impl IcebergReadBinding {
         self.storage_access = Some(IcebergStorageAccess::DeploymentObjectStore {
             owner: owner.clone(),
             access_domain,
-            endpoint_config: deployment_s3_endpoint(storage)?,
+            endpoint_config: storage.endpoint_config().map_err(file_error)?,
             material,
         });
         Ok(())
@@ -861,7 +836,7 @@ impl IcebergReadBinding {
             match &binding.storage_access {
                 Some(IcebergStorageAccess::Uncredentialed { .. }) => facts.text("local"),
                 Some(IcebergStorageAccess::DeploymentObjectStore {
-                    material: DeploymentS3Material::Anonymous,
+                    material: S3Material::Anonymous,
                     endpoint_config: endpoint,
                     ..
                 }) => {
@@ -1343,34 +1318,15 @@ impl IcebergReadBinding {
             material,
         }) = &self.storage_access
         {
-            let access = match material {
-                DeploymentS3Material::Aws(provider) => ObjectStoreAccessContext::for_aws(
-                    endpoint_config.clone(),
-                    owner.clone(),
-                    provider.clone(),
-                    self.resources.object_store_provider_pool(),
-                ),
-                DeploymentS3Material::Anonymous => ObjectStoreAccessContext::for_anonymous_s3(
-                    endpoint_config.clone(),
-                    owner.clone(),
-                    self.resources.object_store_provider_pool(),
-                ),
-                DeploymentS3Material::Static(material) => {
-                    ObjectStoreAccessContext::for_deployment_static(
-                        endpoint_config.clone(),
-                        owner.clone(),
-                        material.clone(),
-                        self.resources.object_store_provider_pool(),
-                    )
-                }
-                DeploymentS3Material::Ecs(definition) => self.ecs_object_store_access(
+            let access = material
+                .access(
+                    &self.resources,
                     owner,
+                    self.credential_purpose,
                     endpoint_config,
-                    definition,
-                    AuthorityCapabilityPath::DeploymentEcs(self.credential_purpose),
                     &locations,
-                )?,
-            };
+                )
+                .map_err(file_error)?;
             return Ok((*access_domain, locations, Some(access)));
         }
         if matches!(
@@ -1967,42 +1923,6 @@ fn uncredentialed_access_domain(
     .map(|input| input.derive_access_domain())
 }
 
-fn deployment_s3_endpoint(
-    storage: &IcebergS3Deployment,
-) -> Result<ObjectStoreEndpointConfig, ConnectorError> {
-    let region = storage
-        .signing_region()
-        .ok_or_else(|| invalid("Iceberg S3 region is unresolved"))?;
-    let endpoint = match storage.endpoint() {
-        Some(endpoint) => endpoint.to_owned(),
-        None => {
-            if !region
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-            {
-                return Err(invalid("Iceberg S3 region requires an explicit endpoint"));
-            }
-            let suffix = if region.starts_with("cn-") {
-                "amazonaws.com.cn"
-            } else {
-                "amazonaws.com"
-            };
-            format!("https://s3.{region}.{suffix}")
-        }
-    };
-    Ok(ObjectStoreEndpointConfig {
-        endpoint,
-        enable_path_style_access: Some(storage.path_style_access()),
-        protocol: storage.protocol(),
-        region: Some(region.to_owned()),
-        retry_max_times: None,
-        retry_min_delay_ms: None,
-        retry_max_delay_ms: None,
-        timeout_ms: None,
-        io_timeout_ms: None,
-    })
-}
-
 struct VendedRenewalIdentity {
     authorization: VendedRenewalAuthorization,
     path: crate::execution_authority::ExecutionNodeAcquisitionPath,
@@ -2506,9 +2426,7 @@ mod node_local_tests {
 #[cfg(test)]
 mod deployment_tests {
     use super::*;
-    use crate::catalog_config::{
-        IcebergEcsStorageScopes, IcebergS3DeploymentInput, prepare_s3_deployment,
-    };
+    use crate::catalog_config::{EcsStorageScopes, S3DeploymentInput, prepare_s3_deployment};
     use crate::rest_protocol::test_server::{Reply, Script, TestServer};
     use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion};
     use novarocks_fs::{
@@ -2587,14 +2505,16 @@ mod deployment_tests {
         }
     }
 
-    pub(super) fn input(role: ClusterRole, endpoint: &str) -> IcebergS3DeploymentInput<'_> {
-        IcebergS3DeploymentInput {
+    pub(super) fn input(role: ClusterRole, endpoint: &str) -> S3DeploymentInput<'_> {
+        S3DeploymentInput {
             role,
             enabled: true,
             vended: false,
+            rest_signing: false,
             endpoint: Some(endpoint),
             region: Some("local-signing-region"),
             path_style_access: Some(true),
+            cross_region_access: None,
             protocol: None,
             auth_type: None,
             iam_role: None,
@@ -2697,7 +2617,7 @@ mod deployment_tests {
     fn installed_ecs_generation_uses_only_its_frozen_role_scope() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let template = template(&runtime);
-        let scopes = IcebergEcsStorageScopes {
+        let scopes = EcsStorageScopes {
             metadata: AliyunEcsStorageScope::try_new(&["s3://bucket/metadata/".to_owned()])
                 .unwrap(),
             data: AliyunEcsStorageScope::try_new(&["s3://bucket/data/".to_owned()]).unwrap(),

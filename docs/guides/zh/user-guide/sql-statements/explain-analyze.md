@@ -53,7 +53,16 @@ EXPLAIN ANALYZE SELECT sum(id) FROM lake.demo_shop.sales;
 |---|---|
 | `time` | 执行时间。把这个节点在所有 Task 和线程上接收输入、取输出和收尾的时间相加 |
 | `cpu` | 其中占用 CPU 的时间。worker 关闭 [CPU 计时](../configuration/query-keys.md#taskcpu-timer-enabled)时为 0 |
-| `rows` | 输出行数 |
+| `rows` | 这个节点产出的行数，全部 Task 相加。worker 的统计缺失或不完整时显示 `unavailable` |
+
+例如下面的聚合读入 120 行，得到 4 组。`rows` 是 4。同一个节点在线程之间转发的行不计入，连接和 `UNION ALL` 也一样。
+
+```text
+HASH AGGREGATE (GLOBAL) ...
+  act={rows=4, ...}
+```
+
+有些内容按 Task 分别列出，例如合并有序数据的节点和 `Diagnostics` 行。`Task 0.1.0` 依次是阶段 0、分区 1、尝试 0，与[网页的 Task ID](../administration/web-ui.md#编号) 去掉查询 ID 后相同。
 
 例如一个节点有两个线程，各执行 3 秒，`time` 就是 6 秒，不是 3 秒。节点越并行，`time` 可以超过语句用时越多。
 
@@ -62,6 +71,36 @@ EXPLAIN ANALYZE SELECT sum(id) FROM lake.demo_shop.sales;
 - 汇总行的 `operator_active` 和 `operator_cpu` 是全部节点的合计。`task_wall_max` 是最慢一个 Task 的用时。
 
 旧版本的 `time` 取各 Task 的最大值，也不含扫描等待。升级前后的 `time` 不能直接比较，要在新版本上重新取一次基线。
+
+## 扫描等了什么
+
+每个扫描节点多一行 `splitWait`，写明 FE 为什么没有立即给它分派数据。同一个扫描只显示一次，不按 Task 累加。下面的数字用来说明格式。
+
+```text
+splitWait={builds=600.000ms (finished), dynamicFilters=1000.000ms (timed out)}
+dynamicFilter 3: awaited, wait=200.000ms (finished), atFirstWait=exact, final=exact, appliedTasks=3/3, rows=6000->20
+dynamicFilter 4: awaited, wait=1000.000ms (timed out), atFirstWait=pending, final=range, appliedTasks=0/3, rows=0->0
+```
+
+- `builds` 是等连接的构建侧扫描把数据分派完，由 [`execution_policy`](../configuration/session-usage.md#execution_policy) 决定要不要等。
+- `dynamicFilters` 是等动态过滤，最长等目录设置的 [`dynamic-filtering.wait-timeout`](../configuration/connector-keys.md#dynamic-filteringwait-timeout)。
+
+两项从同一时刻起算，会重叠。上例中探测侧一共被推迟 1 秒，不是 1.6 秒。
+
+括号里是等待怎样结束的。`none` 表示没有需要等的对象，`timed out` 表示等满了上限，`stopped` 表示查询或这次扫描先结束了，`unknown` 表示缺少判断依据。
+
+每个动态过滤各占一行。
+
+| 字段 | 含义 |
+|---|---|
+| `awaited` | 首批数据等过它。其他取值说明没等的原因。`not a target` 是连接器不能按这一列减少读取，`build needs this scan` 是构建侧要先用到这个扫描，`no wait` 是等待上限为 0 |
+| `atFirstWait` | 首批数据的等待结束时，它是什么状态 |
+| `final` | 查询结束时的状态。等待超时后才到的过滤仍会写在这里 |
+| `appliedTasks`、`rows` | 有几个 Task 用它过滤过数据，过滤前后各多少行。有 BE 没报统计时显示 `applied=unavailable` |
+
+状态 `exact` 是精确的键集合，`range` 是范围，`empty` 是没有任何键能匹配，`unconstrained` 是过滤已经完成但不能限制这一列，`unavailable` 是没有生成过滤，`pending` 是还没到。
+
+`final=exact` 而 `rows` 没有减少，常见的原因是过滤到得晚，数据已经读完。先看 `atFirstWait` 是不是 `pending`。
 
 ## 连接的累计成本
 

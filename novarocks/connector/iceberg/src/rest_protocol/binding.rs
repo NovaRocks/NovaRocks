@@ -469,6 +469,16 @@ impl SessionBinding {
         self.relation_url(view.namespace(), "views", Some(view.name()))
     }
 
+    pub(crate) fn rename_table_url(&self) -> String {
+        self.url(&["tables", "rename"])
+    }
+    pub(crate) fn register_table_url(
+        &self,
+        namespace: &NamespaceIdent,
+    ) -> Result<String, ConnectorError> {
+        self.relation_url(namespace, "register", None)
+    }
+
     pub(crate) fn rename_view_url(&self) -> String {
         self.url(&["views", "rename"])
     }

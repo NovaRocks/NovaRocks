@@ -118,6 +118,14 @@ impl RunnerConfig {
         Ok(directory.join(path))
     }
 
+    pub(crate) fn hive_reference_env(&self) -> Result<PathBuf> {
+        let file = fixture_config_value(self, "spark_env_file")?
+            .context("starting a Hive reference requires env.spark_env_file")?;
+        let path = self.fixture_input_path(Path::new(&file))?;
+        anyhow::ensure!(path.is_file(), "Hive reference environment is missing");
+        Ok(path)
+    }
+
     pub(crate) fn hms_prepared_input_path(&self) -> Result<PathBuf> {
         let path = fixture_config_value(self, "hms_prepared_input")?
             .context("missing env.hms_prepared_input")?;
@@ -1422,49 +1430,6 @@ oss_endpoint = "exclusive"
                     .contains("fixture runtime configuration required")
             );
         }
-    }
-
-    // Retained while Paimon-specific tests are suspended.
-    #[cfg(any())]
-    #[test]
-    fn paimon_keys_append_to_the_generated_final_env_table() {
-        let (_directory, path) = configured_fixture();
-        let mut source = fs::read_to_string(&path)
-            .unwrap()
-            .replace("fixture-key", "${ENV:AWS_S3_ACCESS_KEY_ID}")
-            .replace("fixture-secret", "${ENV:AWS_S3_SECRET_ACCESS_KEY}");
-        // These are the fields appended by docker/paimon-read/fixture.py.
-        source.push_str(
-            r#"
-paimon_fixture_manifest = "/tmp/paimon/manifest.json"
-paimon_warehouse = "s3://warehouse/private/paimon"
-paimon_catalog_sql = "/tmp/paimon/catalog.sql"
-paimon_object_store_credential_name = "iceberg-test-data"
-paimon_object_store_credential_generation = "v1"
-"#,
-        );
-        fs::write(&path, source).unwrap();
-        let mut config = load_runner_config(Some(&path)).unwrap();
-        let physical =
-            FixtureEndpoints::from_runner_config_with_environment(&config, |key| match key {
-                "AWS_S3_ACCESS_KEY_ID" => Some("paimon-key".into()),
-                "AWS_S3_SECRET_ACCESS_KEY" => Some("paimon-secret".into()),
-                _ => panic!("literal configuration unexpectedly read {key}"),
-            })
-            .unwrap();
-        let child = physical.project(&mut config);
-        assert_eq!(
-            config.values["paimon_warehouse"],
-            "s3://warehouse/private/paimon"
-        );
-        assert_eq!(
-            config.values["env.paimon_object_store_credential_name"],
-            "iceberg-test-data"
-        );
-        assert_eq!(config.values["env.oss.oss_ak"], "paimon-key");
-        assert_eq!(config.values["env.oss_sk"], "paimon-secret");
-        assert_eq!(child["AWS_S3_ACCESS_KEY_ID"], "paimon-key");
-        assert_eq!(child["AWS_S3_SECRET_ACCESS_KEY"], "paimon-secret");
     }
 
     #[test]

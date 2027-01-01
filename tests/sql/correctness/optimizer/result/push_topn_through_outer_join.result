@@ -55,8 +55,8 @@ PLAN FRAGMENT 2
 Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
-    producer binding 1, fragment = 0, node = 5, expr = (r.id)
-    consumer binding 1, fragment = 1, node = 8, expr = (l.id), activation = BlockingSnapshot
+    producer binding 1, fragment = 1, node = 5, expr = (r.id)
+    consumer binding 1, fragment = 2, node = 8, expr = (l.id)
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -69,7 +69,7 @@ PLAN FRAGMENT 0
     2:MERGING-EXCHANGE [payload DESC NULLS LAST]
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
-  STAGE PLACEMENT: follow-sources([1,2])
+  STAGE PLACEMENT: follow-sources([2,3])
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
@@ -219,8 +219,8 @@ PLAN FRAGMENT 2
 Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
-    producer binding 1, fragment = 0, node = 5, expr = (r.id)
-    consumer binding 1, fragment = 0, node = 6, expr = (l.id), activation = BlockingSnapshot
+    producer binding 1, fragment = 1, node = 5, expr = (r.id)
+    consumer binding 1, fragment = 1, node = 6, expr = (l.id)
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton

@@ -17,7 +17,9 @@
 
 use std::collections::HashMap;
 
-use novarocks_catalog_types::naming::{DEFAULT_DATABASE, normalize_identifier};
+use novarocks_catalog_types::naming::{
+    DEFAULT_DATABASE, normalize_identifier, normalize_namespace,
+};
 
 use crate::planner::table::TableDef;
 
@@ -51,7 +53,7 @@ impl Default for PlannerMemoryCatalog {
 
 impl PlannerMemoryCatalog {
     pub fn create_database(&mut self, database_name: &str) -> Result<(), String> {
-        let key = normalize_identifier(database_name)?;
+        let key = normalize_namespace(database_name)?;
         if self.databases.contains_key(&key) {
             return Ok(());
         }
@@ -65,7 +67,7 @@ impl PlannerMemoryCatalog {
     }
 
     pub fn database_exists(&self, database_name: &str) -> Result<bool, String> {
-        let key = normalize_identifier(database_name)?;
+        let key = normalize_namespace(database_name)?;
         Ok(self.databases.contains_key(&key))
     }
 
@@ -74,7 +76,7 @@ impl PlannerMemoryCatalog {
     }
 
     pub fn table_names_in_database(&self, database_name: &str) -> Vec<String> {
-        let Ok(db_key) = normalize_identifier(database_name) else {
+        let Ok(db_key) = normalize_namespace(database_name) else {
             return Vec::new();
         };
         self.databases
@@ -85,7 +87,7 @@ impl PlannerMemoryCatalog {
 
     #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) fn register(&mut self, database_name: &str, table: TableDef) -> Result<(), String> {
-        let db_key = normalize_identifier(database_name)?;
+        let db_key = normalize_namespace(database_name)?;
         let database = self
             .databases
             .get_mut(&db_key)
@@ -96,7 +98,7 @@ impl PlannerMemoryCatalog {
     }
 
     pub fn drop_table(&mut self, database_name: &str, table_name: &str) -> Result<(), String> {
-        let db_key = normalize_identifier(database_name)?;
+        let db_key = normalize_namespace(database_name)?;
         let database = self
             .databases
             .get_mut(&db_key)
@@ -110,7 +112,7 @@ impl PlannerMemoryCatalog {
     }
 
     pub fn drop_database(&mut self, database_name: &str) -> Result<(), String> {
-        let key = normalize_identifier(database_name)?;
+        let key = normalize_namespace(database_name)?;
         if key == DEFAULT_DATABASE {
             return Err("cannot drop default database".to_string());
         }
@@ -121,7 +123,7 @@ impl PlannerMemoryCatalog {
     }
 
     pub(crate) fn get(&self, database_name: &str, table_name: &str) -> Result<TableDef, String> {
-        let db_key = normalize_identifier(database_name)?;
+        let db_key = normalize_namespace(database_name)?;
         let table_key = normalize_identifier(table_name)?;
         self.databases
             .get(&db_key)
@@ -259,6 +261,19 @@ mod tests {
             .drop_table("sales", "ORDERS_2026")
             .expect("drop table");
         assert!(catalog.table_names_in_database("sales").is_empty());
+    }
+
+    #[test]
+    fn nested_schema_cleanup_keeps_the_parent_registration() {
+        let mut catalog = PlannerMemoryCatalog::default();
+        for schema in ["sales", "sales.eu"] {
+            catalog.create_database(schema).unwrap();
+            catalog.register(schema, test_table("orders")).unwrap();
+        }
+        catalog.drop_table("Sales.EU", "orders").unwrap();
+        assert!(catalog.get("sales", "orders").is_ok());
+        assert!(catalog.table_names_in_database("sales.eu").is_empty());
+        assert!(catalog.create_database("sales..eu").is_err());
     }
 
     #[test]

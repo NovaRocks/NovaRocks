@@ -1,3 +1,8 @@
+-- query 21
+-- types	varchar	bigint
+metric_name	metric_value
+added_data_files	1
+
 -- query 22
 -- types	varchar	bigint
 metric_name	metric_value
@@ -8,6 +13,7 @@ added_data_files	1
 id	note
 11	alpha
 22	beta
+33	gamma
 
 -- query 25
 -- types	varchar	bigint
@@ -70,24 +76,153 @@ fail_rows	mixed_rows	bad_rows	null_rows	missing_rows	incompatible_rows
 renamed	note	fee
 11	alpha	NULL
 22	beta	NULL
+33	gamma	NULL
 
--- query 47
+-- query 45
+-- types	varchar	bigint
+metric_name	metric_value
+added_data_files	2
+
+-- query 46
+-- types	varchar	bigint
+metric_name	metric_value
+added_data_files	2
+
+-- query 49
 -- types	bigint	varchar
 id	fee
 11	NULL
 22	NULL
 
--- query 49
+-- query 51
 -- types	bigint	bigint	bigint
 snapshots	files	rows_seen
 1	0	0
 
--- query 50
+-- query 52
 -- types	varchar	bigint
 metric_name	metric_value
 added_data_files	1
 
--- query 51
+-- query 53
 -- types	bigint
 v
 42
+
+-- query 55
+-- types	bigint	varchar
+renamed	note
+11	alpha
+11	alpha
+22	beta
+22	beta
+33	gamma
+33	gamma
+
+-- query 58
+-- types	varchar	bigint
+metric_name	metric_value
+added_data_files	0
+
+-- query 59
+-- types	varchar	bigint
+metric_name	metric_value
+added_data_files	1
+
+-- query 60
+-- types	varchar	bigint
+metric_name	metric_value
+added_data_files	1
+
+-- query 61
+-- types	varchar	bigint
+metric_name	metric_value
+added_data_files	1
+
+-- query 62
+-- types	varchar	bigint
+metric_name	metric_value
+added_data_files	1
+
+-- query 65
+-- types	varchar	bigint
+metric_name	metric_value
+added_data_files	1
+
+-- query 66
+-- types	varchar	bigint
+metric_name	metric_value
+added_data_files	1
+
+-- query 68
+-- types	bigint
+b
+7
+
+-- query 69
+-- types	bigint
+b
+7
+8
+
+-- query 70
+-- types	bigint
+b
+7
+
+-- query 71
+-- types	bigint
+b
+8
+
+-- query 72
+-- types	bigint
+a
+7
+
+-- query 73
+-- types	bigint
+a
+7
+7
+
+-- query 74
+-- types	bigint
+a
+7
+7
+
+-- query 75
+-- types	bigint	varchar
+renamed	note
+11	alpha
+22	beta
+33	gamma
+
+-- query 76
+-- types	bigint
+renamed
+33
+
+-- query 77
+-- types	bigint	bigint
+lo	hi
+7	7
+7	7
+
+-- query 78
+-- types	bigint	bigint
+lo	hi
+7	7
+8	8
+
+-- query 79
+-- types	bigint	bigint
+lo	hi
+11	22
+33	33
+
+-- query 80
+-- types	bigint
+originals
+2

@@ -15,13 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use arrow::datatypes::DataType;
 use novarocks_functions::testkit::{TextIdentity as Identity, bundle_metadata};
 use novarocks_functions::{EngineFunctionCatalog, FunctionBundleContributor};
 use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 use novarocks_sql::compiler::{SqlCompileControl, SqlCompileError, SqlPlannerTableSnapshot};
 use novarocks_sql::planning::catalog::{PlannerMemoryCatalog, PlannerTableProvider};
-use novarocks_sql::testkit::{EmptyCatalog, unavailable_message};
+use novarocks_sql::testkit::EmptyCatalog;
 use novarocks_sql_parser::ast;
 use novarocks_sql_parser::parser::parse_query;
 
@@ -201,41 +200,20 @@ fn computed_operand_diagnostics_keep_the_original_left_range_and_child_error_ord
 }
 
 #[test]
-fn recognized_unsupported_string_profiles_report_named_capability() {
-    use novarocks_scalar_types::{CharacterKind, CharacterType, ValueKind};
-    let text = ValueKind::String;
-    let number = ValueKind::Scalar(DataType::Int64);
-    let character =
-        ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Char, 4).unwrap());
-    for (expression, name, arguments) in [
-        (
-            "overlay('abcd' PLACING 'xy' FROM 2)",
-            "$overlay",
-            vec![text.clone(), text.clone(), number.clone()],
-        ),
-        (
-            "overlay('abcd' PLACING 'xy' FROM 2 FOR 1)",
-            "$overlay",
-            vec![text.clone(), text.clone(), number.clone(), number],
-        ),
-        (
-            "ltrim('abcd', 'a')",
-            "ltrim",
-            vec![text.clone(), text.clone()],
-        ),
-        (
-            "TRIM(TRAILING 'd' FROM CAST('abcd' AS CHAR(4)))",
-            "rtrim",
-            vec![character, text],
-        ),
+fn string_syntax_accepts_its_profiles_and_rejects_the_rest() {
+    for expression in [
+        "overlay('abcd' PLACING 'xy' FROM 2)",
+        "overlay('abcd' PLACING 'xy' FROM 2 FOR 1)",
+        "ltrim('abcd', 'a')",
+        "TRIM(TRAILING 'd' FROM CAST('abcd' AS CHAR(4)))",
     ] {
-        let error = rejection(&format!("SELECT {expression}"), &[&Text]);
-        assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
-        assert_eq!(
-            error.message(),
-            unavailable_message(name, &arguments),
-            "{expression}"
-        );
+        analyze_query(
+            parse_query(&format!("SELECT {expression}")).unwrap(),
+            &SqlPlannerTableSnapshot::new(&EmptyCatalog),
+            &bundle_metadata(&[&Text]),
+            SqlCompileControl::unbounded(),
+        )
+        .unwrap_or_else(|error| panic!("{expression}: {error:?}"));
     }
     for expression in ["format()", "format('abc')"] {
         assert!(parse_query(&format!("SELECT {expression}")).is_err());

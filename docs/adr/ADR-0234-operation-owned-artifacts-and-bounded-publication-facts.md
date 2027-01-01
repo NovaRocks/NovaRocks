@@ -88,6 +88,8 @@ Iceberg 提交的业务意图冻结一次，attempt 每轮加载基准并在同�
 
 本记录仅部分替代 [ADR-0171](ADR-0171-commit-operation-model.md) 的产物类别与清理/证据条款。不可变意图、业务依赖、字段继承与一次派发继续有效；[ADR-0179](ADR-0179-iceberg-publication-lifecycle-and-evidence.md) 的唯一 journal、确定拒绝终局与正面归属观察不变；[ADR-0198](ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 的原 Source、seal/最终 CREATE 分离、必要 finalization 和真实退出不变。
 
+S3 Tables 的本地收尾仍等待原写者退出和许可归还。BE 在密封前、FE 在接管后都保留已形成的候选对象，不发起列举或删除。未完成的分段上传仍由原写者中止。退出不明时保留原失败。记录本地收尾完成和候选数并不证明服务已回收对象。
+
 ## 接受的妥协（诚实记录）
 
 - 账本、覆盖关系与可复用 manifest 随写入和重试规模增长，只存在于进程内；丢弃索引不丢失删除责任，但进程崩溃仍可能留下孤儿。这里不承诺持久接管或无孤儿恢复，也不另设没有依据的数量限制。

@@ -29,9 +29,7 @@ pub(crate) fn should_check_empty(replace: bool, provided: Option<&str>, actual: 
     if replace || provided.is_none() {
         return false;
     }
-    !actual
-        .strip_prefix("s3://")
-        .is_some_and(|bucket| !bucket.contains('/') && bucket.ends_with("--table-s3"))
+    !crate::catalog_control::statistics::is_s3_tables_location(actual)
 }
 
 pub(super) async fn check_empty(

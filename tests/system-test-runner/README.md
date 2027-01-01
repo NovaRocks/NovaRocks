@@ -350,7 +350,8 @@ has a new process identity and can serve future placements.
 `query-concurrency/subscription-liveness` 分开检查同一目标满流扩连接、同连接单流重置及
 双向暂停 Data 代理。保活超时、当前流退出和 BE 放弃各有独立观测。
 `query-concurrency/success-before-release-ack` 在正常关闭确认受阻时检查成功页、
-许可归还与原进程替换。`runtime-filter/final-node-execution-diagnostics` 核对每个参与的
+许可归还与原进程替换。`runtime-filter/late-filter` 停住两个 Join Task 的构建，让探测扫描先放过几批，
+再核对过滤晚到后只作用于余下的批。`runtime-filter/final-node-execution-diagnostics` 核对每个参与的
 关闭确认、最终计数、RF 封存及同一份按需短读，保留无需求、超时和失败分支。
 
 ### 内存归属观测
@@ -583,3 +584,7 @@ both be inspected; a successful SQL prefix cannot discharge unfinished cleanup.
 ### `connector/rest-sigv4`
 
 默认的 1 FE 和 3 BE 场景使用进程内独立验签服务和隔离对象存储。它检查发现、分页、用户与表授权、限流重试、暂存与立即创建、失答重放、服务端 purge 与注销。`signed-requests.json` 仅保存请求观察。AWS Emulator 的 REST 发现结果单独记录，不能代替真实 AWS 验收。
+
+### `connector/rest-sigv4-vended`
+
+默认场景以 1 FE 和 3 BE 运行。独立验签服务区分 FE 和 BE，隔离的对象服务检查文件身份。场景从 USER 目录聚合数据写入通过 Glue 集成的表桶，对照普通目录的暂存创建、授权拒绝、统计和删除。核对 `vended-requests.json` 的签名观察和 `vended-effects.json` 的提交与对象操作。该场景不访问真实 AWS。

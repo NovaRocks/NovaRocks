@@ -73,7 +73,7 @@ fn detail(query: &OriginalQuery) -> Result<Value> {
 
 // Query details alone are safe during an idle recovery window. The
 // independent system table check below submits a new statement.
-pub(in crate::scenarios::query_concurrency) fn await_queued(
+pub(in crate::scenarios) fn await_queued(
     query: &OriginalQuery,
     name: &str,
     deadline: Instant,

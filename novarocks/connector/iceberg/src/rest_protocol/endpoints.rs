@@ -118,6 +118,7 @@ impl fmt::Debug for LoadedViewDocument {
 
 /// One catalog generation's REST session authority and read endpoints.
 pub(crate) struct RestEndpoints {
+    pub(crate) names: crate::catalog::rest::names::Names,
     acquisition_owner: novarocks_connector_types::CredentialAcquisitionOwnerId,
     pub(crate) publication_generation: crate::catalog::publication::PublicationGeneration,
     properties: Arc<std::collections::HashMap<String, String>>,
@@ -223,6 +224,7 @@ impl RestEndpoints {
         vending_declared: bool,
     ) -> Self {
         Self {
+            names: Default::default(),
             acquisition_owner: novarocks_connector_types::CredentialAcquisitionOwnerId::from_bytes(
                 uuid::Uuid::now_v7().into_bytes(),
             ),
@@ -440,9 +442,10 @@ impl RestEndpoints {
         &self.declared_routing_headers
     }
 
-    /// One page of namespaces. `parent` is never sent (L27).
+    /// List the immediate children of one namespace or of the catalog root.
     pub(crate) async fn list_namespaces_page_in(
         &self,
+        parent: Option<&NamespaceIdent>,
         page_token: Option<&str>,
         page_size: usize,
         context: &RequestContext,
@@ -451,6 +454,12 @@ impl RestEndpoints {
         let binding = self.binding_in(context).await?;
         binding.require_endpoint(LIST_NAMESPACES)?;
         let url = page_url(binding.namespaces_url(), page_token, page_size, OPERATION)?;
+        let url = if let Some(parent) = parent {
+            SessionBinding::validate_namespace(parent)?;
+            SessionBinding::with_query(url, "parent", &parent.to_url_string())?
+        } else {
+            url
+        };
         match self
             .get_in(OPERATION, &binding, url, &[200], context)
             .await?
@@ -1016,7 +1025,7 @@ impl RestEndpoints {
 
     /// Renew through the server-provided credentials endpoint with the catalog
     /// headers, decoding only `storage-credentials`.
-    /// Every request-layer failure is retryable before progress (L17).
+    /// A deployment authorization refusal ends acquisition.
     #[cfg(test)]
     pub(crate) async fn load_credentials(
         &self,
@@ -1060,8 +1069,7 @@ impl RestEndpoints {
     }
 
     /// Acquire credentials through a delegated table load, decoding only the
-    /// table UUID and `storage-credentials`. Every request-layer failure is
-    /// retryable before progress (L17).
+    /// table UUID, file defaults and `storage-credentials`.
     #[cfg(test)]
     pub(crate) async fn load_table_credentials(
         &self,
@@ -1077,6 +1085,40 @@ impl RestEndpoints {
         context: &RequestContext,
     ) -> Result<(Option<String>, RestDelegation), ConnectorError> {
         const OPERATION: &str = "acquire table credentials";
+        let body = self.table_grant_body(table, context).await?;
+        let view = scan_body(OPERATION, body, BackendAcquisitionSink::new())
+            .await
+            .map_err(retryable)?;
+        let (uuid, config, credentials) = view.into_parts();
+        Ok((
+            uuid,
+            RestDelegation::new(credentials).with_file_properties(config),
+        ))
+    }
+
+    /// This is a credential request in the original reader's context.
+    /// It must not acquire or replace the transaction's object session.
+    pub(crate) async fn initial_table_grant(
+        &self,
+        table: &TableIdent,
+        context: &RequestContext,
+    ) -> Result<(FrozenLoadTable, RestDelegation), ConnectorError> {
+        let body = self.table_grant_body(table, context).await?;
+        let bytes = body.read_to_end().await.map_err(table_body_failure)?;
+        let response = decode_document_bytes("acquire initial table credentials", &bytes, true)?;
+        Ok(FrozenLoadTable::from_response(
+            table.clone(),
+            response,
+            self.runtime.clone(),
+        ))
+    }
+
+    async fn table_grant_body(
+        &self,
+        table: &TableIdent,
+        context: &RequestContext,
+    ) -> Result<ResponseBody, ConnectorError> {
+        const OPERATION: &str = "acquire table credentials";
         let binding = self.binding_in(context).await.map_err(retryable)?;
         binding.require_endpoint(LOAD_TABLE)?;
         let url = binding.table_url(table)?;
@@ -1086,16 +1128,7 @@ impl RestEndpoints {
             .await
             .map_err(retryable)?
         {
-            Answer::Success { body, .. } => {
-                let view = scan_body(OPERATION, body, BackendAcquisitionSink::new())
-                    .await
-                    .map_err(retryable)?;
-                let (uuid, config, credentials) = view.into_parts();
-                Ok((
-                    uuid,
-                    RestDelegation::new(credentials).with_file_properties(config),
-                ))
-            }
+            Answer::Success { body, .. } => Ok(body),
             Answer::Status(code @ (401 | 403 | 419)) if self.deployment_access.is_some() => {
                 Err(ConnectorError::new(
                     ConnectorErrorKind::PermissionDenied,
@@ -1118,8 +1151,7 @@ impl RestEndpoints {
             .await
     }
 
-    /// Send one NovaRocks read with the session's headers and this role's
-    /// `Authorization`, exactly once.
+    /// Send a catalog read with this role's authorization on each attempt.
     async fn send(
         &self,
         operation: &'static str,
@@ -1154,9 +1186,16 @@ impl RestEndpoints {
             .await
             .map_err(|failure| {
                 failure.into_connector(|step| {
-                    unavailable(format!(
-                        "Iceberg REST {operation} failed: no catalog token ({step:?})"
-                    ))
+                    let message =
+                        format!("Iceberg REST {operation} failed: no catalog token ({step:?})");
+                    if (context.standalone.is_some() || context.credential_user.is_some())
+                        && self.deployment_access.is_some()
+                        && step == super::evidence::BindingFailure::TokenRejected
+                    {
+                        ConnectorError::new(ConnectorErrorKind::PermissionDenied, message)
+                    } else {
+                        unavailable(message)
+                    }
                 })
             })?;
         let (stage, body) = self
@@ -1190,11 +1229,9 @@ impl RestEndpoints {
 
 /// An execution node's acquisition along a frozen routing context (spec 5.4).
 ///
-/// It never opens a session: no `/v1/config`, no address of its own. The
-/// request carries the protocol headers, the routing headers, the delegation
-/// header on the load-table path, and the node's own `Authorization`. Only the
-/// table UUID (load-table path) and `storage-credentials` are decoded. Every
-/// request-layer failure is retryable before progress (L17).
+/// Both paths use the frozen route and the node's own authorization and
+/// request delegation without discovery. Only LoadTable uses the original
+/// reader and consumes table defaults along with the credentials.
 pub(crate) async fn acquire_routed(
     owner: &RestAuthOwner,
     routing: &novarocks_connector_api::connector::CredentialRoutingContext,
@@ -1221,13 +1258,13 @@ pub(crate) async fn acquire_routed_with_access(
 ) -> Result<(Option<String>, RestDelegation), ConnectorError> {
     const OPERATION: &str = "execution-node credential acquisition";
     let context = &if load_table {
-        if deployment
-            .is_some_and(|d| d.session() == crate::catalog_config::IcebergRestSession::User)
-            && routing.user().is_none()
-        {
+        if deployment.is_some_and(|d| {
+            (d.session() == crate::catalog_config::IcebergRestSession::User)
+                != routing.user().is_some()
+        }) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "Missing storage acquisition user",
+                "Storage acquisition user does not match the local REST session",
             ));
         }
         context
@@ -1534,6 +1571,9 @@ fn unavailable(message: String) -> ConnectorError {
 }
 
 fn retryable(error: ConnectorError) -> ConnectorError {
+    if error.kind() == ConnectorErrorKind::PermissionDenied {
+        return error;
+    }
     error.with_retryable_before_progress()
 }
 
@@ -1959,7 +1999,7 @@ pub(in crate::rest_protocol) mod tests {
         let db = NamespaceIdent::new("db".to_string());
 
         endpoints
-            .list_namespaces_page_in(Some("a b&c"), 10, &super::RequestContext::for_read())
+            .list_namespaces_page_in(None, Some("a b&c"), 10, &super::RequestContext::for_read())
             .await
             .expect("namespaces");
         endpoints

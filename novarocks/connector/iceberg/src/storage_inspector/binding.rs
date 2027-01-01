@@ -118,7 +118,7 @@ impl IcebergStorageInspector {
         original.validate_owner(&owner)?;
         let original =
             original.value::<IcebergObservedSourceReadFacts>(owner.catalog_name.as_str())?;
-        let identifier = original.access.identifier();
+        let identifier = original.access.sql_name();
         if identifier.namespace().to_url_string() != metadata.identity.namespace.as_ref()
             || identifier.name() != metadata.identity.table.as_ref()
         {

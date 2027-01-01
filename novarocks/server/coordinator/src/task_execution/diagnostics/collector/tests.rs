@@ -36,7 +36,7 @@ use novarocks_coordination::diagnostics::{
     collector::*,
     profile::{
         ProfileDiagnosticClosure, ProfileDiagnosticMissing, ProfileDiagnosticSnapshot,
-        ProfileSplitDiagnostic, ProfileSplitDiagnosticMissing, ProfileTaskDiagnostic,
+        ProfileSplitDiagnostic, ProfileSplitDiagnosticMissing, ProfileTaskDiagnostic, TaskOrigin,
     },
     rollup::{RuntimeFilterTerminalRollupSnapshot, RuntimeFilterTerminalRollupUnavailable},
 };
@@ -262,7 +262,7 @@ impl Running {
         let (input, collector) = Collector::new(CollectorParts {
             execution,
             // Reverse the identity order: the graph alone decides the rows.
-            tasks: tasks.iter().rev().map(|&task| (task, 7)).collect(),
+            tasks: origins(&tasks).into(),
             nodes: nodes.clone().into(),
             transport: workers.clone(),
             clock: Arc::new(PausedClock(origin)),
@@ -275,6 +275,7 @@ impl Running {
             snapshot,
             rollup,
             split: split_source,
+            scans: None,
         });
         Self {
             origin,
@@ -422,4 +423,16 @@ const fn secs(value: u64) -> Duration {
 
 const fn millis(value: u64) -> Duration {
     Duration::from_millis(value)
+}
+
+/// Every Task of fragment 7 in graph order.
+fn origins(tasks: &[TaskIdentity]) -> Vec<TaskOrigin> {
+    (0..)
+        .zip(tasks.iter().rev())
+        .map(|(instance, &task)| TaskOrigin {
+            task,
+            fragment: 7,
+            instance,
+        })
+        .collect()
 }

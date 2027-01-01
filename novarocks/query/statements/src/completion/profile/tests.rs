@@ -18,10 +18,11 @@
 use super::{
     ActualMetrics, COMMON_METRICS, DICT_HYDRATED_COLUMNS, DICT_HYDRATED_ROWS, DICT_INPUT_COLUMNS,
     DICT_INPUT_ROWS, DICT_KEPT_COLUMNS, DICT_KEPT_ROWS, DICT_UNSUPPORTED_COLUMNS,
-    ProfileTerminalBuilder, UNIQUE_METRICS, collect_actuals_by_plan_node_id,
-    collect_actuals_by_plan_node_id_from_profile_trees, collect_actuals_by_plan_node_id_multi,
-    collect_distributed_profile_summary_from_profile_trees, collect_per_fragment_actuals,
-    collect_per_fragment_profile_summaries, merge_actual_metrics, profile_counter,
+    DistributedQueryError, ProfileTerminalBuilder, PublicTask, UNIQUE_METRICS,
+    collect_actuals_by_plan_node_id, collect_actuals_by_plan_node_id_from_profile_trees,
+    collect_actuals_by_plan_node_id_multi, collect_distributed_profile_summary_from_profile_trees,
+    collect_per_fragment_actuals, collect_per_fragment_profile_summaries, merge_actual_metrics,
+    profile_counter,
 };
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
@@ -373,7 +374,6 @@ fn collect_actuals_reads_dictionary_unique_metrics() {
     let actuals = collect_actuals_by_plan_node_id(&profiler);
     let metrics = actuals.get(&2).expect("node 2 metrics");
 
-    assert_eq!(metrics.output_rows, 10);
     assert_eq!(metrics.dict_input_rows, 100);
     assert_eq!(metrics.dict_input_columns, 3);
     assert_eq!(metrics.dict_kept_rows, 80);
@@ -394,7 +394,6 @@ fn collect_actuals_reads_dictionary_unique_metrics_from_tree() {
     let actuals = collect_actuals_by_plan_node_id_from_profile_trees(&[tree]);
     let metrics = actuals.get(&2).expect("node 2 metrics");
 
-    assert_eq!(metrics.output_rows, 10);
     assert_eq!(metrics.dict_input_rows, 101);
     assert_eq!(metrics.dict_input_columns, 4);
     assert_eq!(metrics.dict_kept_rows, 81);
@@ -481,7 +480,6 @@ fn collects_single_operator_profile() {
     assert_eq!(
         actuals.get(&2).copied(),
         Some(ActualMetrics {
-            output_rows: 10,
             total_time_ns: 5,
             peak_mem_bytes: Some(64),
             total_time_max_ns: 5,
@@ -505,7 +503,6 @@ fn merges_driver_instances_before_collecting() {
     assert_eq!(
         actuals.get(&2).copied(),
         Some(ActualMetrics {
-            output_rows: 30,
             total_time_ns: 5,
             peak_mem_bytes: Some(64),
             total_time_max_ns: 5,
@@ -544,7 +541,6 @@ fn preserves_operator_total_time_minmax_after_driver_merge() {
     assert_eq!(
         actuals.get(&9).copied(),
         Some(ActualMetrics {
-            output_rows: 30,
             total_time_ns: 20,
             peak_mem_bytes: Some(64),
             total_time_max_ns: 30,
@@ -569,7 +565,6 @@ fn collects_runtime_operator_id_names_before_fe_normalization() {
     assert_eq!(
         actuals.get(&3).copied(),
         Some(ActualMetrics {
-            output_rows: 1,
             total_time_ns: 12_000,
             peak_mem_bytes: Some(128),
             total_time_max_ns: 12_000,
@@ -596,7 +591,6 @@ fn merges_profiles_across_fragments() {
     assert_eq!(
         actuals.get(&2).copied(),
         Some(ActualMetrics {
-            output_rows: 100,
             total_time_ns: 20,
             peak_mem_bytes: Some(256),
             total_time_max_ns: 20,
@@ -607,7 +601,6 @@ fn merges_profiles_across_fragments() {
     assert_eq!(
         actuals.get(&5).copied(),
         Some(ActualMetrics {
-            output_rows: 1,
             total_time_ns: 30,
             peak_mem_bytes: Some(512),
             total_time_max_ns: 30,
@@ -629,7 +622,6 @@ fn collects_actuals_from_profile_trees_after_pipeline_merge() {
     assert_eq!(
         actuals.get(&4).copied(),
         Some(ActualMetrics {
-            output_rows: 8,
             total_time_ns: 900_000,
             peak_mem_bytes: Some(4096),
             total_time_max_ns: 900_000,
@@ -651,7 +643,6 @@ fn collects_actuals_from_profile_trees() {
     assert_eq!(
         actuals.get(&4).copied(),
         Some(ActualMetrics {
-            output_rows: 8,
             total_time_ns: 900_000,
             peak_mem_bytes: Some(4096),
             total_time_max_ns: 900_000,
@@ -809,7 +800,6 @@ fn collects_phase_timers_and_minmax_from_tree() {
     let tree = profiler.to_tree();
     let actuals = collect_actuals_by_plan_node_id_from_profile_trees(&[tree]);
     let m = actuals.get(&9).expect("node 9 metrics");
-    assert_eq!(m.output_rows, 100);
     assert_eq!(m.total_time_ns, 44_000);
     assert_eq!(m.total_time_max_ns, 46_000);
     assert_eq!(m.total_time_min_ns, 43_000);
@@ -863,24 +853,18 @@ fn collects_per_fragment_metrics_with_reused_plan_node_ids() {
     assert_eq!(b.operator_active_time_ns, 5_000);
     assert_eq!(b.operator_blocked_time_ns, 300);
     let actuals = collect_per_fragment_actuals(&trees);
-    assert_eq!(actuals[&a_id][&4].output_rows, 2);
-    assert_eq!(actuals[&b_id][&4].output_rows, 7);
+    assert_eq!(actuals[&a_id][&4].total_time_ns, 0);
+    assert_eq!(actuals[&b_id][&4].total_time_ns, 5_000);
 }
 
 #[test]
 fn missing_final_info_retains_exact_task_without_fabricating_operator_metrics() {
-    let identity = TaskIdentity::new(
-        QueryExecutionId::new(QueryId::new(31, 41), AttemptId::new(1).unwrap()).unwrap(),
-        StageId::new(2).unwrap(),
-        TaskId::new(4).unwrap(),
-        novarocks_cluster_types::testkit::worker_process_id(),
-    );
     let mut builder = ProfileTerminalBuilder::new();
-    builder.apply_missing_task_information(identity, FragmentId::new(7));
+    builder.apply_missing_task_information(FragmentId::new(7), public_task(2, 4));
     let profiles = builder.finish().into_profiles();
     assert_eq!(profiles.len(), 1);
     assert_eq!(profiles[0].fragment_id(), Some(FragmentId::new(7)));
-    assert_eq!(profiles[0].tree.root.name, "Task (stage=2 task=4)");
+    assert_eq!(profiles[0].tree.root.name, "Task 32.44.0");
     let common = &profiles[0].tree.root.children[0];
     assert_eq!(common.name, COMMON_METRICS);
     assert_eq!(common.counters.len(), 1);
@@ -897,6 +881,34 @@ fn missing_final_info_retains_exact_task_without_fabricating_operator_metrics() 
     assert!(
         collect_actuals_by_plan_node_id_from_profile_trees(&[profiles[0].tree.clone()]).is_empty()
     );
+}
+
+/// The public numbers differ from the native ids and from every fragment.
+fn public_task(stage: u32, task: u32) -> PublicTask {
+    PublicTask {
+        stage: stage + 30,
+        instance: task as usize + 40,
+    }
+}
+
+trait ApplyReport {
+    fn apply_report(
+        &mut self,
+        info: &FinalTaskInfo,
+        fragment: FragmentId,
+    ) -> Result<(), DistributedQueryError>;
+}
+
+impl ApplyReport for ProfileTerminalBuilder {
+    fn apply_report(
+        &mut self,
+        info: &FinalTaskInfo,
+        fragment: FragmentId,
+    ) -> Result<(), DistributedQueryError> {
+        let task = info.key().identity();
+        let name = public_task(task.stage_id().get(), task.task_id().get());
+        self.apply_task_operator_stats(info, fragment, name)
+    }
 }
 
 fn finished_task_info(stage: u32, task: u32, operators: Vec<OperatorStats>) -> FinalTaskInfo {
@@ -942,9 +954,7 @@ fn scan_bytes_count_each_final_task_once_within_its_fragment() {
             vec![scan_operator(Some(cache), Some(external)), other],
         );
         for _ in 0..2 {
-            builder
-                .apply_task_operator_stats(&info, FragmentId::new(stage))
-                .unwrap();
+            builder.apply_report(&info, FragmentId::new(stage)).unwrap();
         }
     }
     let (_, inputs) = builder.finish_analysis();
@@ -985,13 +995,11 @@ fn scan_bytes_require_all_tasks_and_keep_each_counter_independent() {
     ] {
         let mut builder = ProfileTerminalBuilder::new();
         if let Some(info) = first {
-            builder.apply_task_operator_stats(&info, fragment).unwrap();
+            builder.apply_report(&info, fragment).unwrap();
         } else {
-            builder.apply_missing_task_information(other.key().identity(), fragment);
+            builder.apply_missing_task_information(fragment, public_task(2, 1));
         }
-        builder
-            .apply_task_operator_stats(&complete, fragment)
-            .unwrap();
+        builder.apply_report(&complete, fragment).unwrap();
         let (_, inputs) = builder.finish_analysis();
         let bytes = &inputs[&(fragment, 3)];
         assert_eq!((bytes.from_cache, bytes.external), expected);
@@ -1027,10 +1035,10 @@ fn lane_inputs_merge_instances_across_distinct_tasks_and_ignore_final_rereads() 
             ],
         );
         for _ in 0..2 {
-            builder.apply_task_operator_stats(&info, fragment).unwrap();
+            builder.apply_report(&info, fragment).unwrap();
         }
         let mut one = ProfileTerminalBuilder::new();
-        one.apply_task_operator_stats(&info, fragment).unwrap();
+        one.apply_report(&info, fragment).unwrap();
         let single = one.finish_analysis().1[&(fragment, 3)].lanes["sort"];
         assert!(!super::operators_are_complete(
             &Default::default(),
@@ -1093,13 +1101,11 @@ fn absent_task_operator_or_summary_and_truncation_leave_lane_inputs_incomplete()
         )),
     ] {
         let mut builder = ProfileTerminalBuilder::new();
-        builder
-            .apply_task_operator_stats(&complete, fragment)
-            .unwrap();
+        builder.apply_report(&complete, fragment).unwrap();
         if let Some(info) = next {
-            builder.apply_task_operator_stats(&info, fragment).unwrap();
+            builder.apply_report(&info, fragment).unwrap();
         } else {
-            builder.apply_missing_task_information(other.key().identity(), fragment);
+            builder.apply_missing_task_information(fragment, public_task(2, 1));
         }
         let groups = builder.finish_analysis().1;
         assert!(!super::operators_are_complete(&groups, fragment));
@@ -1116,7 +1122,7 @@ fn a_fragment_is_complete_once_every_task_reported_each_operator() {
     let mut builder = ProfileTerminalBuilder::new();
     for task in [4, 5] {
         let info = finished_task_info(2, task, vec![lane_operator("sort", &[1, 0])]);
-        builder.apply_task_operator_stats(&info, fragment).unwrap();
+        builder.apply_report(&info, fragment).unwrap();
     }
     let groups = builder.finish_analysis().1;
     assert!(super::operators_are_complete(&groups, fragment));
@@ -1171,7 +1177,7 @@ fn an_operators_carried_counters_reach_this_coordinators_counter_readers() {
 
     let mut builder = ProfileTerminalBuilder::new();
     builder
-        .apply_task_operator_stats(
+        .apply_report(
             &finished_task_info(
                 2,
                 4,
@@ -1238,15 +1244,12 @@ fn merge_rows_keep_each_task_zero_truncation_and_absence_in_the_original_fragmen
         &finished_task_info(2, 5, vec![partial]),
         &finished_task_info(2, 6, vec![]),
     ] {
-        builder.apply_task_operator_stats(report, fragment).unwrap();
+        builder.apply_report(report, fragment).unwrap();
     }
     builder
-        .apply_task_operator_stats(&finished_task_info(3, 1, vec![source]), FragmentId::new(8))
+        .apply_report(&finished_task_info(3, 1, vec![source]), FragmentId::new(8))
         .unwrap();
-    builder.apply_missing_task_information(
-        finished_task_info(2, 7, vec![]).key().identity(),
-        fragment,
-    );
+    builder.apply_missing_task_information(fragment, public_task(2, 7));
     let profiles = builder.finish().into_profiles();
     let tasks = super::collect_merge_tasks(&profiles, fragment, 3);
     assert_eq!(tasks.len(), 4);
@@ -1284,14 +1287,14 @@ fn exchange_output_preserves_each_task_and_missing_counter() {
         task.to_tree()
     };
     let trees = [
-        make_task("Task (stage=2 task=4)", Some(60)),
-        make_task("Task (stage=2 task=5)", None),
+        make_task("Task 32.44.0", Some(60)),
+        make_task("Task 32.45.0", None),
     ];
     assert_eq!(
         super::format_exchange_output_from_profile_trees(&trees),
         [
-            "ExchangeOutput: scope=\"Task (stage=2 task=4)\" operator=\"EXCHANGE_SINK (plan_node_id=13)\" UnitsPublished=3 RowsPublished=60",
-            "ExchangeOutput: scope=\"Task (stage=2 task=5)\" operator=\"EXCHANGE_SINK (plan_node_id=13)\" UnitsPublished=3",
+            "ExchangeOutput: scope=\"Task 32.44.0\" operator=\"EXCHANGE_SINK (plan_node_id=13)\" UnitsPublished=3 RowsPublished=60",
+            "ExchangeOutput: scope=\"Task 32.45.0\" operator=\"EXCHANGE_SINK (plan_node_id=13)\" UnitsPublished=3",
         ],
     );
 }
@@ -1312,11 +1315,11 @@ fn scan_rows_count_only_rows_reported_by_the_scan_source() {
         let relay = OperatorStats::new(3, SafeDetail::new("LocalExchangeSource").unwrap())
             .with_output_rows(rows);
         builder
-            .apply_task_operator_stats(&finished_task_info(2, task, vec![scan, relay]), fragment_id)
+            .apply_report(&finished_task_info(2, task, vec![scan, relay]), fragment_id)
             .unwrap();
     }
     let actuals = collect_per_fragment_actuals(&builder.finish().into_profiles());
-    assert_eq!(actuals[&fragment_id][&3].reported_output_rows(), 3);
+    assert_eq!(actuals[&fragment_id][&3].reported_output_rows(), Some(3));
 }
 
 #[test]
@@ -1334,7 +1337,7 @@ fn join_key_work_keeps_original_task_counters_separate_and_absence_visible() {
         .map(|(name, value)| OperatorCounter::new(SafeDetail::new(name).unwrap(), value))
         .collect();
         builder
-            .apply_task_operator_stats(
+            .apply_report(
                 &finished_task_info(
                     2,
                     task,
@@ -1356,11 +1359,11 @@ fn join_key_work_keeps_original_task_counters_separate_and_absence_visible() {
         .collect::<Vec<_>>();
     let lines = super::format_join_key_work_from_profile_trees(&trees);
     assert_eq!(lines.len(), 2);
-    assert!(lines[0].contains("Task (stage=2 task=4)"));
+    assert!(lines[0].contains("Task 32.44.0"));
     assert!(lines[0].contains("JoinFullPartitions=4"));
     assert!(lines[0].contains("JoinFullDirect=0"));
     assert!(lines[0].contains("JoinKProgressWorkers=3"));
-    assert!(lines[1].contains("Task (stage=2 task=5)"));
+    assert!(lines[1].contains("Task 32.45.0"));
     assert!(lines[1].contains("JoinFullPartitions=1"));
     assert!(lines[1].contains("JoinFullDirect=1"));
     assert!(lines[1].contains("JoinKProgressWorkers=2"));
@@ -1410,21 +1413,23 @@ fn peak_memory_keeps_only_reported_instance_maxima_in_the_original_fragment() {
             finished_task_info(3, 1, vec![scan().with_peak_memory_bytes(u64::MAX)]),
         ),
     ] {
-        builder.apply_task_operator_stats(&info, fragment).unwrap();
+        builder.apply_report(&info, fragment).unwrap();
     }
     let actuals = collect_per_fragment_actuals(&builder.finish().into_profiles());
-    assert_eq!(actuals[&left][&3].output_rows, 11);
+    assert_eq!(actuals[&left][&3].output_rows, Some(11));
     assert_eq!(actuals[&left][&3].peak_mem_bytes, Some(64));
     assert_eq!(actuals[&left][&4].peak_mem_bytes, Some(0));
     assert_eq!(actuals[&left][&5].peak_mem_bytes, None);
     assert_eq!(actuals[&right][&3].peak_mem_bytes, Some(u64::MAX));
+    // The node ran but nothing told its rows. That is not zero rows.
+    assert_eq!(actuals[&right][&3].reported_output_rows(), None);
 }
 
 #[test]
 fn a_task_profile_keeps_the_fragment_supplied_by_the_caller() {
     let mut builder = ProfileTerminalBuilder::new();
     builder
-        .apply_task_operator_stats(
+        .apply_report(
             &finished_task_info(
                 2,
                 4,
@@ -1443,7 +1448,7 @@ fn a_task_profile_keeps_the_fragment_supplied_by_the_caller() {
     // A second task of the same stage: two instances of one fragment merge
     // under the one key rather than becoming two fragments.
     builder
-        .apply_task_operator_stats(
+        .apply_report(
             &finished_task_info(
                 2,
                 5,
@@ -1460,13 +1465,10 @@ fn a_task_profile_keeps_the_fragment_supplied_by_the_caller() {
     let profiles = builder.finish().into_profiles();
     assert_eq!(profiles.len(), 2);
     assert!(
-        profiles[0]
-            .tree
-            .root
-            .name
-            .starts_with("Task (stage=2 task=4"),
-        "{}",
-        profiles[0].tree.root.name
+        profiles
+            .iter()
+            .map(|profile| profile.tree.root.name.as_str())
+            .eq(["Task 32.44.0", "Task 32.45.0"])
     );
 
     let by_fragment = collect_per_fragment_profile_summaries(&profiles);
@@ -1546,7 +1548,7 @@ fn a_node_adds_up_the_work_of_every_operator_instead_of_the_longest_one() {
         ),
     ] {
         builder
-            .apply_task_operator_stats(&finished_task_info(2, task, rows), fragment)
+            .apply_report(&finished_task_info(2, task, rows), fragment)
             .unwrap();
     }
     let profiles = builder.finish().into_profiles();
@@ -1573,7 +1575,7 @@ fn an_operator_at_two_positions_still_counts_its_task_once() {
     let mut builder = ProfileTerminalBuilder::new();
     for (task, rows) in [(1, both(1, 2)), (2, both(4, 8))] {
         builder
-            .apply_task_operator_stats(&finished_task_info(2, task, rows), fragment)
+            .apply_report(&finished_task_info(2, task, rows), fragment)
             .unwrap();
     }
     assert_eq!(
@@ -1585,7 +1587,7 @@ fn an_operator_at_two_positions_still_counts_its_task_once() {
     let mut builder = ProfileTerminalBuilder::new();
     for (task, rows) in [(1, both(1, 2)), (2, vec![])] {
         builder
-            .apply_task_operator_stats(&finished_task_info(2, task, rows), fragment)
+            .apply_report(&finished_task_info(2, task, rows), fragment)
             .unwrap();
     }
     assert_eq!(builder.finish_analysis().1[&(fragment, 3)].from_cache, None);
@@ -1598,7 +1600,6 @@ fn merging_operators_of_a_node_adds_their_times_and_keeps_the_extremes() {
         &mut actuals,
         9,
         ActualMetrics {
-            output_rows: 100,
             total_time_ns: 100,
             peak_mem_bytes: Some(64),
             total_time_max_ns: 100,
@@ -1614,7 +1615,6 @@ fn merging_operators_of_a_node_adds_their_times_and_keeps_the_extremes() {
         &mut actuals,
         9,
         ActualMetrics {
-            output_rows: 3,
             total_time_ns: 10,
             peak_mem_bytes: Some(8),
             total_time_max_ns: 120,
@@ -1630,7 +1630,6 @@ fn merging_operators_of_a_node_adds_their_times_and_keeps_the_extremes() {
     assert_eq!(
         actuals.get(&9).copied(),
         Some(ActualMetrics {
-            output_rows: 103,
             total_time_ns: 110,
             peak_mem_bytes: Some(64),
             total_time_max_ns: 120,
@@ -1643,3 +1642,5 @@ fn merging_operators_of_a_node_adds_their_times_and_keeps_the_extremes() {
         })
     );
 }
+
+mod node_rows;

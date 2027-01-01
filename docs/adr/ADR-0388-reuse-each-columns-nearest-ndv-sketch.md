@@ -5,6 +5,9 @@ domain: [provider-spi, sql-compiler]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0477
+    scope: "Ruling 5, which neither merged nor copied the sketch of a column whose type changed, and the compromise about gaps in that type check."
 partially-supersedes:
   - id: ADR-0080
     scope: "The relation between a metric's rows and the queried rows, and the rule that admits only an identical relation."

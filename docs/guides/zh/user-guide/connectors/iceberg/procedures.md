@@ -33,6 +33,12 @@ CALL orders_rest.system.unregister_table('sales', 'events');
 
 请求不带 `purgeRequested=true`，客户端不删除文件。服务不允许注销时语句失败。此过程独立于 `iceberg.register-table-procedure.enabled`。需要回收文件时参见 [REST 建表与删除](lifecycle.md#rest-建表与删除)。
 
+## S3 Tables 的限制
+
+以服务返回的最终表位置为准。例如 `s3://orders--table-s3` 是表桶根，普通桶中的同名子目录不触发这些限制。本机文件凭据和目录委派适用相同规则。
+
+写入表桶跳过扩展统计文件，`ANALYZE` 不受支持。需要客户端删除对象的 `expire_snapshots` 和 `remove_orphan_files` 在修改表之前就会被拒绝。请通过服务核实保留策略。REST 的 `DROP TABLE` 仍向目录请求 purge，拒绝时向调用者报错。
+
 ## 恢复与扩展统计
 
 以下两个表过程适用于可写的 Iceberg REST 普通表，不接受 WHERE。物化视图及其存储表、原生 Glue 和 HMS 不提供这两个过程。
@@ -64,9 +70,9 @@ SHOW STATS FOR lake.sales.orders;
 
 请与 ANALYZE 和写入错开。按快照号移除时，同一快照的新统计可能被一起移除。两个并发过程如果都列出同一份文件且均提交成功，可能各报 1，不能把计数相加当作已删除的物理文件数。
 
-## 登记与注销 Glue 基表
+## 登记与注销 Iceberg 基表
 
-这两个原生 Glue 过程接受 VARCHAR 参数，可全按位置或全按名称传递。先核对[停写与清理交接](lifecycle.md#交接-glue-基表)，再按实际名称、表根和最后确认的指针填写。以下两条命令分步执行。注销结果不明时暂停，不能继续登记。
+REST 和原生 Glue 接受 VARCHAR 参数，可全按位置或全按名称传递。先核对 [REST 交接](lifecycle.md#交接-rest-基表)或 [Glue 交接](lifecycle.md#交接-glue-基表)，再按实际名称、表根和最后确认的指针填写。以下两条命令分步执行。注销结果不明时暂停，不能继续登记。
 
 ```text
 CALL orders_native.system.unregister_table('sales', 'events')
@@ -81,6 +87,12 @@ CALL destination.system.register_table(
     table_location => 's3://warehouse/events',
     metadata_file_name => '00007-6db576dc-1111-4444-aaaa-1e04eb82c371.metadata.json',
     metadata_location => 's3://warehouse/events/metadata')
+```
+
+例如，源目录确认的完整路径为 `s3://warehouse/events/metadata/00007-6db576dc-1111-4444-aaaa-1e04eb82c371.metadata.json` 时，把最后一个斜杠前的目录和后面的文件名分开传入，如上例所示。两边都使用默认元数据目录，且确认没有未提交的高版本文件时，才考虑让接收方自动发现文件。
+
+```text
+CALL destination.system.register_table('sales', 'events', 's3://warehouse/events')
 ```
 
 - 注销要求执行过程和 DROP TABLE 权限，参数依次是 `schema_name`、`table_name`。只移除目录记录，保留元数据、快照和数据文件。关闭注册不影响注销。
@@ -108,7 +120,7 @@ ALTER TABLE lake.sales.orders_layout EXECUTE optimize(
 
 ### `add_files`
 
-必填 `location` 和 `format => 'PARQUET'`。`recursive_directory` 是文本，默认 `'fail'`，发现可见子目录文件即失败，`'true'` 递归纳入，`'false'` 跳过子目录。需启用过程，目标为非分区 V1 或 V2 的 main。按[文件登记条件](dml.md#登记已有-parquet-文件)核对字段 ID、路径、权限和当前快照中的存活记录。
+必填 `location` 和 `format => 'PARQUET'`。`recursive_directory` 是文本，默认 `'fail'`，发现可见子目录文件即失败，`'true'` 递归纳入，`'false'` 跳过子目录。需启用过程，目标为非分区 V1 或 V2 的 main。按[文件登记条件](dml.md#登记已有-parquet-文件)核对字段 ID 或名称映射、路径、权限和当前快照中的存活记录。表缺少映射时，成功的登记会同时安装映射，即使追加的文件数为零。
 
 登记把现有文件纳入表管理，调用前确认生产方已封存文件，且不与其他表共用清理路径。对照 `$files` 和数据行，失败后查每条候选路径再决定是否重新登记。不要直接删除已登记的对象。
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::catalog_config::{IcebergS3DeploymentInput, prepare_s3_deployment};
+use crate::catalog_config::{S3DeploymentInput, prepare_s3_deployment};
 use novarocks_fs::SecretValue;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -58,14 +58,16 @@ fn vended_requests_use_the_installed_region_without_local_credentials() {
     }
 }
 
-fn deployment(endpoint: Option<&str>) -> IcebergS3Deployment {
-    prepare_s3_deployment(IcebergS3DeploymentInput {
+fn deployment(endpoint: Option<&str>) -> S3Deployment {
+    prepare_s3_deployment(S3DeploymentInput {
         role: ClusterRole::Coordinator,
         enabled: true,
         vended: true,
+        rest_signing: false,
         endpoint,
         region: None,
         path_style_access: Some(true),
+        cross_region_access: None,
         protocol: None,
         auth_type: None,
         iam_role: None,
@@ -93,7 +95,7 @@ async fn check_region(runtime: &tokio::runtime::Runtime, case: &str) {
             storage.install_storage().await,
             Err(novarocks_aws::IdentityError::Region)
         ));
-        assert!(deployment_s3_endpoint(&storage).is_err());
+        assert!(storage.endpoint_config().is_err());
         assert_eq!(
             s3.into_std().unwrap().accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
@@ -103,12 +105,12 @@ async fn check_region(runtime: &tokio::runtime::Runtime, case: &str) {
     let mut default = deployment(None);
     default.install_storage().await.unwrap();
     assert_eq!(
-        deployment_s3_endpoint(&default).unwrap().endpoint,
+        default.endpoint_config().unwrap().endpoint,
         "https://s3.eu-west-1.amazonaws.com"
     );
     storage.install_storage().await.unwrap();
     assert!(storage.region().is_none());
-    assert!(storage.aws.is_none());
+    assert!(storage.material().is_err());
     let properties = CatalogProperties::new(
         vended_catalog_properties().handle().clone(),
         ConnectorName::parse("iceberg").unwrap(),

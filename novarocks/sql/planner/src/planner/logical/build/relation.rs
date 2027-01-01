@@ -650,6 +650,7 @@ pub(super) fn plan_set_operation_scoped(
         let ResolvedSetOp {
             kind,
             all,
+            corresponding: _,
             right_recursion_probe_depth,
             left,
             right,

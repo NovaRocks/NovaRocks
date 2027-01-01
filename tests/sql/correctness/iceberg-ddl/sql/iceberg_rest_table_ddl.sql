@@ -21,7 +21,7 @@
 -- - PARTITION BY one column
 -- - CREATE TABLE IF NOT EXISTS idempotency
 -- - DROP TABLE IF EXISTS idempotency
--- DESCRIBE result is the primary positive assertion.
+-- Rename preserves the schema and all existing rows.
 
 -- query 1
 -- @skip_result_check=true
@@ -57,9 +57,7 @@ CREATE TABLE IF NOT EXISTS ice_rest.iceberg_rest_tbl_db_${uuid0}.t_basic_${uuid0
 );
 
 -- query 5
--- Schema assertion for the basic table. standalone-server v1 does not
--- support DESCRIBE; LIMIT 0 produces the bound column headers without rows
--- and errors if any of the listed columns is missing.
+-- Bind the original columns before the rename.
 SELECT id, name, amount, d, ts
   FROM ice_rest.iceberg_rest_tbl_db_${uuid0}.t_basic_${uuid0}
   LIMIT 0;
@@ -72,17 +70,32 @@ SELECT id, region, amount
 
 -- query 7
 -- @skip_result_check=true
-DROP TABLE ice_rest.iceberg_rest_tbl_db_${uuid0}.t_basic_${uuid0};
+INSERT INTO ice_rest.iceberg_rest_tbl_db_${uuid0}.t_basic_${uuid0} (id, name) VALUES (7, 'before');
 
 -- query 8
 -- @skip_result_check=true
-DROP TABLE ice_rest.iceberg_rest_tbl_db_${uuid0}.t_part_${uuid0};
+ALTER TABLE ice_rest.iceberg_rest_tbl_db_${uuid0}.t_basic_${uuid0} RENAME TO ice_rest.iceberg_rest_tbl_db_${uuid0}.moved_${uuid0};
 
 -- query 9
+-- @skip_result_check=true
+ALTER TABLE IF EXISTS ice_rest.iceberg_rest_tbl_db_${uuid0}.t_basic_${uuid0} RENAME TO ice_rest.iceberg_rest_tbl_db_${uuid0}.skipped_${uuid0};
+
+-- query 10
+SELECT id, name FROM ice_rest.iceberg_rest_tbl_db_${uuid0}.moved_${uuid0};
+
+-- query 11
+-- @skip_result_check=true
+DROP TABLE ice_rest.iceberg_rest_tbl_db_${uuid0}.moved_${uuid0};
+
+-- query 12
+-- @skip_result_check=true
+DROP TABLE ice_rest.iceberg_rest_tbl_db_${uuid0}.t_part_${uuid0};
+
+-- query 13
 -- @skip_result_check=true
 -- IF EXISTS on an already-dropped table must be a no-op.
 DROP TABLE IF EXISTS ice_rest.iceberg_rest_tbl_db_${uuid0}.t_basic_${uuid0};
 
--- query 10
+-- query 14
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.iceberg_rest_tbl_db_${uuid0};

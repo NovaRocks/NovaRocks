@@ -36,6 +36,19 @@ The signed catalog request preserves delegated authorization in
 With `iceberg.rest-catalog.server-assigned-table-location-enabled=true`,
 a CTAS without a predetermined location can leave an empty table if loading fails.
 
+Set `iceberg.rest-catalog.vended-credentials-enabled=true` to use temporary
+file credentials with SigV4. Each role still needs an AWS identity to sign
+catalog requests. Only the grant for the selected table and path authorizes
+file access. A staged CTAS needs a credential endpoint that workers can use
+independently. If a published table lacks its initial grant, check its UUID,
+location and snapshots before retrying the load.
+
+Use an account ID for the Glue warehouse or, for an integrated table bucket,
+a catalog ID such as `123456789012:s3tablescatalog/orders-bucket`. Both use the
+Glue endpoint. Table buckets skip extended statistics on writes and reject
+ANALYZE, snapshot expiration and orphan removal. Verify object reclamation
+with the service. Live AWS acceptance is pending.
+
 ## Per-user catalog access
 
 Add these settings to a REST catalog with static storage credentials.
