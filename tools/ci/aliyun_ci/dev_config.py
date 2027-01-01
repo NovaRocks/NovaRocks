@@ -53,8 +53,13 @@ def read_public_key(path):
 
 def validate_development(data):
     data = dict(data)
+    storage_sha = None
     if 'work_disk' in data:
         disk = data.pop('work_disk')
+        if 'storage_sha' in data:
+            storage_sha = data.pop('storage_sha')
+            if not isinstance(storage_sha, str) or not re.fullmatch(r'[a-f0-9]{40}', storage_sha):
+                raise ValueError('storage_sha must be a complete Git commit')
         registry = data.pop('cargo_registry', 'aliyun')
         if registry not in dev_registry.CHOICES:
             raise ValueError('cargo_registry must be aliyun or crates-io')
@@ -148,5 +153,7 @@ def validate_development(data):
     data['launch_overrides'] = overrides
     if disk:
         data['work_disk'] = disk
+        if storage_sha is not None:
+            data['storage_sha'] = storage_sha
         data['cargo_registry'] = registry
     return DeploymentConfig(json.loads(json.dumps(data)))
