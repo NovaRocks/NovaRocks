@@ -25,7 +25,7 @@ use super::connector_mysql_actors::{
     ConnectorActor, connector_failure_receipt, finish_connector_operation,
     record_cancelled_proxy_read, unsigned_first, unsigned_pairs, unsigned_rows,
 };
-use super::declarations::{PAIMON_SUSPENDED, PREPARED_DATASET};
+use super::declarations::PREPARED_DATASET;
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioEnv, ScenarioFixture, ScenarioObservation};
@@ -87,6 +87,7 @@ struct ConnectorFixture {
     data_file_count: u64,
     row_count: u64,
     objects_sha256: String,
+    artifacts: BTreeMap<String, String>,
     #[serde(default)]
     rest_uri: Option<String>,
 }
@@ -96,6 +97,40 @@ struct CheckedFixture {
     connector: &'static str,
     facts: ConnectorFixture,
     manifest_sha256: String,
+}
+
+// A generic Paimon publication does not prove the planning file scale or
+// expected rows. Match the exact writer output before launching the roles.
+fn check_control(
+    connector: &str,
+    facts: &ConnectorFixture,
+    oracle: &serde_json::Value,
+) -> Result<()> {
+    if connector == "paimon" {
+        ensure!(
+            facts.database == "fixture"
+                && facts.table == "append_perf"
+                && facts
+                    .warehouse_uri
+                    .starts_with("s3://novarocks/fixtures/uea4a4/paimon/"),
+            "expected the task-private planning dataset"
+        );
+        let sample = &oracle[&facts.table];
+        ensure!(
+            sample["snapshot_id"] == facts.snapshot_id
+                && sample["schema_id"] == facts.schema_id
+                && facts.snapshot_id.as_u64().is_some_and(|n| n > 0)
+                && sample["data_file_count"] == facts.data_file_count
+                && sample["row_count"] == facts.row_count,
+            "Paimon planning facts differ from the independent writer"
+        );
+    } else {
+        ensure!(
+            oracle["row_count"] == facts.row_count,
+            "Iceberg planning row count differs from its oracle"
+        );
+    }
+    Ok(())
 }
 
 impl CheckedFixture {
@@ -161,6 +196,14 @@ impl CheckedFixture {
             connector != "iceberg" || facts.rest_uri.as_deref().is_some_and(|uri| !uri.is_empty()),
             "Iceberg fixture omitted REST Catalog endpoint"
         );
+        let oracle =
+            fs::read(root.join("oracle.json")).context("read independent connector answers")?;
+        ensure!(
+            facts.artifacts.get("oracle.json") == Some(&sha256(&oracle)),
+            "{connector} fixture oracle hash mismatch"
+        );
+        let oracle: serde_json::Value = serde_json::from_slice(&oracle)?;
+        check_control(connector, &facts, &oracle)?;
         let objects = fs::read(root.join("objects.json"))
             .with_context(|| format!("read {connector} fixture object inventory"))?;
         ensure!(
@@ -193,7 +236,7 @@ impl CheckedFixture {
 
     fn catalog(&self, slow: bool, s3_endpoint: &str) -> RoleCatalogFixture {
         if self.connector == "paimon" {
-            return super::paimon::dormant_paimon_catalog(
+            return super::paimon::static_paimon_catalog(
                 &self.catalog_name(slow),
                 &self.facts.warehouse_uri,
                 s3_endpoint,
@@ -417,7 +460,6 @@ impl Scenario for CatalogPlanningResponsibility {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_fixture(ScenarioFixture::PublishedDataset)
             .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
-            .with_pause(PAIMON_SUSPENDED)
             .with_heavy(PREPARED_DATASET)
             .with_environment(&PLANNING_INPUTS)
             .with_observation(ScenarioObservation::DuringExecution(
@@ -596,7 +638,6 @@ impl Scenario for CatalogPlanningNoFeQuota {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_fixture(ScenarioFixture::PublishedDataset)
             .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
-            .with_pause(PAIMON_SUSPENDED)
             .with_heavy(PREPARED_DATASET)
             .with_environment(&PLANNING_INPUTS)
             .with_observation(ScenarioObservation::DuringExecution(
@@ -725,7 +766,6 @@ impl Scenario for IcebergHeldReadCancellation {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_fixture(ScenarioFixture::PublishedDataset)
             .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
-            .with_pause(PAIMON_SUSPENDED)
             .with_heavy(PREPARED_DATASET)
             .with_environment(&PLANNING_INPUTS)
             .with_observation(ScenarioObservation::DuringExecution(
@@ -1274,7 +1314,6 @@ impl Scenario for CatalogPlanningSmoke {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_fixture(ScenarioFixture::PublishedDataset)
             .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
-            .with_pause(PAIMON_SUSPENDED)
             .with_heavy(PREPARED_DATASET)
             .with_environment(&PLANNING_INPUTS)
             .with_observation(ScenarioObservation::DuringExecution(
@@ -1369,7 +1408,6 @@ impl Scenario for ConnectorReadQueuedProgress {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_fixture(ScenarioFixture::PublishedDataset)
             .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
-            .with_pause(PAIMON_SUSPENDED)
             .with_heavy(PREPARED_DATASET)
             .with_environment(&PLANNING_INPUTS)
             .with_observation(ScenarioObservation::DuringExecution(
@@ -1574,6 +1612,24 @@ fn run_queued_connector(
 #[cfg(test)]
 mod participant_tests {
     use super::*;
+
+    #[test]
+    fn planning_requires_the_same_paimon_oracle_and_snapshot() {
+        let facts:super::ConnectorFixture=serde_json::from_value(serde_json::json!({
+            "schema_version":1, "fixture_kind":"uea4a4-paimon-performance-v1",
+            "warehouse_uri":"s3://novarocks/fixtures/uea4a4/paimon/env/sample-0123456789ab",
+            "database":"fixture","table":"append_perf","credential_name":"test","credential_generation":"one",
+            "s3_endpoint":"http://localhost:9000","region":"any","snapshot_id":16,"schema_id":0,
+            "row_count":512,"data_file_count":16,"objects_sha256":"sample","artifacts":{}
+        })).unwrap();
+        let mut oracle = serde_json::json!({"append_perf":{"row_count":512,"snapshot_id":16,"schema_id":0,"data_file_count":16}});
+        super::check_control("paimon", &facts, &oracle).unwrap();
+        for field in ["row_count", "snapshot_id", "schema_id", "data_file_count"] {
+            let saved = oracle["append_perf"][field].take();
+            assert!(super::check_control("paimon", &facts, &oracle).is_err());
+            oracle["append_perf"][field] = saved;
+        }
+    }
 
     #[test]
     fn participant_counts_are_required_even_while_another_is_busy() {
