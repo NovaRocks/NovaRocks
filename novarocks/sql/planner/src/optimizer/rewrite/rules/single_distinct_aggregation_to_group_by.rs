@@ -17,7 +17,7 @@
 
 //! Eliminate a shared DISTINCT input after pruning unused aggregate calls.
 
-// Design: ADR-0488 (docs/adr/ADR-0488-group-shared-distinct-inputs-before-ordinary-aggregation.md)
+// Design: ADR-0495 (docs/adr/ADR-0495-group-shared-distinct-inputs-before-ordinary-aggregation.md)
 
 use crate::binding::AggregateArgumentSource;
 use crate::compiler::SqlCompileError;

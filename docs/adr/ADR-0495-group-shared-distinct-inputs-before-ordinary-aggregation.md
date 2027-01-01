@@ -1,5 +1,5 @@
 ---
-id: ADR-0488
+id: ADR-0495
 title: "Group shared DISTINCT inputs before ordinary aggregation"
 domain: [sql-compiler]
 status: active
