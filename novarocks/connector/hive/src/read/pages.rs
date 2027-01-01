@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Projection is resolved against the original footer by name. The underlying
-//! decoder returns each physical root once in file order.
+//! Resolve against the original file. Decode each projected physical leaf
+//! once, then restore logical order and repeated assignments.
 use super::*;
-use arrow_array::{ArrayRef, Int32Array, RecordBatch};
+use arrow_array::{ArrayRef, Int32Array, new_null_array};
 use futures::{Stream, StreamExt, stream::BoxStream};
 use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorResourceClass};
 use novarocks_fs::{
     FileCancellation, FileFormat, FileIdentity, FileProjection, FileRangeService, FileReadRange,
-    FileReadRequest, FileReaderOptions, ParquetInterpretationPolicy, ReaderSizing,
-    open_footer_read, read_parquet_footer_async,
+    FileReadRequest, FileReaderOptions, ParquetInterpretationPolicy, ParquetLeafBatch,
+    ParquetLeafReader, ReaderSizing, read_parquet_footer_async,
 };
+use parquet::schema::types::SchemaDescriptor;
 use std::{
     collections::BTreeMap,
     num::NonZeroUsize,
@@ -18,13 +19,16 @@ use std::{
     sync::Mutex,
     task::{Context, Poll},
 };
+use temporal::Zone;
 
 pub(crate) struct Factory {
+    pub(crate) zone: Zone,
     pub(crate) options: FileReaderOptions,
     pub(crate) storage: Arc<RoleStorage>,
     pub(crate) service: Arc<FileRangeService>,
 }
 struct Provider {
+    zone: Zone,
     options: FileReaderOptions,
     storage: Arc<RoleStorage>,
     service: Arc<FileRangeService>,
@@ -38,6 +42,7 @@ impl TypedConnectorPageSourceProviderFactory<Runtime> for Factory {
         resources: ConnectorExecutionResources,
     ) -> Result<Arc<dyn TypedConnectorPageSourceProvider<Runtime>>, Error> {
         Ok(Arc::new(Provider {
+            zone: self.zone,
             options: self.options,
             storage: self.storage.clone(),
             service: self.service.clone(),
@@ -47,102 +52,113 @@ impl TypedConnectorPageSourceProviderFactory<Runtime> for Factory {
     }
 }
 
+struct Requested<'a> {
+    columns: &'a [FieldRead],
+    partition: Option<&'a partition::Selected>,
+    by_name: bool,
+    zone: Zone,
+}
+
 #[derive(Debug)]
 struct Projection {
-    roots: Vec<usize>,
+    leaves: Vec<usize>,
     output: Vec<Output>,
+    zone: Zone,
 }
 #[derive(Debug)]
 enum Output {
-    File(usize),
+    File(usize, scalar::Leaf),
+    Missing(DataType),
     Key(partition::Constant),
 }
 impl Projection {
-    fn bind(
-        schema: &Schema,
-        columns: &[FieldRead],
-        partition: Option<&partition::Selected>,
-    ) -> Result<Self, Error> {
+    fn bind(schema: &SchemaDescriptor, requested: Requested<'_>) -> Result<Self, Error> {
+        let roots = schema.root_schema().get_fields();
         let mut physical = BTreeMap::new();
-        for (i, field) in schema.fields().iter().enumerate() {
-            if physical.insert(field.name().to_lowercase(), i).is_some() {
-                return Err(Error::new(
-                    Kind::CorruptData,
-                    "Duplicate Hive Parquet field name",
-                ));
-            }
+        for i in 0..schema.num_columns() {
+            physical.entry(schema.get_column_root_idx(i)).or_insert(i);
         }
-        let mut requested = Vec::with_capacity(columns.len());
-        for c in columns {
-            if let PhysicalType::Partition(key) = c.ty {
-                let raw = partition
-                    .and_then(|p| p.values.get(&c.ordinal))
-                    .ok_or_else(invalid)?;
-                requested.push(Output::Key(key.prefill(raw)?));
+        let mut leaves = BTreeSet::new();
+        let mut output = Vec::with_capacity(requested.columns.len());
+        for field in requested.columns {
+            let target = match field.ty {
+                PhysicalType::Partition(key) => {
+                    let raw = requested
+                        .partition
+                        .and_then(|p| p.values.get(&field.ordinal))
+                        .ok_or_else(invalid)?;
+                    output.push(Output::Key(key.prefill(raw)?));
+                    continue;
+                }
+                PhysicalType::File(ty) => ty,
+            };
+            let root = if requested.by_name {
+                roots
+                    .iter()
+                    .position(|r| r.name() == field.name)
+                    .or_else(|| {
+                        roots
+                            .iter()
+                            .position(|r| r.name().to_lowercase() == field.name)
+                    })
+            } else {
+                (field.ordinal < roots.len()).then_some(field.ordinal)
+            };
+            let Some(root) = root else {
+                output.push(Output::Missing(crate::columns::layout(&target.kind()?)?));
                 continue;
+            };
+            let index = *physical
+                .get(&root)
+                .ok_or_else(|| bad_metadata("Empty Hive Parquet field"))?;
+            let leaf = schema.column(index);
+            if !roots[root].is_primitive() || leaf.max_rep_level() != 0 {
+                return Err(unavailable("Expected a scalar Hive Parquet field"));
             }
-            let &index = physical
-                .get(&c.name)
-                .ok_or_else(|| unavailable("Missing Hive Parquet column"))?;
-            let ty = schema.field(index).data_type();
-            if !matches!(
-                (c.ty, ty),
-                (PhysicalType::File(Scalar::Bigint), DataType::Int64)
-                    | (PhysicalType::File(Scalar::String), DataType::Utf8)
-            ) {
-                return Err(unavailable("Hive and Parquet column types differ"));
-            }
-            requested.push(Output::File(index));
+            let source = requested
+                .partition
+                .and_then(|p| p.sources.get(&field.ordinal))
+                .copied()
+                .unwrap_or(target);
+            let conversion = scalar::Leaf::bind(&leaf, source, target)?;
+            leaves.insert(index);
+            output.push(Output::File(index, conversion));
         }
-        let mut roots: Vec<_> = requested
-            .iter()
-            .filter_map(|o| match o {
-                Output::File(i) => Some(*i),
-                Output::Key(_) => None,
-            })
-            .collect();
-        roots.sort_unstable();
-        roots.dedup();
-        let output = requested
-            .into_iter()
-            .map(|o| match o {
-                Output::File(i) => Output::File(roots.binary_search(&i).expect("requested root")),
-                key => key,
-            })
-            .collect();
-        Ok(Self { roots, output })
+        let leaves = leaves.into_iter().collect::<Vec<_>>();
+        for slot in &mut output {
+            if let Output::File(i, _) = slot {
+                *i = leaves.binary_search(i).expect("requested leaf");
+            }
+        }
+        Ok(Self {
+            leaves,
+            output,
+            zone: requested.zone,
+        })
     }
     fn page(
         &self,
-        batch: &RecordBatch,
+        batch: &ParquetLeafBatch,
         resources: &ConnectorExecutionResources,
     ) -> Result<SourcePage, Error> {
         resources.checkpoint()?;
-        let rows = batch.num_rows();
-        let output: Vec<ArrayRef> = if self.output.is_empty() {
-            // SQL uses the internal non-null count channel. The decoder got no physical columns.
-            vec![Arc::new(Int32Array::from_value(1, rows))]
-        } else {
-            self.output
-                .iter()
-                .map(|slot| match slot {
-                    Output::File(i) => Ok(batch.column(*i).clone()),
-                    Output::Key(k) => k.repeat(rows),
-                })
-                .collect::<Result<_, Error>>()?
-        };
-        let bytes = if self.output.is_empty() {
-            output[0].get_array_memory_size()
-        } else {
-            batch.get_array_memory_size()
-                + self
-                    .output
-                    .iter()
-                    .zip(&output)
-                    .filter(|(slot, _)| matches!(slot, Output::Key(_)))
-                    .map(|(_, array)| array.get_array_memory_size())
-                    .sum::<usize>()
-        } as u64;
+        let rows = batch.rows;
+        let mut output: Vec<ArrayRef> = Vec::with_capacity(self.output.len().max(1));
+        if self.output.is_empty() {
+            output.push(Arc::new(Int32Array::from_value(1, rows)));
+        }
+        for slot in &self.output {
+            resources.checkpoint()?;
+            output.push(match slot {
+                Output::Key(key) => key.repeat(rows)?,
+                Output::Missing(ty) => new_null_array(ty, rows),
+                Output::File(index, leaf) => leaf.array(&batch.columns[*index], rows, self.zone)?,
+            });
+        }
+        let bytes = output
+            .iter()
+            .map(|a| a.get_array_memory_size() as u64)
+            .sum();
         let owner = resources.try_reserve(ConnectorResourceClass::ReaderOutput, bytes)?;
         SourcePage::try_new_accounted(rows, output, owner.into_output(bytes)?)
     }
@@ -158,7 +174,9 @@ struct Progress {
 // Keep metadata and the retained small-file input charged until this decoder
 // closes. Output allocations instead travel with the published SourcePage.
 struct Reader {
-    inner: novarocks_fs::AsyncFileBatchReader,
+    inner: ParquetLeafReader,
+    base_bytes: u64,
+    small: bool,
     projection: Projection,
     sizing: ReaderSizing,
     memory: novarocks_connector_api::connector::ConnectorResourceReservation,
@@ -170,8 +188,7 @@ impl Reader {
         range: FileReadRange,
         options: FileReaderOptions,
         context: novarocks_fs::FileReadContext,
-        columns: &[FieldRead],
-        partition: Option<&partition::Selected>,
+        requested: Requested<'_>,
         resources: &ConnectorExecutionResources,
     ) -> Result<Self, Error> {
         resources.checkpoint()?;
@@ -203,14 +220,12 @@ impl Reader {
         })
         .await?;
         memory.try_grow(footer.metadata().memory_size() as u64)?;
-        let projection = Projection::bind(footer.schema(), columns, partition)?;
-        let inner = open_footer_read(
-            footer,
-            FileProjection::RootIndices(projection.roots.clone()),
-            Arc::new([]),
-        )
-        .await?;
+        let projection =
+            Projection::bind(footer.metadata().file_metadata().schema_descr(), requested)?;
+        let inner = footer.open_leaves(projection.leaves.clone())?;
         Ok(Self {
+            base_bytes: memory.bytes(),
+            small: small > 0,
             inner,
             projection,
             sizing,
@@ -223,6 +238,17 @@ impl Reader {
         progress: &Mutex<Progress>,
     ) -> Result<Option<SourcePage>, Error> {
         resources.checkpoint()?;
+        if !self.small {
+            let wanted = self
+                .base_bytes
+                .saturating_add(self.inner.next_group_bytes());
+            if wanted > self.memory.bytes() {
+                self.memory.try_grow(wanted - self.memory.bytes())?
+            } else if wanted < self.memory.bytes() {
+                self.memory.shrink_to(wanted)?
+            }
+        }
+        progress.lock().expect("Hive stream progress").reader_bytes = self.memory.bytes();
         let next = self.inner.next_batch().await;
         let metrics = self.inner.metrics_snapshot();
         let mut p = progress.lock().expect("Hive stream progress");
@@ -230,21 +256,19 @@ impl Reader {
         p.metrics.completed_positions = metrics.rows_decoded;
         p.metrics.file = metrics.into();
         let Some(batch) = next? else {
-            self.inner.close()?;
             return Ok(None);
         };
-        if let Some(reader_batch_rows) = self.inner.reader_batch_rows()
-            && batch.batch.num_rows() != 0
-        {
+        if batch.rows != 0 {
+            let reader_batch_rows = self.inner.reader_batch_rows();
             p.first.get_or_insert(FileReaderFirstBatch {
                 max_read_rows: self.sizing.max_read_rows.get(),
                 max_read_bytes: self.sizing.max_read_bytes,
                 reader_batch_rows,
-                decoded_rows: batch.batch.num_rows(),
+                decoded_rows: batch.rows,
             });
         }
         drop(p);
-        self.projection.page(&batch.batch, resources).map(Some)
+        self.projection.page(&batch, resources).map(Some)
     }
 }
 struct Pages {
@@ -270,6 +294,8 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
         }
         let split = split.clone();
         let columns = table.columns.clone();
+        let by_name = table.by_name;
+        let zone = self.zone;
         let resources = self.resources.clone();
         let request = self.request.clone();
         let options = self.options;
@@ -288,7 +314,7 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
             let identity = FileIdentity::new(split.path, split.size, Some(split.modified_ms));
             let range = FileReadRange::bounded(split.start, split.length)?;
             let file = storage.open(&request, identity, &context.cancellation).await?;
-            let mut reader = Reader::open(file, range, options, context, &columns, split.partition.as_ref(), &resources).await?;
+            let mut reader = Reader::open(file, range, options, context, Requested {columns:&columns, partition:split.partition.as_ref(),by_name,zone}, &resources).await?;
             observed.lock().expect("Hive stream progress").reader_bytes = reader.memory.bytes();
             while let Some(page) = reader.next(&resources, &observed).await? {
                 yield page;

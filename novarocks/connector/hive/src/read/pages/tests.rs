@@ -2,12 +2,23 @@
 
 //! Check the projection against the unprojected file, before creating the decoder.
 use super::*;
+use arrow_array::RecordBatch;
+fn requested(columns: &[FieldRead]) -> Requested<'_> {
+    Requested {
+        columns,
+        partition: None,
+        by_name: true,
+        zone: Zone::UTC,
+    }
+}
 #[test]
 fn projected_roots_are_unique_and_output_order_is_preserved() {
-    let schema = Schema::new(vec![
-        Field::new("amount", DataType::Int64, true),
-        Field::new("NOTE", DataType::Utf8, true),
-    ]);
+    let schema = SchemaDescriptor::new(Arc::new(
+        parquet::schema::parser::parse_message_type(
+            "message orders {optional int64 amount; optional binary NOTE (UTF8);}",
+        )
+        .unwrap(),
+    ));
     let note = FieldRead {
         name: "note".into(),
         ordinal: 0,
@@ -18,23 +29,23 @@ fn projected_roots_are_unique_and_output_order_is_preserved() {
         ordinal: 1,
         ty: PhysicalType::File(Scalar::Bigint),
     };
-    let p = Projection::bind(&schema, &[note.clone(), amount.clone(), note], None).unwrap();
-    assert_eq!(p.roots, [0, 1]);
+    let p = Projection::bind(&schema, requested(&[note.clone(), amount.clone(), note])).unwrap();
+    assert_eq!(p.leaves, [0, 1]);
     assert!(matches!(
         p.output.as_slice(),
-        [Output::File(1), Output::File(0), Output::File(1)]
+        [Output::File(1, _), Output::File(0, _), Output::File(1, _)]
     ));
     assert!(
-        Projection::bind(&schema, &[], None)
+        Projection::bind(&schema, requested(&[]))
             .unwrap()
-            .roots
+            .leaves
             .is_empty()
     );
     let wrong = FieldRead {
-        ty: PhysicalType::File(Scalar::String),
+        ty: PhysicalType::File(Scalar::Boolean),
         ..amount
     };
-    assert!(Projection::bind(&schema, &[wrong], None).is_err());
+    assert!(Projection::bind(&schema, requested(&[wrong])).is_err());
 }
 
 use novarocks_connector_api::connector::{
@@ -170,8 +181,7 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
                 FileReadRange::bounded(start, len).unwrap(),
                 FileReaderOptions::default(),
                 cx.clone(),
-                &columns,
-                None,
+                requested(&columns),
                 &resources,
             )
             .await
@@ -235,8 +245,7 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
             FileReadRange::WholeFile,
             FileReaderOptions::default(),
             cx,
-            &[],
-            None,
+            requested(&[]),
             &resources
         )
         .await

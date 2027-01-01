@@ -4,7 +4,9 @@
 pub(crate) mod codec;
 pub(crate) mod pages;
 mod partition;
+mod scalar;
 mod splits;
+pub(crate) mod temporal;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -27,7 +29,6 @@ use novarocks_connector_types::{
     ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape, Constraint, PureConnectorCompileError,
 };
 use novarocks_hive_metastore::{Client, Storage};
-use novarocks_scalar_types::ValueKind;
 use novarocks_storage_deployment::RoleStorage;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -269,8 +270,7 @@ impl Table {
         for c in &self.columns {
             creation.work(1)?;
             let kind = match c.ty {
-                PhysicalType::File(ty) => ty.kind()?,
-                PhysicalType::Partition(key) => key.kind(),
+                PhysicalType::File(ty) | PhysicalType::Partition(ty) => ty.kind()?,
             };
             let (ty, binding) = typed(kind, creation)?;
             fields.push(creation.arc(Field::new(&c.name, ty, true))?);

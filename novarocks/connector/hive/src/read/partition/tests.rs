@@ -54,7 +54,7 @@ fn name_pruning_preserves_equivalent_spellings_and_decodes_each_segment_once() {
 }
 
 #[test]
-fn only_candidate_integers_treat_an_empty_value_as_zero() {
+fn candidate_and_prefilled_values_use_distinct_null_rules() {
     assert_eq!(
         KeyType::Bigint.candidate("").unwrap(),
         Some(Value::BigInt(0))
@@ -127,4 +127,43 @@ fn batch_growth_uses_candidate_count_even_when_every_name_is_filtered_out() {
             .collect::<Vec<_>>(),
         [3, 2, 1]
     );
+}
+
+#[test]
+fn declared_partition_values_preserve_exact_scale_width_and_millis() {
+    let decimal = KeyType::Decimal(5, 2);
+    for raw in ["-12.340BD", "-1234E-2", "-12.34"] {
+        assert_eq!(
+            decimal.candidate(raw).unwrap(),
+            Some(Value::Decimal {
+                precision: 5,
+                scale: 2,
+                unscaled: -1234
+            })
+        );
+    }
+    for raw in ["1000", "0.001", "1e1000", "1e-30", "-."] {
+        assert!(decimal.candidate(raw).is_err());
+    }
+    assert!(KeyType::Tinyint.candidate("128").is_err());
+    assert!(KeyType::Varchar(1).candidate("雪山").is_err());
+    assert_eq!(
+        KeyType::Char(1).candidate("雪  ").unwrap(),
+        Some(Value::Varchar("雪".into()))
+    );
+    let key = KeyType::bind("timestamp").unwrap();
+    let raw = "1969-12-31 23:59:59.999999999";
+    let column = key.prefill(raw).unwrap().repeat(2).unwrap();
+    assert_eq!(
+        column
+            .as_any()
+            .downcast_ref::<arrow_array::TimestampMicrosecondArray>()
+            .unwrap()
+            .values(),
+        &[-1000, -1000]
+    );
+    assert!(matches!(
+        key.candidate(raw).unwrap(),
+        Some(Value::Temporal { .. })
+    ));
 }

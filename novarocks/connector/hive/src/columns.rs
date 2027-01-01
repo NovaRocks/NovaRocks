@@ -217,18 +217,24 @@ impl Column {
     }
 }
 
-pub(crate) fn typed(
-    kind: ValueKind,
-    creation: &mut Creation<'_>,
-) -> Result<(DataType, FunctionValueType), Compile<Error>> {
+pub(crate) fn layout(kind: &ValueKind) -> Result<DataType, Error> {
     let invalid_type = || invalid("Invalid Hive value layout");
-    let ty = match &kind {
+    let ty = match kind {
         ValueKind::Scalar(t) => t.clone(),
         ValueKind::Temporal(t) => t.carrier(),
         kind => kind
             .ordinary_byte_execution_layout()
             .ok_or_else(invalid_type)?,
     };
+    Ok(ty)
+}
+
+pub(crate) fn typed(
+    kind: ValueKind,
+    creation: &mut Creation<'_>,
+) -> Result<(DataType, FunctionValueType), Compile<Error>> {
+    let invalid_type = || invalid("Invalid Hive value layout");
+    let ty = layout(&kind)?;
     creation.request(ValueTypeRef::storage_allocation_layout().map_err(|_| invalid_type())?)?;
     let value =
         ValueTypeRef::try_new(kind, true, creation.storage()).map_err(|_| invalid_type())?;

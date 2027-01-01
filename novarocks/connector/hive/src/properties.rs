@@ -65,6 +65,7 @@ const SCAN: &str = "hive.max-partitions-per-scan";
 const EAGER: &str = "hive.max-partitions-for-eager-load";
 const COMPACT: &str = "hive.domain-compaction-threshold";
 const CANONICAL: &str = "hive.metastore.thrift.assume-canonical-partition-keys";
+const ZONE: &str = "hive.parquet.time-zone";
 pub const NAMES: &str = "hive.parquet.use-column-names";
 pub const SESSION_NAMES: &str = "parquet_use_column_names";
 pub const PRECISION: &str = "hive.timestamp-precision";
@@ -453,6 +454,12 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
             "Refresh interval for the Hive catalog rules",
         ),
         property(
+            ZONE,
+            DefaultPolicy::DerivedByOwner("Local time zone of each node"),
+            false,
+            "Time zone for legacy INT96 and UTC-adjusted Parquet timestamps",
+        ),
+        property(
             NAMES,
             Trino("true"),
             false,
@@ -528,6 +535,7 @@ pub(crate) struct LoaderSettings {
 
 #[derive(Clone)]
 pub struct Config {
+    pub(crate) zone: crate::read::temporal::Zone,
     pub(crate) by_name: bool,
     pub(crate) loaders: LoaderSettings,
     pub(crate) files: FileSettings,
@@ -678,6 +686,7 @@ impl Config {
                 concurrency: positive(LOADERS, "64")?,
                 catalog_concurrency: positive(ITERATORS, "1000")?,
             },
+            zone: crate::read::temporal::Zone::parse(get(ZONE))?,
             by_name: flag(NAMES, "true")?,
             files: FileSettings {
                 recursive: flag(RECURSIVE, "false")?,
