@@ -172,3 +172,21 @@ impl Metastore {
         });
     }
 }
+
+impl<K: Hash + Eq, V> Cache<K, V> {
+    pub(super) fn clear(&self) {
+        self.entries.lock().expect("Hive metastore cache").clear();
+    }
+    pub(super) fn remove(&self, key: &K) {
+        self.entries
+            .lock()
+            .expect("Hive metastore cache")
+            .remove(key);
+    }
+    pub(super) fn invalidate(&self, remove: impl Fn(&K) -> bool) {
+        self.entries
+            .lock()
+            .expect("Hive metastore cache")
+            .retain_with_order(|key, _| !remove(key));
+    }
+}

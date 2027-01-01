@@ -7,6 +7,8 @@ fn keep_missing<T>(enabled: bool) -> impl Fn(&Option<T>) -> bool {
     move |value| enabled || value.is_some()
 }
 
+type Details = Option<BTreeMap<String, Option<Partition>>>;
+
 impl Metastore {
     pub(super) async fn one<
         K: Hash + Eq + Clone + Send + 'static,
@@ -18,7 +20,7 @@ impl Metastore {
         key: K,
         cache: fn(&Layer) -> &Cache<K, V>,
         keep: impl Fn(&V) -> bool + Send + 'static,
-        load: impl Fn(Arc<Client>, Context, K) -> F + Send + 'static,
+        load: impl FnOnce(Arc<Client>, Context, K) -> F + Send + 'static,
     ) -> Result<V> {
         ctx.check_active()?;
         if ctx.fresh_catalog_observation_required() {
@@ -160,15 +162,27 @@ impl Metastore {
         db: &str,
         name: &str,
         names: &[String],
-    ) -> Result<Option<BTreeMap<String, Option<Partition>>>> {
+    ) -> Result<Details> {
+        self.read_partitions(ctx, Relation::new(db, name), names, |needed| async move {
+            Ok(self
+                .client
+                .partitions_by_names(ctx, db, name, &needed)
+                .await?)
+        })
+        .await
+    }
+    pub(super) async fn read_partitions<F: Future<Output = Result<Details>>>(
+        &self,
+        ctx: &Context,
+        table: Relation,
+        names: &[String],
+        load: impl FnOnce(Vec<String>) -> F,
+    ) -> Result<Details> {
         ctx.check_active()?;
         if ctx.fresh_catalog_observation_required() {
-            return Ok(self
-                .client
-                .partitions_by_names(ctx, db, name, names)
-                .await?);
+            return load(names.to_vec()).await;
         }
-        let table = Relation::new(db, name);
+
         let query = self.query(ctx);
         let mut result = BTreeMap::new();
         let mut pending = Vec::new();
@@ -189,11 +203,7 @@ impl Metastore {
             }
         }
         if !needed.is_empty() {
-            let Some(loaded) = self
-                .client
-                .partitions_by_names(ctx, db, name, &needed)
-                .await?
-            else {
+            let Some(loaded) = load(needed.clone()).await? else {
                 return Ok(None);
             };
             ctx.check_active()?;

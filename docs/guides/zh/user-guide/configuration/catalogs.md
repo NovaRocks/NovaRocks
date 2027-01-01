@@ -99,6 +99,20 @@ GROUP BY ds;
 
 列出表名不代表可以扫描事务表、视图或其他格式的表。Hive 目录不开放写入。读取 Iceberg 表请按下节配置 Iceberg Connector。
 
+### 控制 HMS 元数据的可见时间
+
+默认情况下，新语句重新取得 HMS 的表和分区信息。同一语句的请求可复用已经读取的结果。若要减少频繁访问同一张表的开销，可以在该 Hive 目录的角色配置中加入以下设置。
+
+```properties
+hive.metastore-cache-ttl=1m
+hive.metastore-cache.cache-missing=false
+hive.metastore-refresh-interval=20s
+```
+
+假设协调器在 10:00:00 读取了表定义，外部程序在 10:00:05 添加了一列。10:00:25 的首次回访仍可读到旧定义，同时触发刷新。刷新成功后，新语句可以看到新列。如果刷新失败，原条目在 10:01:00 到期，下次访问重新读取。上例不在语句之间保留明确的表不存在结果。已经缓存的表名清单仍按自己的有效期更新。
+
+缓存只在当前协调器的这一份目录实例内生效。访问相同 HMS 的另一个目录单独缓存，每次访问仍要授权。表、分区、列统计和名称清单分别更新，不能依靠它们获得同一时刻的快照。统计有效期独立配置。详见[缓存设置](connector-keys.md#hivemetastore-cache-ttl)。
+
 ## 选择 Iceberg Catalog 类型
 
 遇到 `iceberg.catalog.type` 报错时，先核对定义的位置和类型。静态角色文件与开发用 SQL 对 Hive Metastore 使用不同的拼写。

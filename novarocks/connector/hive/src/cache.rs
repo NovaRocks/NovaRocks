@@ -178,3 +178,47 @@ impl Metastore {
 
 #[cfg(test)]
 mod tests;
+
+impl Metastore {
+    /// Clear this installation only. Already delivered observations still
+    /// belong to their readers, including an original request in flight.
+    pub fn invalidate_all(&self) {
+        let c = &self.shared;
+        c.databases.clear();
+        c.database.clear();
+        c.tables.clear();
+        c.table.clear();
+        c.searches.clear();
+        c.filters.clear();
+        c.partitions.clear();
+        c.table_stats.clear();
+        c.partition_stats.clear();
+    }
+
+    pub fn invalidate_table(&self, db: &str, name: &str) {
+        let table = Relation::new(db, name);
+        let c = &self.shared;
+        c.table.remove(&table);
+        c.table_stats.remove(&table);
+        c.tables.remove(&table.0);
+        c.searches.clear();
+        self.invalidate_partitions(&table, None);
+    }
+
+    /// Match the original name carried by the holder. A by-value lookup
+    /// does not know the metastore's partition-name spelling.
+    pub fn invalidate_partition(&self, db: &str, name: &str, partition: &str) {
+        self.invalidate_partitions(&Relation::new(db, name), Some(partition));
+    }
+
+    fn invalidate_partitions(&self, table: &Relation, partition: Option<&str>) {
+        let selected = |k: &PartitionKey| {
+            &k.table == table && partition.is_none_or(|name| k.name.as_deref() == Some(name))
+        };
+        self.shared
+            .filters
+            .invalidate(|filter| &filter.table == table);
+        self.shared.partitions.invalidate(selected);
+        self.shared.partition_stats.invalidate(selected);
+    }
+}

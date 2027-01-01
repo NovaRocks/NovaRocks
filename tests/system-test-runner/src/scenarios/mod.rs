@@ -34,6 +34,7 @@ mod glue_native_publication;
 mod hive_catalog_discovery;
 mod hive_file_discovery;
 mod hive_hms;
+mod hive_hms_cache;
 mod hive_hms_failover;
 mod hive_hms_protocol;
 mod hive_iceberg_fixture;
@@ -214,6 +215,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<hive_file_discovery::HiveFileDiscovery>::default());
     scenarios.push(Box::<hive_incremental_splits::HiveIncrementalSplits>::default());
     scenarios.push(Box::<hive_split_pressure::HiveSplitPressure>::default());
+    scenarios.push(Box::<hive_hms_cache::HiveHmsCache>::default());
     scenarios.push(Box::<hive_nested_projection::HiveNestedProjection>::default());
     scenarios.push(Box::<hive_temporal_files::HiveTemporalFiles>::default());
     scenarios.push(Box::<hive_parquet_scan::HiveParquetScan>::default());

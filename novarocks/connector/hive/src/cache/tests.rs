@@ -371,3 +371,45 @@ fn eviction_preserves_recent_access_and_never_reinserts_an_old_load() {
     assert_eq!(c.slot(&1).get(), Some(&"one"));
     assert_eq!(c.slot(&2).get(), None);
 }
+
+#[tokio::test(start_paused = true)]
+async fn background_capacity_is_local_and_unloading_aborts_the_original_read() {
+    let m = store(
+        1,
+        &[
+            ("hive.metastore-cache-ttl", "1m"),
+            ("hive.metastore-refresh-interval", "1s"),
+            ("hive.metastore-refresh-max-threads", "1"),
+        ],
+    );
+    let original = m.shared.databases.slot(&());
+    original.publish(vec!["old".into()]);
+    let other = m.shared.tables.slot(&"sales".into());
+    other.publish(vec![]);
+    advance(Duration::from_secs(1)).await;
+    let (started, entered) = tokio::sync::oneshot::channel();
+    let (lifetime, exited) = tokio::sync::oneshot::channel::<()>();
+    m.refresh(
+        |l| &l.databases,
+        &(),
+        &original,
+        move |_, _| async move {
+            let _lifetime = lifetime;
+            started.send(()).unwrap();
+            std::future::pending().await
+        },
+    );
+    entered.await.unwrap();
+    m.refresh(
+        |l| &l.tables,
+        &"sales".to_string(),
+        &other,
+        |_, _| async { panic!("refresh capacity exhausted") },
+    );
+    assert_eq!(m.refreshes.lock().unwrap().len(), 1);
+    assert_eq!(databases(&m, &context(), "new").await, ["old"]);
+    drop(m);
+    assert!(exited.await.is_err());
+}
+
+mod invalidation;
