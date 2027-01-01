@@ -23,11 +23,30 @@ use novarocks_fs::{
     normalize_s3_endpoint,
 };
 
-use super::IcebergEcsStorageScopes;
+use novarocks_fs::{AliyunEcsStorageScope, FileError, FileResult, ObjectStoreEndpointConfig};
+mod access;
+pub use access::{RoleStorage, S3Material};
+pub const S3_AUTH_TYPES: &[&str] = &["DEFAULT", "IAM_ROLE", "WEB_IDENTITY", "ANONYMOUS"];
+
+/// The canonical scopes covered by the declaration for each consumer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EcsStorageScopes {
+    pub metadata: AliyunEcsStorageScope,
+    pub data: AliyunEcsStorageScope,
+}
+
+impl EcsStorageScopes {
+    pub fn for_role(&self, role: ClusterRole) -> &AliyunEcsStorageScope {
+        match role {
+            ClusterRole::Coordinator => &self.metadata,
+            ClusterRole::Worker => &self.data,
+        }
+    }
+}
 
 /// The role's declared S3 settings. No environment or network access occurs
 /// here. ECS declaration and signing share the preflighted scope objects.
-pub struct IcebergS3DeploymentInput<'a> {
+pub struct S3DeploymentInput<'a> {
     pub role: ClusterRole,
     pub enabled: bool,
     pub vended: bool,
@@ -35,6 +54,7 @@ pub struct IcebergS3DeploymentInput<'a> {
     pub endpoint: Option<&'a str>,
     pub region: Option<&'a str>,
     pub protocol: Option<&'a str>,
+    pub cross_region_access: Option<bool>,
     pub path_style_access: Option<bool>,
     pub auth_type: Option<&'a str>,
     pub iam_role: Option<&'a str>,
@@ -47,25 +67,26 @@ pub struct IcebergS3DeploymentInput<'a> {
     pub session_token: Option<&'a str>,
     pub credential_source: Option<&'a str>,
     pub role_name: Option<&'a str>,
-    pub ecs_scopes: Option<&'a IcebergEcsStorageScopes>,
+    pub ecs_scopes: Option<&'a EcsStorageScopes>,
 }
 
 /// Process-local settings for an enabled S3 filesystem. An absent endpoint
 /// remains absent until the admitted connector selects an actual endpoint.
 #[derive(Clone)]
-pub struct IcebergS3Deployment {
+pub struct S3Deployment {
     role: ClusterRole,
     endpoint: Option<String>,
     region: Option<String>,
     resolved_region: Option<novarocks_aws::Region>,
     protocol: ObjectStoreProtocol,
+    cross_region_access: bool,
     path_style_access: bool,
-    authority: IcebergS3DeploymentAuthority,
+    authority: S3DeploymentAuthority,
     pub(crate) aws: Option<std::sync::Arc<dyn novarocks_fs::AwsSigningProvider>>,
 }
 
 #[derive(Clone)]
-pub enum IcebergS3DeploymentAuthority {
+pub enum S3DeploymentAuthority {
     /// Native OSS without a configured signing source.
     Unbound,
     DefaultChain,
@@ -84,12 +105,12 @@ pub enum IcebergS3DeploymentAuthority {
     Vended,
 }
 
-impl IcebergS3Deployment {
+impl S3Deployment {
     // Design: ADR-0453 (docs/adr/ADR-0453-install-aws-storage-identities-per-role.md)
     /// Called on the role runtime before publishing the catalog. Previews
     /// only parse the declaration and never inspect AWS environment or IMDS.
     pub async fn install_storage(&mut self) -> Result<(), novarocks_aws::IdentityError> {
-        use IcebergS3DeploymentAuthority as Auth;
+        use S3DeploymentAuthority as Auth;
         use novarocks_aws::{AssumeRole, AwsIdentity, Credentials, Region};
 
         if self.protocol != ObjectStoreProtocol::S3 {
@@ -167,18 +188,18 @@ impl IcebergS3Deployment {
         self.path_style_access
     }
 
-    pub fn authority(&self) -> &IcebergS3DeploymentAuthority {
+    pub fn authority(&self) -> &S3DeploymentAuthority {
         &self.authority
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct IcebergS3DeploymentError {
+pub struct S3DeploymentError {
     property: &'static str,
     reason: &'static str,
 }
 
-impl IcebergS3DeploymentError {
+impl S3DeploymentError {
     fn new(property: &'static str, reason: &'static str) -> Self {
         Self { property, reason }
     }
@@ -188,18 +209,18 @@ impl IcebergS3DeploymentError {
     }
 }
 
-impl fmt::Display for IcebergS3DeploymentError {
+impl fmt::Display for S3DeploymentError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}: {}", self.property, self.reason)
     }
 }
 
-impl std::error::Error for IcebergS3DeploymentError {}
+impl std::error::Error for S3DeploymentError {}
 
 pub fn prepare_s3_deployment(
-    input: IcebergS3DeploymentInput<'_>,
-) -> Result<Option<IcebergS3Deployment>, IcebergS3DeploymentError> {
-    use IcebergS3DeploymentError as Error;
+    input: S3DeploymentInput<'_>,
+) -> Result<Option<S3Deployment>, S3DeploymentError> {
+    use S3DeploymentError as Error;
     const SOURCE: &str = "s3.credential-source";
     const VENDING: &str = "iceberg.rest-catalog.vended-credentials-enabled";
     const ACCESS: &str = "s3.aws-access-key";
@@ -243,6 +264,7 @@ pub fn prepare_s3_deployment(
             .or_else(|| input.endpoint.map(|_| "s3.endpoint"))
             .or_else(|| input.region.map(|_| "s3.region"))
             .or_else(|| input.protocol.map(|_| PROTOCOL))
+            .or_else(|| input.cross_region_access.map(|_| "s3.cross-region-access"))
             .or_else(|| input.path_style_access.map(|_| "s3.path-style-access"));
         if let Some(key) = specified {
             return Err(Error::new(key, "requires fs.s3.enabled=true"));
@@ -270,16 +292,20 @@ pub fn prepare_s3_deployment(
         Some(_) => return Err(Error::new(PROTOCOL, "requires s3 or oss")),
     };
 
-    let auth = novarocks_config_value::parse_enum(
-        input.auth_type.unwrap_or("DEFAULT"),
-        super::declarations::S3_AUTH_TYPES,
-    )
-    .map_err(|_| {
-        Error::new(
-            "s3.auth-type",
-            "requires DEFAULT, IAM_ROLE, WEB_IDENTITY or ANONYMOUS",
-        )
-    })?;
+    if protocol == ObjectStoreProtocol::Oss && input.cross_region_access == Some(true) {
+        return Err(Error::new(
+            "s3.cross-region-access",
+            "requires the S3 protocol",
+        ));
+    }
+    let auth =
+        novarocks_config_value::parse_enum(input.auth_type.unwrap_or("DEFAULT"), S3_AUTH_TYPES)
+            .map_err(|_| {
+                Error::new(
+                    "s3.auth-type",
+                    "requires DEFAULT, IAM_ROLE, WEB_IDENTITY or ANONYMOUS",
+                )
+            })?;
     if (auth == "IAM_ROLE") != input.iam_role.is_some() {
         return Err(Error::new(
             "s3.iam-role",
@@ -324,7 +350,7 @@ pub fn prepare_s3_deployment(
             if let Some(key) = role_setting {
                 return Err(Error::new(key, "conflicts with REST credential vending"));
             }
-            IcebergS3DeploymentAuthority::Vended
+            S3DeploymentAuthority::Vended
         }
         (false, Some("aliyun-ecs-ram-role"), None) => {
             let role_name = input
@@ -340,7 +366,7 @@ pub fn prepare_s3_deployment(
                 .clone();
             let credentials = AliyunEcsRamRoleConfig::with_scope(role_name, scope)
                 .map_err(|_| Error::new(ROLE, "requires a valid ECS RAM role name"))?;
-            IcebergS3DeploymentAuthority::Ecs(credentials)
+            S3DeploymentAuthority::Ecs(credentials)
         }
         (false, Some("aliyun-ecs-ram-role"), Some(key)) => {
             return Err(Error::new(key, "conflicts with the ECS RAM role"));
@@ -370,7 +396,7 @@ pub fn prepare_s3_deployment(
             } else {
                 None
             };
-            use IcebergS3DeploymentAuthority as Authority;
+            use S3DeploymentAuthority as Authority;
             match (auth, input.iam_role, base) {
                 ("IAM_ROLE", Some(arn), base) => Authority::AssumeRole {
                     arn: arn.to_owned(),
@@ -417,23 +443,24 @@ pub fn prepare_s3_deployment(
             }
         })
         .transpose()?;
-    Ok(Some(IcebergS3Deployment {
+    Ok(Some(S3Deployment {
         role: input.role,
         endpoint,
         region,
         resolved_region: None,
         protocol,
+        cross_region_access: input.cross_region_access.unwrap_or(false),
         path_style_access: input.path_style_access.unwrap_or(false),
         authority,
         aws: None,
     }))
 }
 
-fn secret(input: Option<&str>, key: &'static str) -> Result<SecretValue, IcebergS3DeploymentError> {
+fn secret(input: Option<&str>, key: &'static str) -> Result<SecretValue, S3DeploymentError> {
     input
         .filter(|text| !text.trim().is_empty())
         .map(SecretValue::new)
-        .ok_or(IcebergS3DeploymentError::new(
+        .ok_or(S3DeploymentError::new(
             key,
             "requires a nonempty value when configuring static S3 credentials",
         ))
@@ -456,6 +483,28 @@ impl novarocks_fs::AwsSigningProvider for S3Provider {
                 access_key_secret: SecretValue::new(value.secret_access_key()),
                 session_token: value.session_token().map(SecretValue::new),
             })
+        })
+    }
+}
+impl S3Deployment {
+    pub fn endpoint_config(&self) -> FileResult<ObjectStoreEndpointConfig> {
+        let region = self
+            .signing_region()
+            .ok_or_else(|| FileError::invalid("S3 region is unresolved"))?;
+        let endpoint = match self.endpoint() {
+            Some(endpoint) => endpoint.to_owned(),
+            None => novarocks_fs::regional_s3_endpoint(region)?,
+        };
+        Ok(ObjectStoreEndpointConfig {
+            endpoint,
+            enable_path_style_access: Some(self.path_style_access()),
+            protocol: self.protocol(),
+            region: Some(region.to_owned()),
+            retry_max_times: None,
+            retry_min_delay_ms: None,
+            retry_max_delay_ms: None,
+            timeout_ms: None,
+            io_timeout_ms: None,
         })
     }
 }

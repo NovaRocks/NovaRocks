@@ -72,7 +72,7 @@ pub struct IcebergControlCatalogDeployment {
     pub access_control: Arc<dyn novarocks_access_control::ConnectorAccessControl>,
     pub configuration: crate::catalog_config::IcebergCatalogConfiguration,
     pub rest_access: Option<crate::catalog_config::IcebergRestDeploymentAccess>,
-    pub storage: Option<crate::catalog_config::IcebergS3Deployment>,
+    pub storage: Option<crate::catalog_config::S3Deployment>,
 }
 
 impl IcebergControlRoleBindingFactory {
@@ -406,7 +406,7 @@ pub struct IcebergExecutionRoleBindingFactory {
 #[derive(Clone)]
 pub struct IcebergExecutionCatalogDeployment {
     pub cache: IcebergCacheConfig,
-    pub storage: Option<crate::catalog_config::IcebergS3Deployment>,
+    pub storage: Option<crate::catalog_config::S3Deployment>,
     pub parquet_use_column_index: bool,
 }
 

@@ -5302,6 +5302,7 @@ dependencies = [
  "novarocks-rpc-codec",
  "novarocks-scalar-types",
  "novarocks-sql-parser",
+ "novarocks-storage-deployment",
  "novarocks-value-arrays",
  "opendal",
  "ordered-float 4.6.0",
@@ -5990,6 +5991,7 @@ dependencies = [
  "novarocks-secret",
  "novarocks-sql",
  "novarocks-sql-testkit",
+ "novarocks-storage-deployment",
  "novarocks-trino-http",
  "novarocks-web-ui",
  "novarocks-worker",
@@ -6197,6 +6199,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-storage-deployment"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "novarocks-aws",
+ "novarocks-cluster-types",
+ "novarocks-config-value",
+ "novarocks-connector-api",
+ "novarocks-connector-types",
+ "novarocks-fs",
+ "novarocks-resource-api",
+ "novarocks-scalar-types",
+ "sha2 0.10.9",
+ "tokio",
+]
+
+[[package]]
 name = "novarocks-string-functions"
 version = "0.1.0"
 dependencies = [
@@ -6277,6 +6296,7 @@ dependencies = [
  "novarocks-rpc-trust",
  "novarocks-scalar-types",
  "novarocks-secret",
+ "novarocks-storage-deployment",
  "novarocks-test-functional-catalog",
  "novarocks-test-support",
  "novarocks-test-trino-client",

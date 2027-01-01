@@ -1,0 +1,30 @@
+[package]
+name = "novarocks-storage-deployment"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+futures.workspace = true
+novarocks-aws.workspace = true
+novarocks-cluster-types.workspace = true
+novarocks-config-value.workspace = true
+novarocks-connector-api.workspace = true
+novarocks-connector-types.workspace = true
+novarocks-fs.workspace = true
+novarocks-scalar-types.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+novarocks-resource-api.workspace = true
+tokio = { workspace = true, features = ["macros","rt-multi-thread","net","io-util"] }
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []

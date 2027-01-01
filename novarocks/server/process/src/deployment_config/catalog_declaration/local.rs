@@ -49,7 +49,7 @@ pub struct IcebergRoleInputs {
     vended: bool,
     properties: BTreeMap<String, LocalProperty>,
     not_applied: BTreeMap<String, RuntimeState>,
-    ecs_scopes: Option<IcebergEcsStorageScopes>,
+    ecs_scopes: Option<EcsStorageScopes>,
     credential_origins: IcebergRestCredentialOrigins,
 }
 
@@ -58,7 +58,7 @@ impl IcebergRoleInputs {
         &self.handle
     }
 
-    pub fn ecs_scopes(&self) -> Option<&IcebergEcsStorageScopes> {
+    pub fn ecs_scopes(&self) -> Option<&EcsStorageScopes> {
         self.ecs_scopes.as_ref()
     }
 
