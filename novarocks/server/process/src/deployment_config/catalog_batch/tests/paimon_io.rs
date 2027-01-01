@@ -135,7 +135,11 @@ async fn isolated_role() {
     let prefix = std::env::var("NOVA_PAI2_PREFIX").unwrap();
     let signal = std::path::PathBuf::from(std::env::var_os("NOVA_PAI2_SIGNAL").unwrap());
     let replay = role.starts_with("split-");
-    let warehouse = if replay {std::env::var("NOVA_PAI2_WAREHOUSE").unwrap()} else {format!("s3://novarocks/{prefix}")};
+    let warehouse = if replay {
+        std::env::var("NOVA_PAI2_WAREHOUSE").unwrap()
+    } else {
+        format!("s3://novarocks/{prefix}")
+    };
     let path = format!("{warehouse}/data");
     let is_fe = role == "fe" || role == "split-fe";
     let cache = role == "be";
@@ -213,7 +217,15 @@ async fn isolated_role() {
         .unwrap();
     let installation = configuration.installation().unwrap();
     if replay {
-        super::paimon_split::exercise(&role,&prefix,&signal,handle,installation,service.as_ref()).await;
+        super::paimon_split::exercise(
+            &role,
+            &prefix,
+            &signal,
+            handle,
+            installation,
+            service.as_ref(),
+        )
+        .await;
         return;
     }
     let meter = ConnectorIoBytes::default();
