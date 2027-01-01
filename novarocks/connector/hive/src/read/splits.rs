@@ -95,6 +95,8 @@ fn length(remaining: u64, bound: u64) -> u64 {
         bound
     }
 }
+mod cache;
+pub(crate) use cache::DirectoryCache;
 mod listing;
 mod queue;
 use queue::Queue;
@@ -323,9 +325,13 @@ fn directory<'a>(
             None => table.directory.as_ref().ok_or_else(invalid)?,
         };
         let splittable = selected.as_ref().map_or(table.splittable, |part|part.splittable);
+        let source = table.source.as_ref().ok_or_else(invalid)?;
         let mut entries = match directory {
-            Directory::Data(root) => listing::files(listing, request, root, table.recursive, ignore_absent, stop),
-            Directory::Symlink(root) => symlink::files(listing, request, root, stop),
+            Directory::Data(root) => {
+                let _slot = listing.acquire(stop).await?;
+                listing::files(listing, request, source, root, table.recursive, ignore_absent, stop).await?.entries
+            }
+            Directory::Symlink(root) => symlink::files(listing, request, source, root, stop),
         };
         loop {
             let slot = listing.acquire(stop).await?;

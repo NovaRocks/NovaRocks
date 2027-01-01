@@ -72,6 +72,7 @@ pub(crate) struct Catalog {
     pub(crate) key: LocalConnectorBindingKey,
     pub(crate) runtime: ConnectorControlRuntimeId,
     pub(crate) client: Arc<Metastore>,
+    pub(crate) file_cache: Arc<crate::read::DirectoryCache>,
     pub(crate) row_projection: bool,
     pub(crate) by_name: bool,
     pub(crate) precision: &'static str,
@@ -179,6 +180,10 @@ impl ConnectorCatalogControlFactory for Factory {
                 .cloned()
                 .ok_or_else(|| invalid_definition("Missing Hive catalog policy"))?;
             let catalog = Arc::new(Catalog {
+                file_cache: Arc::new(crate::read::DirectoryCache::new(
+                    runtime,
+                    config.file_cache.clone(),
+                )),
                 recursive: config.files.recursive,
                 partitions: config.partitions,
                 key: LocalConnectorBindingKey {
@@ -205,6 +210,7 @@ impl ConnectorCatalogControlFactory for Factory {
                     slots: tokio::sync::Semaphore::new(config.loaders.catalog_concurrency),
                     settings: config.files,
                     client: catalog.client.clone(),
+                    file_cache: catalog.file_cache.clone(),
                     storage: storage.clone(),
                     runtime: this
                         .listing_runtime

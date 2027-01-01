@@ -180,3 +180,52 @@ fn metastore_cache_defaults_inherit_per_object_and_validate_on_both_roles() {
         }
     }
 }
+
+#[test]
+fn file_status_sharing_is_opt_in_with_explicit_exclusions() {
+    let mut values = BTreeMap::from([(
+        "hive.metastore.uri".into(),
+        "thrift://localhost:9083".into(),
+    )]);
+    let parse = |v: &BTreeMap<String, String>| Config::parse(v, true).unwrap().file_cache;
+    let defaults = parse(&values);
+    assert_eq!(defaults.ttl, std::time::Duration::from_secs(60));
+    assert_eq!(
+        (defaults.shared_bytes, defaults.query_bytes),
+        (1 << 30, 100 << 20)
+    );
+    assert!(!defaults.enabled("sales", "items"));
+    values.insert(FILE_TABLES.into(), "sales.*, archive.events, ".into());
+    values.insert(FILE_EXCLUDED.into(), "sales.returns, disabled.*".into());
+    let list = parse(&values);
+    assert!(list.enabled("sales", "items") && list.enabled("archive", "events"));
+    assert!(!list.enabled("sales", "returns") && !list.enabled("archive", "customers"));
+    values.insert(FILE_TABLES.into(), "*".into());
+    assert!(parse(&values).enabled("archive", "customers"));
+    assert!(!parse(&values).enabled("disabled", "customers"));
+    for (key, text) in [
+        (FILE_TABLES, "items"),
+        (FILE_EXCLUDED, "sales.items.sub"),
+        (FILE_TTL, "-1m"),
+        (QUERY_FILE_BYTES, "zero"),
+        (FILE_COUNT, "-1"),
+        (QUERY_FILE_COUNT, "9223372036854775807"),
+    ] {
+        let mut bad = values.clone();
+        bad.insert(key.into(), text.into());
+        assert!(Config::parse(&bad, false).is_err(), "{key}={text}");
+    }
+    values.insert(FILE_COUNT.into(), "3".into());
+    values.insert(QUERY_FILE_COUNT.into(), "4".into());
+    let old = parse(&values);
+    assert_eq!((old.shared_bytes, old.query_bytes), (3072, 4096));
+    values.insert(FILE_BYTES.into(), "3kB".into());
+    assert!(Config::parse(&values, true).is_err());
+    values.remove(FILE_COUNT);
+    values.remove(QUERY_FILE_COUNT);
+    values.insert(QUERY_FILE_BYTES.into(), "0MB".into());
+    values.insert(FILE_TTL.into(), "0s".into());
+    let disabled = parse(&values);
+    assert_eq!((disabled.shared_bytes, disabled.query_bytes), (3072, 0));
+    assert!(disabled.ttl.is_zero());
+}

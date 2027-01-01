@@ -234,6 +234,7 @@ enum Code {
     PageTransportTimeout,
     NoNodesAvailable,
     RemoteTaskError,
+    ProcedureCallFailed,
     OptimizerTimeout,
     ServerShuttingDown,
     ServerStartingUp,
@@ -405,6 +406,7 @@ impl Code {
                 (65546, "FUNCTION_IMPLEMENTATION_MISSING", "INTERNAL_ERROR")
             }
             ServerStartingUp => (65548, "SERVER_STARTING_UP", "INTERNAL_ERROR"),
+            ProcedureCallFailed => (65551, "PROCEDURE_CALL_FAILED", "INTERNAL_ERROR"),
             OptimizerTimeout => (65556, "OPTIMIZER_TIMEOUT", "INTERNAL_ERROR"),
             RemoteHostGone => (65558, "REMOTE_HOST_GONE", "INTERNAL_ERROR"),
             CatalogNotAvailable => (65565, "CATALOG_NOT_AVAILABLE", "INTERNAL_ERROR"),
@@ -1416,6 +1418,7 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.admit.table_procedure_not_found" | "sql.admit.procedure_not_found" => {
             ProcedureNotFound
         }
+        "sql.admit.procedure_call_failed" => ProcedureCallFailed,
         "sql.admit.invalid_table_procedure_argument" => InvalidProcedureArgument,
         "sql.admit.duplicate_table_procedure_argument" => DuplicateProperty,
         "sql.analyze.invalid_analyze_property" => InvalidAnalyzeProperty,

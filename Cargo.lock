@@ -4991,6 +4991,7 @@ dependencies = [
  "iana-time-zone",
  "novarocks-access-control",
  "novarocks-access-control-rules",
+ "novarocks-cluster-types",
  "novarocks-config-declaration",
  "novarocks-config-value",
  "novarocks-connector-api",

@@ -50,11 +50,27 @@ pub enum ConnectorSystemRoutine {
     Execute,
     /// flush_metadata_cache() returns no rows.
     FlushMetadataCache,
+    /// flush_metadata_cache with optional named table and partition arguments.
+    ScopedFlushMetadataCache,
 }
 
-pub enum ConnectorProcedure<'a> {
-    Execute(&'a str),
+/// Evaluated arguments of an authorized catalog procedure. Both flush
+/// signatures can select the whole catalog. Only the scoped signature can
+/// select a table or a partition.
+pub enum ConnectorProcedure {
+    Execute(String),
     FlushMetadataCache,
+    FlushTableMetadataCache {
+        schema: String,
+        table: String,
+    },
+    FlushPartitionMetadataCache {
+        schema: String,
+        table: String,
+        /// Nonempty and paired by position with the original values.
+        columns: Vec<String>,
+        values: Vec<String>,
+    },
 }
 
 /// Non-type facts published with one exact catalog load. Source IDs, defaults,
@@ -564,7 +580,7 @@ pub trait ConnectorMetadata: Send + Sync {
 
     fn run_procedure<'a>(
         &'a self,
-        _procedure: ConnectorProcedure<'a>,
+        _procedure: ConnectorProcedure,
         _context: &'a ConnectorRequestContext,
     ) -> futures::future::BoxFuture<'a, Result<(), ConnectorError>> {
         Box::pin(async {

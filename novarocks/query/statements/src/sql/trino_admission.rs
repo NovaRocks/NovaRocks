@@ -40,6 +40,12 @@ const NOT_IN_TRANSACTION: ErrorCodeDescriptor = ErrorCodeDescriptor {
     status: ErrorCodeStatus::Active,
 };
 
+const PROCEDURE_CALL_FAILED: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.admit.procedure_call_failed"),
+    phase: ErrorPhase::Admit,
+    status: ErrorCodeStatus::Active,
+};
+
 const PROCEDURE_NOT_REGISTERED: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.admit.procedure_not_found"),
     phase: ErrorPhase::Admit,
@@ -157,6 +163,7 @@ impl UseAdmitError {
 pub const TRINO_STATEMENT_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     UNSUPPORTED_STATEMENT,
     NOT_IN_TRANSACTION,
+    PROCEDURE_CALL_FAILED,
     PROCEDURE_NOT_REGISTERED,
     UNKNOWN_TYPE,
     RENAME_MISSING_CATALOG,
@@ -180,6 +187,15 @@ pub const TRINO_STATEMENT_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     prepared::EXPRESSION_NOT_CONSTANT,
     prepared::INVALID_PARAMETER_USAGE,
 ];
+
+pub(crate) fn procedure_call_failed(message: &'static str) -> QueryServiceError {
+    QueryServiceError::from_user_error(UserError::from_descriptor(
+        PROCEDURE_CALL_FAILED,
+        message.to_owned(),
+        None,
+        RetryClass::Never,
+    ))
+}
 
 pub fn procedure_not_registered(name: &ast::ObjectName) -> QueryServiceError {
     let procedure = name

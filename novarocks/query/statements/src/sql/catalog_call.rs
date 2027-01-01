@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Catalog procedures bind names at admission and keep expressions in SQL order
-//! until the original statement can evaluate its constants.
+//! Catalog procedures bind against their declarations and evaluate constants
+//! in SQL order. Connector procedures use the original statement's pinned
+//! catalog and check access before argument evaluation.
 
 use super::maintenance_call::{bind_call_arguments, evaluate_varchar};
-use super::property_evaluation::DdlPropertyConstantPort;
+use super::property_evaluation::{DdlPropertyConstantPort, evaluate_required_property_value};
 use super::table_procedure::invalid_procedure_argument;
+use super::trino_admission::{procedure_call_failed, procedure_not_registered};
 use crate::session_error::QueryServiceError;
+use novarocks_connector_api::connector::{ConnectorProcedure, ConnectorSystemRoutine as Routine};
+use novarocks_connector_types::{DdlPropertyType, DdlPropertyValue};
+use novarocks_scalar_types::PureCompileControl;
 use novarocks_sql::{
     analyze_error::AnalyzeError,
     semantic::{CatalogSqlCommand, ObjectName},
@@ -22,7 +27,7 @@ pub(super) enum CatalogProcedure {
     Unregister,
 }
 
-pub(super) fn system_procedure<'a>(
+pub(crate) fn system_procedure<'a>(
     name: &'a ast::ObjectName,
     catalog: Option<&str>,
     schema: Option<&str>,
@@ -37,6 +42,161 @@ pub(super) fn system_procedure<'a>(
         return None;
     }
     Some((catalog.to_lowercase(), procedure.value.as_str()))
+}
+
+/// The pinned catalog supplies the signature. The same SQL name can have
+/// different arguments in two installations.
+pub(crate) fn registered_procedure(name: &str, routines: &[Routine]) -> Option<Routine> {
+    routines.iter().copied().find(|signature| match signature {
+        Routine::Query => false,
+        Routine::Execute => name.eq_ignore_ascii_case("execute"),
+        Routine::FlushMetadataCache | Routine::ScopedFlushMetadataCache => {
+            name.eq_ignore_ascii_case("flush_metadata_cache")
+        }
+    })
+}
+
+/// Called after ExecuteProcedure on the original statement. Bind every name
+/// before evaluating expressions, then evaluate in the order written.
+pub(crate) fn bind_connector_procedure(
+    source: &str,
+    call: TrinoCall,
+    routine: Routine,
+    constants: &mut impl DdlPropertyConstantPort,
+    control: &dyn PureCompileControl,
+) -> Result<ConnectorProcedure, QueryServiceError> {
+    let invalid = |span, message: &str| {
+        QueryServiceError::from_user_error(
+            AnalyzeError::invalid_argument(message, span).to_user_error(Some(source)),
+        )
+    };
+    let span = call.span;
+    match routine {
+        Routine::Query => Err(procedure_not_registered(&call.name)),
+        Routine::Execute => {
+            let arguments = bind_call_arguments(call, &["QUERY"], 1, |span, _| {
+                invalid(
+                    span,
+                    "Procedure execute requires exactly one QUERY argument",
+                )
+            })?;
+            let [(_, expression)] = arguments.as_slice() else {
+                return Err(super::table_operation::declaration_mismatch());
+            };
+            let text = evaluate_varchar(expression, constants, |_| {
+                invalid(
+                    expression.span(),
+                    "Procedure QUERY must be a constant VARCHAR",
+                )
+            })?;
+            let sql = super::maintenance_call::utf8(&text)?
+                .ok_or_else(|| invalid(expression.span(), "Procedure QUERY cannot be null"))?;
+            Ok(ConnectorProcedure::Execute(sql.to_owned()))
+        }
+        Routine::FlushMetadataCache => {
+            if !call.arguments.is_empty() {
+                return Err(invalid(
+                    span,
+                    "Procedure flush_metadata_cache takes no arguments",
+                ));
+            }
+            Ok(ConnectorProcedure::FlushMetadataCache)
+        }
+        Routine::ScopedFlushMetadataCache => {
+            const NAMES: [&str; 4] = [
+                "SCHEMA_NAME",
+                "TABLE_NAME",
+                "PARTITION_COLUMNS",
+                "PARTITION_VALUES",
+            ];
+            if call
+                .arguments
+                .iter()
+                .any(|argument| argument.name.is_none())
+            {
+                return Err(invalid(
+                    span,
+                    "Only named arguments are allowed for this procedure",
+                ));
+            }
+            let arguments = bind_call_arguments(call, &NAMES, 0, |span, _| {
+                invalid(span, "Unknown or duplicate flush_metadata_cache argument")
+            })?;
+            let mut slots = [const { DdlPropertyValue::Null }; NAMES.len()];
+            for (index, expression) in arguments {
+                let (target, expected) = match index {
+                    0 | 1 => (DdlPropertyType::Varchar, "VARCHAR"),
+                    _ => (DdlPropertyType::ArrayVarchar, "ARRAY(VARCHAR)"),
+                };
+                slots[index] = evaluate_required_property_value(
+                    &expression,
+                    target,
+                    constants,
+                    control,
+                    |_, cause| {
+                        if let Some(cause) = cause {
+                            return QueryServiceError::from_failure_cause(cause);
+                        }
+                        QueryServiceError::from_user_error(
+                            AnalyzeError::type_mismatch(
+                                format!("{} must be a constant {expected}", NAMES[index]),
+                                expression.span(),
+                            )
+                            .to_user_error(Some(source)),
+                        )
+                    },
+                )?;
+            }
+            flush_scope(source, span, slots)
+        }
+    }
+}
+
+fn flush_scope(
+    source: &str,
+    span: Span,
+    [schema, table, columns, values]: [DdlPropertyValue; 4],
+) -> Result<ConnectorProcedure, QueryServiceError> {
+    use DdlPropertyValue::{ArrayVarchar, Null, Varchar};
+
+    let array = |value| match value {
+        Null => Ok(Vec::new()),
+        ArrayVarchar(items) => Ok(items),
+        _ => Err(super::table_operation::declaration_mismatch()),
+    };
+    let columns = array(columns)?;
+    let values = array(values)?;
+    if columns.len() != values.len() {
+        // Trino 484 raises a failed procedure call for this checkState.
+        return Err(procedure_call_failed(
+            "Partition columns and values must have the same length",
+        ));
+    }
+    let strings = |items: Vec<Option<String>>| {
+        items
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| {
+                procedure_call_failed("Partition columns and values cannot contain null elements")
+            })
+    };
+    match (schema, table) {
+        (Null, Null) if columns.is_empty() => Ok(ConnectorProcedure::FlushMetadataCache),
+        (Varchar(schema), Varchar(table)) if columns.is_empty() => {
+            Ok(ConnectorProcedure::FlushTableMetadataCache { schema, table })
+        }
+        (Varchar(schema), Varchar(table)) => Ok(ConnectorProcedure::FlushPartitionMetadataCache {
+            schema,
+            table,
+            columns: strings(columns)?,
+            values: strings(values)?,
+        }),
+        _ => Err(invalid_procedure_argument(
+            source,
+            span,
+            "Specify both schema_name and table_name for a table or partition flush",
+        )),
+    }
 }
 
 impl CatalogProcedure {

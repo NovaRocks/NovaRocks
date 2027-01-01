@@ -7,6 +7,7 @@ use super::*;
 fn private_ranges_and_projection_are_bound_to_one_relation() {
     let t = Table {
         id: [5; 16],
+        source: Some(SchemaTableName::try_new("sales", "orders").unwrap()),
         directory: Some(Directory::Data("s3a://warehouse/db/flat".into())),
         recursive: false,
         by_name: true,
@@ -32,6 +33,7 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
         length: 77,
     };
     let read: Table = serde_json::from_slice(&serde_json::to_vec(&t).unwrap()).unwrap();
+    assert!(read.source.is_none());
     let mut part: Split = serde_json::from_slice(&serde_json::to_vec(&split).unwrap()).unwrap();
     assert!(part.belongs_to(&read));
     assert_eq!(part.split_weight().raw_value(), 13);
@@ -82,6 +84,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
     let id = [2; 16];
     let t = Table {
         id,
+        source: Some(SchemaTableName::try_new("sales", "orders").unwrap()),
         directory: Some(Directory::Data("s3://bucket/path".into())),
         recursive: false,
         by_name: true,
@@ -107,6 +110,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
             .unwrap(),
         t.project(&[column(None)], true).unwrap(),
     ] {
+        assert_eq!(selected.source, t.source);
         let keys = selected.keys();
         let relation = ConnectorReadRelation::new(
             Relation::Table,
