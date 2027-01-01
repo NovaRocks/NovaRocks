@@ -1819,6 +1819,7 @@ Paimon catalog admission and query behavior
 **SQL primary**
 
 - `sql-case:paimon/append_and_types`
+- `sql-case:paimon/append_pushdown`
 - `sql-case:paimon/deduplicate_current_snapshot`
 - `sql-case:paimon/filter_limit`
 - `sql-case:paimon/iceberg_paimon_read`
@@ -1831,6 +1832,7 @@ Paimon catalog admission and query behavior
 - `system-scenario:connector/paimon-cancel-and-budget` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-catalog-discovery` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-merge-filter-correctness` · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-pushdown` · [definition](../system-test-runner/src/scenarios/paimon/pushdown.rs)
 - `system-scenario:connector/paimon-read-data` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-read-faults` · [definition](../system-test-runner/src/scenarios/paimon/read_faults.rs)
 - `system-scenario:connector/paimon-snapshot-and-schema` · [definition](../system-test-runner/src/scenarios/paimon.rs)

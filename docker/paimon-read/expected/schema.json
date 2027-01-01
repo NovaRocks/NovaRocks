@@ -64,5 +64,13 @@
   {"table":"pk_history","value":{"id":1,"seq":32767}},
   {"table":"mixed_append","value":{"n":65537,"total":2147450879,"distinct":65537}},
   {"table":"negative_time","value":{"id":1,"t":"1969-12-31 23:59:59.999999"}},
-  {"table":"negative_time","value":{"id":2,"t":"null"}}
+  {"table":"negative_time","value":{"id":2,"t":"null"}},
+  {"table":"orders_limit","value":{"order_id":1,"amount":50,"dt":"2026-12-30"}},
+  {"table":"orders_limit","value":{"order_id":2,"amount":null,"dt":"2026-12-30"}},
+  {"table":"orders_limit","value":{"order_id":3,"amount":10,"dt":"2026-12-30"}},
+  {"table":"orders_limit","value":{"order_id":4,"amount":10,"dt":"2026-12-30"}},
+  {"table":"orders_wide","value":{"order_id":1,"length":262144,"dt":"2026-12-30"}},
+  {"table":"orders_wide","value":{"order_id":2,"length":262144,"dt":"2026-12-30"}},
+  {"table":"orders_wide","value":{"order_id":3,"length":262144,"dt":"2026-12-31"}},
+  {"table":"orders_wide","value":{"order_id":4,"length":262144,"dt":"2026-12-31"}}
 ]
