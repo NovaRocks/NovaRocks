@@ -59,6 +59,8 @@ impl RoleReader {
                             .map_err(str::to_owned)?;
                         reqwest::Client::builder()
                             .use_preconfigured_tls(tls)
+                            .no_gzip()
+                            .no_deflate()
                             .no_proxy()
                             .connect_timeout(Duration::from_secs(5))
                             .timeout(Duration::from_secs(10))
