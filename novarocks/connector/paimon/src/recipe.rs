@@ -51,6 +51,7 @@ pub(crate) struct Recipe {
     pub(crate) schema: TableSchema,
     pub(crate) snapshot: Option<Snapshot>,
     pub(crate) projection: Vec<i32>,
+    pub(crate) choices: crate::pushdown::Choices,
 }
 
 #[derive(Clone)]
@@ -80,6 +81,7 @@ pub(crate) fn invalid() -> Error {
 impl Recipe {
     pub(crate) fn validate(&self) -> Result<(), Error> {
         check_schema(&self.schema)?;
+        self.choices.check(&self.schema)?;
         if !ordinary(&self.database)
             || !ordinary(&self.name)
             || self.branch != "main"
@@ -161,6 +163,7 @@ impl PaimonReadView {
             schema: t.schema.as_ref().clone(),
             snapshot: view.snapshot.as_deref().cloned(),
             projection,
+            choices: Default::default(),
         })
     }
     pub(crate) fn encode(recipe: Recipe) -> Result<Self, Error> {

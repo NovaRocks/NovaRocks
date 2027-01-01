@@ -159,6 +159,7 @@ fn wire_contract_preserves_complete_units_and_refuses_bad_envelopes() {
 
 fn recipe() -> Recipe {
     Recipe{
+        choices:Default::default(),
         catalog:"lake".into(),generation:[1;32],origin:[7;32],database:"db".into(),name:"t".into(),
         location:"s3://lake/root/db.db/t".into(),branch:"main".into(),
         schema:serde_json::from_value(serde_json::json!({
