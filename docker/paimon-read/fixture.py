@@ -50,6 +50,9 @@ STAGES = ("s1", "s2", "compacted", "schema")
 MARKERS = ("ORACLE", "SNAPSHOT", "SCHEMA", "FILE", "MANIFEST")
 FIXTURE_KIND = "novarocks-paimon-read-v1"
 ALL_TABLES = (
+    "orders",
+    "split_scale",
+    "append_rename",
     "append_none",
     "append_snappy",
     "append_zstd",
@@ -396,6 +399,13 @@ def metadata_sql(stage: str) -> str:
             "'file_bytes', coalesce(sum(file_size), 0)",
         ),
     )
+    details = {
+        "SNAPSHOT": "snapshot_id, schema_id, commit_kind, total_record_count",
+        "SCHEMA": "schema_id, fields, partition_keys, primary_keys, options",
+        "FILE": ("CAST(partition AS STRING) AS partition, bucket, file_path, file_format, "
+                 "schema_id, level, record_count, file_size_in_bytes, min_sequence_number, max_sequence_number"),
+        "MANIFEST": "file_name, file_size, num_added_files, num_deleted_files, schema_id",
+    }
     for marker, suffix, fields in definitions:
         parts = [
             f"SELECT concat('NR_{marker}|{stage}|{table}|', "
@@ -403,6 +413,11 @@ def metadata_sql(stage: str) -> str:
             for table in ALL_TABLES
         ]
         queries.append("\nUNION ALL\n".join(parts) + ";")
+        queries.append("\nUNION ALL\n".join(
+            f"SELECT concat('NR_{marker}|{stage}|{table}|', "
+            f"to_json(struct({details[marker]}))) FROM `{table}${suffix}`"
+            for table in ALL_TABLES
+        ) + ";")
     return "\n\n".join(queries) + "\n"
 
 
@@ -489,7 +504,7 @@ def validate_stage_markers(
             )
         for table, value in summaries.items():
             count = value.get("count")
-            if not isinstance(count, int) or count < 0:
+            if type(count) is not int or count < 0:
                 raise FixtureError(
                     f"invalid {marker} count for {stage}/{table}: {count!r}"
                 )
@@ -529,6 +544,101 @@ def validate_stage_markers(
             )
             if "COMPACT" not in normalized_kinds:
                 raise FixtureError(f"compaction commit is absent for {table}")
+
+
+def detail_by_table(markers, kind, table):
+    return [item["value"] for item in markers[kind]
+            if item["table"] == table and not item["value"].get("summary")]
+
+
+def check_rename(before, after):
+    for field in ("snapshot", "files"):
+        if before[field] != after[field]:
+            raise FixtureError(f"rename changed {field}")
+    old, new = before["fields"], after["fields"]
+    if (after["schema_id"] <= before["schema_id"]
+            or [f["name"] for f in old] != ["id", "old_name"]
+            or [old[0], {**old[1], "name": "name"}] != new):
+        raise FixtureError("rename changed more than the current field name or did not advance")
+
+
+def check_compaction(table, before_files, files, snapshot):
+    removed = before_files.keys() - files.keys()
+    added = files.keys() - before_files.keys()
+    if (str(snapshot["commit_kind"]).upper() != "COMPACT" or not removed or not added
+            or not any(files[path]["level"] > 0 for path in added)):
+        raise FixtureError(f"no new compaction rewrite for {table}")
+
+
+def file_map(markers, table):
+    files = detail_by_table(markers, "file", table)
+    result = {row["file_path"].rsplit("/", 1)[-1]: row for row in files}
+    if len(result) != len(files):
+        raise FixtureError(f"ambiguous data file for {table}")
+    return result
+
+
+def check_sequence(stage, active, rows, previous):
+    higher = [name for name in active if (10, "early-higher") in rows.get(name, [])]
+    lower = [name for name in active if (9, "late-lower") in rows.get(name, [])]
+    if len(higher) != 1:
+        raise FixtureError("missing or duplicated higher sequence file")
+    if stage == "s2" and (len(lower) != 1 or lower[0] in previous
+                          or higher[0] not in previous or higher[0] == lower[0]):
+        raise FixtureError("late lower sequence needs its own new file")
+    if stage == "s1" and lower:
+        raise FixtureError("lower sequence already present in s1")
+
+
+def validate_layout(output_dir, stage, markers, formats):
+    pos = stage_number(stage)
+    previous = read_json(output_dir / "stages" / f"{STAGES[pos-1]}.json") if pos else None
+    summaries = {key: summary_by_table(markers, key)
+                 for key in ("file", "schema", "snapshot", "manifest")}
+    snapshots = summaries["snapshot"]
+    if snapshots["empty_append"]["count"] or not snapshots["pk_all_deleted"]["count"]:
+        raise FixtureError("empty table and delete-to-empty must have different snapshot histories")
+    before = summary_by_table(previous, "snapshot") if previous else {}
+    for table in ALL_TABLES:
+        for kind in summaries:
+            if len(detail_by_table(markers, kind, table)) != summaries[kind][table]["count"]:
+                raise FixtureError(f"incomplete {kind} details for {table}")
+        # Deleting the last key can leave a tombstone-only run that compacts to no files.
+        if previous and table not in SNAPSHOT_ADVANCES[stage] and not (
+                stage == "compacted" and table == "pk_all_deleted"):
+            if before[table]["max_snapshot_id"] != snapshots[table]["max_snapshot_id"]:
+                raise FixtureError(f"unexpected snapshot advance for {table}")
+
+    def latest(table):
+        rows = detail_by_table(markers, "snapshot", table)
+        matching = [row for row in rows if row["snapshot_id"] == snapshots[table]["max_snapshot_id"]]
+        if len(matching) != 1:
+            raise FixtureError(f"missing latest snapshot for {table}")
+        return matching[0]
+
+    if stage == "compacted":
+        for table in SNAPSHOT_ADVANCES[stage]:
+            check_compaction(table, file_map(previous, table), file_map(markers, table), latest(table))
+
+    schema_id = summaries["schema"]["append_rename"]["max_schema_id"]
+    rename = {"schema_id": schema_id, "fields": formats["rename_schemas"][str(schema_id)],
+              "snapshot": latest("append_rename"), "files": file_map(markers, "append_rename")}
+    if not rename["files"] or len({f["id"] for f in rename["fields"]}) != 2:
+        raise FixtureError("missing original columns or data files for append_rename")
+    if stage == "schema":
+        check_rename(previous["rename"], rename)
+    elif previous and previous["rename"] != rename:
+        raise FixtureError("append_rename changed before the schema barrier")
+    markers["rename"] = rename
+
+    check_sequence(stage, file_map(markers, "pk_sequence"), formats["sequence_rows"],
+                   file_map(previous, "pk_sequence") if previous else {})
+    orders = file_map(markers, "orders")
+    if sum(formats["order_copies"].get(name, 0) == 1 for name in orders) != 2:
+        raise FixtureError("duplicate order must occur once in each of two files")
+    shards = {row["partition"] for row in detail_by_table(markers, "file", "split_scale")}
+    if len(shards) != 32:
+        raise FixtureError("split_scale needs 32 physical partitions")
 
 
 def sanitize_output(output: str, runtime: Runtime) -> str:
@@ -588,6 +698,9 @@ def spark_command(runtime: Runtime, versions: Mapping[str, str], tag: str) -> li
         "AWS_SECRET_ACCESS_KEY",
         "-e",
         "AWS_REGION=us-east-1",
+        "-e", "EXPECTED_SPARK=" + versions["SPARK_VERSION"],
+        "-e", "EXPECTED_PAIMON_SPARK=" + versions["PAIMON_SPARK_JAR_SHA1"],
+        "-e", "EXPECTED_PAIMON_S3=" + versions["PAIMON_S3_JAR_SHA1"],
         "-e",
         "PAIMON_WAREHOUSE",
         "-e",
@@ -598,6 +711,9 @@ def spark_command(runtime: Runtime, versions: Mapping[str, str], tag: str) -> li
         "-lc",
         """
 set -euo pipefail
+test -e "/opt/spark/jars/spark-sql_2.12-$EXPECTED_SPARK.jar"
+echo "$EXPECTED_PAIMON_SPARK  /opt/spark/jars/paimon-spark.jar" | sha1sum -c -
+echo "$EXPECTED_PAIMON_S3  /opt/spark/jars/paimon-s3.jar" | sha1sum -c -
 sql_file=/tmp/paimon-fixture.sql
 cat > "$sql_file"
 /opt/spark/bin/spark-sql \
@@ -759,8 +875,10 @@ set -eu
     prefix_with_slash = f"{prefix}/"
     for line in output.splitlines():
         line = line.strip()
-        if not line.startswith("{"):
+        if not line:
             continue
+        if not line.startswith("{"):
+            raise FixtureError("unexpected object inventory output")
         try:
             record = json.loads(line)
         except json.JSONDecodeError as error:
@@ -887,12 +1005,16 @@ def inspect_object_formats(
     parquet_codecs: dict[str, set[str]] = {}
     manifest_codecs: dict[str, set[str]] = {}
     inspected: list[dict[str, str]] = []
+    rename_schemas, order_copies, sequence_rows = {}, {}, {}
     for item in objects:
         key = str(item["key"])
         table = object_table(key)
         if table is None:
             continue
         basename = key.rsplit("/", 1)[-1]
+        if table == "append_rename" and re.fullmatch(r"schema-[0-9]+", basename):
+            schema = json.loads(read_remote_object(runtime, warehouse_uri, key))
+            rename_schemas[basename[7:]] = schema["fields"]
         is_parquet = basename.endswith(".parquet")
         is_manifest = "/manifest/" in f"/{key}" and basename.startswith("manifest-")
         if not is_parquet and not is_manifest:
@@ -900,7 +1022,19 @@ def inspect_object_formats(
         content = read_remote_object(runtime, warehouse_uri, key)
         if is_parquet:
             try:
-                metadata = parquet.ParquetFile(io.BytesIO(content)).metadata
+                data = parquet.ParquetFile(io.BytesIO(content))
+                metadata = data.metadata
+                if table == "orders" and "/dt=2026-12-30/" in key:
+                    order_copies[basename] = sum(
+                        row == {"id": 1, "amount": 10}
+                        for row in data.read(columns=["id", "amount"]).to_pylist()
+                    )
+                if table == "pk_sequence":
+                    sequence_rows[basename] = [
+                        (row["seq"], row["value"])
+                        for row in data.read(columns=["id", "seq", "value"]).to_pylist()
+                        if row.get("id") == 5
+                    ]
             except Exception as error:
                 raise FixtureError(f"cannot inspect Parquet footer for {key}: {error}") from error
             codecs = {
@@ -959,6 +1093,8 @@ def inspect_object_formats(
             table: sorted(values) for table, values in sorted(manifest_codecs.items())
         },
         "inspected": inspected,
+        "rename_schemas": rename_schemas, "order_copies": order_copies,
+        "sequence_rows": sequence_rows,
     }
 
 
@@ -1292,7 +1428,7 @@ def publish_stage(output_dir, runtime, scope, versions, definition, writer, stag
         formats = inspect_object_formats(runtime, scope.warehouse_uri, objects)
         validate_layout(output_dir, stage, markers, formats)
         markers["publication"] = {
-            "stage": stage, "timezone": "UTC", "image_id": writer["image_id"],
+            "stage": stage, "timezone": "UTC", "verified_inputs": dict(versions), "image_id": writer["image_id"],
             "sql_sha256": sha256_bytes(sql.encode()), "objects": objects, "formats": formats,
             "elapsed_seconds": round(time.monotonic() - start, 3),
             "oracle_rows": len(markers["oracle"]), "tables": len(ALL_TABLES),

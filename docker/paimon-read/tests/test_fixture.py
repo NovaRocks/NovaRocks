@@ -57,7 +57,6 @@ class WriterInputTest(unittest.TestCase):
         self.assertEqual(int(versions["PAIMON_SPARK_JAR_SIZE"]), source["artifacts"]["paimon-spark.jar"]["bytes"])
 
 
-@unittest.skip("Paimon fixture tests are suspended pending detailed connector design")
 class FixtureContractTest(unittest.TestCase):
     def test_publication_unset_then_exports_load_without_shell_or_ambient_values(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -285,6 +284,46 @@ class FixtureContractTest(unittest.TestCase):
                 if entry["table"] in fixture.SNAPSHOT_ADVANCES["s2"]:
                     entry["value"]["max_snapshot_id"] = 2
             fixture.validate_stage_markers(root, "s2", advanced)
+
+    def test_rename_requires_same_ids_types_order_and_data(self):
+        before = {"snapshot": {"snapshot_id": 1, "schema_id": 0}, "files": {"a": 0},
+                  "schema_id": 0, "fields": [{"name": "id", "id": 0, "type": "INT"},
+                                             {"name": "old_name", "id": 1, "type": "STRING"}]}
+        after = {**before, "schema_id": 1,
+                 "fields": [before["fields"][0], {**before["fields"][1], "name": "name"}]}
+        fixture.check_rename(before, after)
+        for change in ({"schema_id": 0}, {"snapshot": {}}, {"files": {}},
+                       {"fields": list(reversed(after["fields"]))},
+                       {"fields": [after["fields"][0], {**after["fields"][1], "id": 2}]}):
+            with self.subTest(change=change), self.assertRaises(fixture.FixtureError):
+                fixture.check_rename(before, {**after, **change})
+
+    def test_lower_sequence_and_compaction_need_new_files(self):
+        rows = {"old": [(10, "early-higher")], "late": [(9, "late-lower")]}
+        fixture.check_sequence("s2", rows, rows, {"old"})
+        with self.assertRaises(fixture.FixtureError):
+            fixture.check_sequence("s2", rows, rows, {"old", "late"})
+        with self.assertRaises(fixture.FixtureError):
+            fixture.check_sequence("s2", {"old"}, rows, {"old"})
+        new = {"new": {"level": 1}}
+        fixture.check_compaction("pk", rows, new, {"commit_kind":"COMPACT"})
+        for old, commit in ((new, "COMPACT"), (rows, "APPEND")):
+            with self.assertRaises(fixture.FixtureError):
+                fixture.check_compaction("pk", old, new, {"commit_kind":commit})
+
+    def test_frozen_relations_reject_lost_duplicates_and_type_coercion(self):
+        for stage in fixture.STAGES:
+            rows = fixture.load_expected(stage)
+            sql = fixture.render_stage(stage)
+            self.assertEqual({row["table"] for row in rows},
+                             set(fixture.re.findall(r"NR_ORACLE[|]\w+[|](\w+)[|]", sql)))
+            order = next(row for row in rows if row["table"] == "orders" and row["value"]["id"] == 1)
+            self.assertEqual(rows.count(order), 2)
+            with self.assertRaises(fixture.FixtureError):
+                fixture.verify_oracle(stage, {"oracle": [r for r in rows if r != order] + [order]})
+            order["value"]["id"] = True
+            with self.assertRaises(fixture.FixtureError):
+                fixture.verify_oracle(stage, {"oracle": rows})
 
     def test_command_failure_is_redacted_before_it_is_raised(self) -> None:
         with self.assertRaises(fixture.FixtureError) as caught:
