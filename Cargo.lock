@@ -1323,9 +1323,9 @@ checksum = "175812e0be2bccb6abe50bb8d566126198344f707e304f45c648fd8f2cc0365e"
 
 [[package]]
 name = "bytemuck"
-version = "1.25.0"
+version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8efb64bd706a16a1bdde310ae86b351e4d21550d98d056f22f8a7f7a2183fec"
+checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
 
 [[package]]
 name = "byteorder"
@@ -3102,7 +3102,7 @@ dependencies = [
  "parquet",
  "rand 0.9.5",
  "reqwest",
- "roaring 0.11.3",
+ "roaring 0.11.5",
  "serde",
  "serde_bytes",
  "serde_derive",
@@ -7327,7 +7327,7 @@ dependencies = [
  "rand 0.8.8",
  "regex",
  "reqwest",
- "roaring 0.11.3",
+ "roaring 0.11.5",
  "ryu",
  "security-framework",
  "security-framework-sys",
@@ -7361,7 +7361,7 @@ checksum = "f8151dc78981d9081d46eed681d9df6c2ff517d73062cfb3011a93cfd27ee8d8"
 dependencies = [
  "icu_segmenter",
  "levenshtein_automata",
- "roaring 0.11.3",
+ "roaring 0.11.5",
  "serde",
  "serde_json",
  "tantivy",
@@ -7394,7 +7394,7 @@ dependencies = [
  "nalgebra",
  "rand 0.8.8",
  "rayon",
- "roaring 0.11.3",
+ "roaring 0.11.5",
 ]
 
 [[package]]
@@ -8654,9 +8654,9 @@ dependencies = [
 
 [[package]]
 name = "roaring"
-version = "0.11.3"
+version = "0.11.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ba9ce64a8f45d7fc86358410bb1a82e8c987504c0d4900e9141d69a9f26c885"
+checksum = "18bd8a37d17a58532776dcdf6041ce64929adca78e8489d5cacbafe99229d3e1"
 dependencies = [
  "bytemuck",
  "byteorder",

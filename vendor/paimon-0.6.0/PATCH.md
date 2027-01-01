@@ -36,6 +36,10 @@ package. The NovaRocks root lock records actual dependencies.
 * Align inherited Arrow crates, directly declared IPC and JSON, and Parquet to 60.2.0.
   Keep arrow-array ffi and Parquet async, zstd, lz4 and snap. Keep lz4_flex 0.14.
   Select direct zstd 0.14.3 without defaults. Avro can still pull transitive zstd 0.13.
+* Require roaring 0.11.5 for the SDK's RoaringTreemap optimize and
+  range_cardinality operations and RoaringBitmap Eq. The original 0.11
+  constraint also accepts 0.11.3, which lacks them. Keep the host's
+  separate roaring 0.10 dependency.
 * Pin orc-rust to 0.9.0 with its existing async feature and Mosaic to 0.3.0.
   Only the root selects path overrides. Do not pull a second ORC implementation.
   The connector disables the SDK's default storage features. Unchanged upstream
