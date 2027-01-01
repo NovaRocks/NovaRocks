@@ -405,6 +405,7 @@ code-anchors:
 - [ADR-0463](ADR-0463-bind-iceberg-rest-authorization-to-each-reader.md) — Iceberg REST 如何对原语句的同一输入分别授权并保留创建结果（active）
 - [ADR-0471](ADR-0471-bind-iceberg-storage-credentials-to-the-table-access.md) — 同一前缀下不同表和读者如何独立取得与续期文件凭据（active，部分替代 ADR-0145、0151、0292）
 - [ADR-0176](ADR-0176-iceberg-rest-request-vocabulary-and-supported-server-floor.md) — Iceberg REST 请求词汇为何归连接器、`add-schema` 为何不带 `last-column-id`（支持下限为 Iceberg Java 1.9 语义），view 替换为何总是新增带操作身份的版本并以 `-1` 选择、语义校验为何在派发之前（active；部分替代 ADR-0174 的 core U2/P8/View API 保留项与 ADR-0175 的 core REST 补丁妥协）
+- [ADR-0481](ADR-0481-bind-read-only-hive-metastore-calls-to-the-selected-catalog.md) — 共享 HMS 读取怎样传递目录、初始化身份并区分对象缺失与服务失败（active）
 - [ADR-0169](ADR-0169-read-only-hms-and-single-writer-admission.md) — catalog owner 为何在零副作用点统一准入、HMS 永久只读，并保留 publication 分离（active；作业来源、按 catalog 分离完成与 job 取消条款由 ADR-0232 部分替代；Hadoop 单写者条款由 ADR-0303 退役）
 - ADR-0140 — Provider 契约与测试机制的隔离原则（active，StateStore 专属 API 与 testkit 由 ADR-0343 退役，守卫由 ADR-0190 部分替代）
 - [ADR-0158](ADR-0158-bounded-parquet-range-preparation.md) — Parquet 扫描为何由共享 Range 服务派发，并由单一 B/N 后继窗口维持顺序与责任（active；其「同步 reader 占用扫描线程」的妥协已由 ADR-0159 兑现，ADR-0450 调整预取归属和解码并发，保留共享 Range 服务及推测预算）

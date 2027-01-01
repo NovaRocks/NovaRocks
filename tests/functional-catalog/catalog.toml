@@ -101,6 +101,10 @@ id = "coordinator.lifecycle"
 description = "Coordinator start, drain, shutdown, and in-flight control"
 
 [[feature]]
+id = "hive.hms-interop"
+description = "Hive Metastore protocol interoperability across service versions"
+
+[[feature]]
 id = "iceberg.ddl"
 description = "Iceberg namespace and table definition and property management"
 
