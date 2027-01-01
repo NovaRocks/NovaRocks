@@ -1204,7 +1204,7 @@ fn every_family_keeps_its_declared_nullability_over_required_arguments() {
         ),
         (required("map_agg", &[&int, &row]), NULLABLE, NULLABLE),
     ];
-    for name in ["any_value", "array_agg", "array_agg_distinct"] {
+    for name in ["any_value", "arbitrary", "array_agg", "array_agg_distinct"] {
         calls.push((required(name, &[&int]), NULLABLE, NULLABLE));
         calls.push((required(name, &[&row]), NULLABLE, NULLABLE));
     }

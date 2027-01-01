@@ -203,8 +203,10 @@ impl Fold for BasicOperation {
     fn arity(self) -> usize {
         self.arity()
     }
+    // AVG binds DISTINCT to its own overload. The rest either ignore repeated
+    // rows or receive each row once.
     fn supports_distinct(self) -> bool {
-        false
+        self != Self::Avg
     }
     fn supports_window_distinct(self) -> bool {
         matches!(self, Self::CountIf | Self::Avg | Self::And | Self::Or) || self.is_moment()

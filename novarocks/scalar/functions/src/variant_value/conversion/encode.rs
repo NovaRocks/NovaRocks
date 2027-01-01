@@ -444,29 +444,26 @@ fn json_scalar<'a, W: JsonWork>(
     work: &mut W,
 ) -> Result<Shape<'a>, RowFailure> {
     let integer = |number: i128| {
-        if number.unsigned_abs() >= 10_u128.pow(38) {
-            return Err(bad_cast());
-        }
-        Ok(if let Ok(number) = i32::try_from(number) {
+        if let Ok(number) = i32::try_from(number) {
             Primitive::Int32(number)
         } else if let Ok(number) = i64::try_from(number) {
             Primitive::Int64(number)
         } else {
             Primitive::Decimal16(number, 0)
-        })
+        }
     };
     Ok(match value {
         Scalar::Boolean(value) => Primitive::Boolean(value).into(),
         Scalar::String(value) => Primitive::String(value.as_bytes()).into(),
-        Scalar::TinyInt(value) => integer(i128::from(value))?.into(),
-        Scalar::SmallInt(value) => integer(i128::from(value))?.into(),
-        Scalar::Integer(value) => integer(i128::from(value))?.into(),
-        Scalar::BigInt(value) => integer(i128::from(value))?.into(),
+        Scalar::TinyInt(value) => integer(i128::from(value)).into(),
+        Scalar::SmallInt(value) => integer(i128::from(value)).into(),
+        Scalar::Integer(value) => integer(i128::from(value)).into(),
+        Scalar::BigInt(value) => integer(i128::from(value)).into(),
         Scalar::Decimal {
             coefficient,
             scale: 0,
             ..
-        } => integer(coefficient)?.into(),
+        } => integer(coefficient).into(),
         Scalar::Number(Number::Finite { coefficient, scale }) if scale <= 0 => {
             let extension = if coefficient.last().is_some_and(|last| last & 128 != 0) {
                 0xff
@@ -482,7 +479,7 @@ fn json_scalar<'a, W: JsonWork>(
             let factor = 10_i128
                 .checked_pow(scale.unsigned_abs())
                 .ok_or_else(bad_cast)?;
-            integer(value.checked_mul(factor).ok_or_else(bad_cast)?)?.into()
+            integer(value.checked_mul(factor).ok_or_else(bad_cast)?).into()
         }
         Scalar::Double(value) if value.is_finite() => Primitive::Double(value).into(),
         Scalar::Real(value) if value.is_finite() => {

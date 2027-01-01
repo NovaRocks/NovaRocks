@@ -48,6 +48,11 @@ impl NLargeIntState {
     pub(super) fn retained_bytes(&self) -> usize {
         self.retained.get()
     }
+    /// A window frame owns its state alone and has no emission borrow. Its
+    /// storage is charged by the allocator, so the retained count stays unused.
+    pub(super) fn window_core(&mut self) -> &mut CoreNState<HostAggregateAllocator> {
+        self.core.get_mut()
+    }
     fn account(
         &self,
         core: &CoreNState<HostAggregateAllocator>,
@@ -644,16 +649,29 @@ pub(super) fn validate_contract(
         ));
     };
     work.step().map_err(compile_failure)?;
-    let name = if keep_smallest { "min_n" } else { "max_n" };
-    if contract.call().function_id().as_str() != format!("builtin.aggregate/{name}/v1")
+    let function = contract.call().function_id().as_str();
+    // The hidden pair and the public two-argument extrema share this profile.
+    let state_format = if keep_smallest {
+        match function {
+            "builtin.aggregate/min_n/v1" => Some("novarocks/min_n/state-v1"),
+            "builtin.aggregate/min/v1" => Some("novarocks/min/top-n-state-v1"),
+            _ => None,
+        }
+    } else {
+        match function {
+            "builtin.aggregate/max_n/v1" => Some("novarocks/max_n/state-v1"),
+            "builtin.aggregate/max/v1" => Some("novarocks/max/top-n-state-v1"),
+            _ => None,
+        }
+    };
+    if state_format.is_none()
         || &contract.call().selected().overload != key
         || contract.call().kind() != FunctionKind::Aggregate
         || contract.call().logical_argument_count() != 2
-        || contract.distinct()
         || !contract.order_keys().is_empty()
         || contract
             .state_interpretation()
-            .is_some_and(|state| state.distinct || !state.order_keys.is_empty())
+            .is_some_and(|state| !state.order_keys.is_empty())
         || value.logical_type() != ValueLogicalType::LargeInt
         || value.data_type() != &DataType::FixedSizeBinary(16)
         || limit.logical_type() != ValueLogicalType::Physical
@@ -704,7 +722,7 @@ pub(super) fn validate_contract(
             || work.step().map_err(compile_failure),
         )?
         || !super::aggregate_any_value::matches_nullable_binary(contract.intermediate_type(), work)?
-        || contract.state_format().as_str() != format!("novarocks/{name}/state-v1")
+        || Some(contract.state_format().as_str()) != state_format
     {
         return Err(invalid(
             "min_n/max_n LARGEINT result or state differs from its exact declaration",

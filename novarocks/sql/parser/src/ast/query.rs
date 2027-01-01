@@ -97,6 +97,7 @@ pub struct SetOperation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Corresponding {
     pub columns: Vec<Ident>,
+    /// Starts at the set operator, where an error about the columns points.
     pub span: Span,
 }
 

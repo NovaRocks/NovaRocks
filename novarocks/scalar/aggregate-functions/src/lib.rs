@@ -47,7 +47,6 @@ mod aggregate_count_distinct_kernel;
 mod aggregate_count_distinct_owner;
 mod aggregate_count_owner;
 mod aggregate_count_window;
-mod aggregate_distinct_key;
 pub mod aggregate_distinct_numeric;
 mod aggregate_distinct_numeric_kernel;
 mod aggregate_distinct_numeric_owner;

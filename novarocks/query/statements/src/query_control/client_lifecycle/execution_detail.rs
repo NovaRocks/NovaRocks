@@ -240,6 +240,8 @@ pub struct StatementDetailAttempt {
     pub display: Result<PlanDisplay, StatementDetailMissingReason>,
     /// Retained with `display`, in the order of the process ids.
     pub workers: Arc<[StatementDetailWorker]>,
+    /// Still growing while the execution runs. Read it once per answer.
+    pub scans: Option<Arc<novarocks_coordination::split::observation::ScanObservation>>,
     pub(super) _retention: Option<StatementObservationBacking>,
 }
 

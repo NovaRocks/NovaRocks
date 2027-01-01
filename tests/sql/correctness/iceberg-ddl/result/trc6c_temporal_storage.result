@@ -9,8 +9,8 @@ event	clock	zoned
 2024-01-01 00:00:00.123457	12:34:56.123400	2024-01-01 00:00:00.123457 UTC
 
 -- query 10
--- types	integer	timestamp(9) with time zone
+-- types	integer	timestamp(6) with time zone
 id	zoned
-1	2024-01-01 00:00:00.123456790 UTC
-2	2024-01-01 00:00:00.123456790 UTC
-3	2024-01-01 00:00:00.123456790 UTC
+1	2024-01-01 00:00:00.123456 UTC
+2	2024-01-01 00:00:00.123456 UTC
+3	2024-01-01 00:00:00.123456 UTC

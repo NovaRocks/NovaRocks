@@ -59,6 +59,7 @@ pub(super) fn register(
     use super::registration::Aggregate;
     Aggregate::exact("listagg", 5, "(utf8,utf8,bool,utf8,bool)->utf8")
         .display(&[("varchar, varchar, boolean, varchar, boolean", "varchar")])
+        .meaning(AggregateSemantics::ListAgg)
         .ordered()
         .install(
             builder,

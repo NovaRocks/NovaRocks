@@ -33,6 +33,7 @@ const ID: i32 = 1;
 const K: i32 = 2;
 const V: i32 = 3;
 const W: i32 = 4;
+const ADDED: i32 = 5;
 
 /// Four INTEGER columns, `snapshots` appends, and the files `store` writes.
 fn rig(snapshots: i64, store: impl AsyncFnOnce(&Path) -> Vec<StatisticsFile>) -> Rig {
@@ -252,7 +253,7 @@ fn a_file_with_several_kept_columns_is_opened_once() {
 }
 
 #[test]
-fn dropped_and_retyped_columns_are_not_kept() {
+fn a_dropped_column_is_not_kept_and_a_retyped_one_is() {
     let evolved = schema(&[
         (ID, "id", PrimitiveType::Int),
         (V, "v", PrimitiveType::Long),
@@ -265,18 +266,37 @@ fn dropped_and_retyped_columns_are_not_kept() {
         let all = [ID, K, V, W].map(|column| SketchSpec::column(column, 0..100));
         vec![store(directory, "old.puffin", 1, all.into()).await]
     });
-    assert_eq!(analyze(&rig, &[ID]).columns(), [ID, W]);
+    let old = read(&rig, rig.metadata.statistics_for_snapshot(1).unwrap());
+    let new = analyze(&rig, &[ID]);
+    assert_eq!(new.columns(), [ID, V, W]);
+    assert_eq!(new.file[&V], old.file[&V]);
 
-    // The older snapshot still offers them under its own schema.
-    let first = rig.metadata.snapshot_by_id(1).unwrap();
+    // The older snapshot still offers the dropped column.
     let found = reusable_sketches(
         &rig.metadata,
         1,
         &BTreeSet::from([K, V]),
-        &first.schema(&rig.metadata).unwrap(),
         SketchScope::History,
     );
     assert_eq!(found.into_keys().collect::<Vec<_>>(), [K, V]);
+}
+
+/// A schema change creates no snapshot, so the measured snapshot can lack a
+/// column the table has and still have one the table dropped.
+#[test]
+fn columns_of_the_measured_snapshot_and_of_the_table_are_both_kept() {
+    let evolved = schema(&[
+        (ID, "id", PrimitiveType::Int),
+        (V, "v", PrimitiveType::Int),
+        (W, "w", PrimitiveType::Int),
+        (ADDED, "added", PrimitiveType::Int),
+    ]);
+    let schemas = [integers(), evolved];
+    let rig = rig_with_schemas(&schemas, linear(1), async |directory| {
+        let kept = [ID, K, ADDED].map(|column| SketchSpec::column(column, 0..100));
+        vec![store(directory, "old.puffin", 1, kept.into()).await]
+    });
+    assert_eq!(analyze(&rig, &[ID]).columns(), [ID, K, ADDED]);
 }
 
 #[test]

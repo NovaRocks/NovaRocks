@@ -358,7 +358,7 @@ impl ConnectorScanStream {
                 split.split(),
                 split.sequence_id(),
                 self.shared.descriptor.assignments(),
-                &self.shared.dynamic_filter,
+                self.shared.descriptor.complete_dynamic_filter(),
                 &self.turn,
             )
             .map_err(|error| {
@@ -389,7 +389,7 @@ impl ConnectorScanStream {
                 self.shared
                     .check_liveness(ConnectorOperation::PromoteReader)?;
                 let stream = prepared
-                    .promote(&self.shared.dynamic_filter, &self.turn)
+                    .promote(self.shared.descriptor.complete_dynamic_filter(), &self.turn)
                     .map_err(|error| {
                         ConnectorCallFailure::new(ConnectorOperation::PromoteReader, error)
                             .at_sequence(split.sequence_id())
@@ -491,7 +491,7 @@ impl ConnectorScanStream {
                 next.split(),
                 next.sequence_id(),
                 self.shared.descriptor.assignments(),
-                &self.shared.dynamic_filter,
+                self.shared.descriptor.complete_dynamic_filter(),
             ) {
                 Ok(ConnectorPreparationStart::Unsupported) => ClaimCandidate::Unprepared,
                 Ok(ConnectorPreparationStart::Prepared(prepared)) => {

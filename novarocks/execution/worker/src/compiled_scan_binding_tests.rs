@@ -527,8 +527,7 @@ impl ScanMembershipKey {
 
     pub(crate) fn consumer(&self, binding_id: u32) -> FilterConsumerAtExpr {
         use novarocks_local_program::{
-            FilterConsumerActivation, FilterNullSemantics, StaticFilterConsumer,
-            StaticFilterContract,
+            FilterNullSemantics, StaticFilterConsumer, StaticFilterContract,
         };
         let compiled = self.unit.root(self.root.root).unwrap();
         let novarocks_scalar_types::FunctionArgumentType::Value(ty) =
@@ -541,11 +540,10 @@ impl ScanMembershipKey {
             consumer: StaticFilterConsumer::try_new(
                 binding_id,
                 7,
-                FilterConsumerActivation::BlockingSnapshot,
                 StaticFilterContract::membership(ty, FilterNullSemantics::NeverMatches)
                     .expect("membership contract"),
             )
-            .expect("blocking membership consumer"),
+            .expect("membership consumer"),
         }
     }
 }
@@ -646,7 +644,6 @@ fn a_scan_issuer_from_another_task_cannot_register_a_read_or_open_its_provider()
         Arc::new(|_| panic!("a scan must not resolve a writer")),
         fixture.queues(),
         fixture.session(),
-        fixture.runtime_filter(),
         Arc::default(),
         fixture.storage_resolver(),
         fixture.stream_host().clone(),
@@ -810,6 +807,33 @@ fn a_compiled_read_binds_dynamic_filters_that_match_its_consumer_bindings() {
     runtime
         .register_read_execution(SCAN_NODE, test_support::installed_read_execution())
         .expect_err("the filtered scan registered its read execution");
+}
+
+// The connector filter names the columns of the frozen dynamic filters. It is
+// complete and unconstrained, so a reader never waits on it.
+#[test]
+fn the_connector_filter_covers_only_the_dynamic_filter_columns() {
+    let read = |filters| frozen_read("fixture", TupleDomain::all(), filters);
+    let (_, assignments) = test_support::fixture_read();
+    let filtered = read(vec![StaticScanDynamicFilter::new(7, Arc::from("v0"))]);
+    let filter = complete_all_dynamic_filter(filtered.scan(), &assignments);
+    assert_eq!(
+        filter.columns_covered(),
+        &BTreeSet::from([assignments[0].column().clone()])
+    );
+    assert!(filter.current_predicate().is_all());
+    assert!(filter.is_complete());
+    assert!(!filter.is_awaitable());
+    assert!(!filter.is_blocked());
+
+    // Neither an unfiltered read nor a filter on another variable covers `v0`.
+    for filters in [
+        vec![],
+        vec![StaticScanDynamicFilter::new(7, Arc::from("v1"))],
+    ] {
+        let filter = complete_all_dynamic_filter(read(filters).scan(), &assignments);
+        assert!(filter.columns_covered().is_empty());
+    }
 }
 
 #[test]

@@ -49,6 +49,7 @@ impl CoordinatorQuerySession {
                 statement,
                 state,
                 deadline,
+                false,
             )
             .await?
         {

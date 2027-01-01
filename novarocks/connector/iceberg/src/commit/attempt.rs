@@ -608,10 +608,13 @@ fn classify_retry_deadline(
 ) -> ConnectorMutationFailure {
     // Only the strictly earlier retry deadline was installed as a retry
     // bound. Keep its attribution even if both deadlines have since elapsed.
-    if matches!(
+    // Registration has no contention to report before the first 409.
+    let contention = matches!(
         operation,
         CommitOperation::Insert | CommitOperation::RefreshMaterializedView
-    ) && failure.kind() == ConnectorMutationFailureKind::DeadlineExceeded
+    ) || (operation == CommitOperation::RegisterFiles && attempts > 0);
+    if contention
+        && failure.kind() == ConnectorMutationFailureKind::DeadlineExceeded
         && retry_deadline.is_some_and(|deadline| Instant::now() >= deadline)
     {
         original_commit_failure(

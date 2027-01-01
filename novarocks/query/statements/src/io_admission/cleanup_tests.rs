@@ -78,11 +78,11 @@ pub fn two_failures(
         cleanup: Mutex::new(CleanupReceipt::default()),
     });
     let mut cell = Arc::new(RequestCell {
-        original: Mutex::new(Some(CellBody::default())),
+        original: Mutex::new(CellBody::default()),
         stream: Mutex::new(Some(StreamBody::default())),
         progress: Mutex::new(None),
         cleanup_error: Mutex::new(None),
-        observer: AtomicWaker::new(),
+        observers: Waiters::default(),
         root: wake,
     });
     let first = Arc::new(AtomicUsize::new(0));

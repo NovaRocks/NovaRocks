@@ -106,17 +106,17 @@ array(timestamp(6))	true
 -- query 31
 -- types	varchar	varchar
 lhs	rhs
-array(timestamp(0))	array(timestamp(0))
+array(timestamp(0))	array(timestamp(3))
 
 -- query 32
 -- types	varchar	varchar
 lhs	rhs
-array(timestamp(1))	array(timestamp(1))
+array(timestamp(1))	array(timestamp(3))
 
 -- query 33
 -- types	varchar	varchar
 lhs	rhs
-array(timestamp(2))	array(timestamp(2))
+array(timestamp(2))	array(timestamp(3))
 
 -- query 34
 -- types	varchar	varchar
@@ -151,17 +151,17 @@ array(timestamp(6))	true
 -- query 42
 -- types	varchar	varchar
 lhs	rhs
-array(timestamp(0))	array(timestamp(0))
+array(timestamp(0))	array(timestamp(3))
 
 -- query 43
 -- types	varchar	varchar
 lhs	rhs
-array(timestamp(1))	array(timestamp(1))
+array(timestamp(1))	array(timestamp(3))
 
 -- query 44
 -- types	varchar	varchar
 lhs	rhs
-array(timestamp(2))	array(timestamp(2))
+array(timestamp(2))	array(timestamp(3))
 
 -- query 45
 -- types	varchar	varchar
@@ -172,3 +172,13 @@ array(timestamp(6))	array(timestamp(3))
 -- types	varchar	boolean
 typ	is_null
 array(date)	true
+
+-- query 49
+-- types	varchar	varchar	varchar	varchar	varchar	varchar
+lead_3	trail_3	lead_6	trail_6	lead_9	trail_9
+array(timestamp(3))	array(timestamp(3))	array(timestamp(6))	array(timestamp(6))	array(timestamp(9))	array(timestamp(9))
+
+-- query 50
+-- types	varchar	varchar	varchar
+lead_date	trail_date	both_null
+array(timestamp(0))	array(timestamp(0))	array(date)

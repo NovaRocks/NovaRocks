@@ -49,6 +49,32 @@ SELECT codepoint('A'), chr(65), normalize('ＡＢ', NFKC);
 
 前两种替换得到 xy-b-xy 和 ABA。映射目标较短时，缺少对应位置的源字符会被删除。`normalize` 的第二项写 NFC、NFD、NFKC 或 NFKD 关键字，不能写成带单引号的字符串。全角 AB 经 NFKC 变为半角 AB。
 
+### 去掉指定字符
+
+`trim(s, chars)` 从两端去掉属于 `chars` 的字符，遇到第一个不属于它的字符就停。`chars` 是字符集合，与书写顺序无关，不是要整段匹配的前后缀。标准写法 `TRIM(BOTH chars FROM s)`、`TRIM(LEADING chars FROM s)`、`TRIM(TRAILING chars FROM s)` 分别等同于 `trim`、`ltrim`、`rtrim` 的两参形式。
+
+```sql
+SELECT trim('$12.50$', '$'), trim('xyab', 'yx'), TRIM(LEADING '0' FROM '00120');
+-- 12.50 | ab | 120
+SELECT '[' || trim('xax ', 'x') || ']', '[' || trim('xax ', CAST('x' AS CHAR(2))) || ']';
+-- [ax ] | [a]
+```
+
+写了字符集就只去掉其中的字符，空白不再自动去掉，空字符集原样保留文本。CHAR 类型的字符集会补齐到声明长度，补上的空格也是集合的一员。CHAR 类型的源文本不计尾部填充。任一参数为 NULL 时返回 NULL。
+
+### 覆盖一段文本
+
+`OVERLAY(s PLACING r FROM n FOR m)` 从第 n 个码点起删去 m 个码点，再放入 `r`。省略 `FOR` 时删去的长度等于 `r` 的长度。
+
+```sql
+SELECT OVERLAY('13800001234' PLACING '****' FROM 4),
+       OVERLAY('abcd' PLACING 'X' FROM 2 FOR 0),
+       OVERLAY('abcd' PLACING 'X' FROM 9);
+-- 138****1234 | aXbcd | abcdX
+```
+
+长度为 0 或负数时只插入，不删除。起点超过末尾时接在最后。起点必须大于 0，否则产生行错误，可用 TRY 捕获。`OVERLAY` 只有这种关键字写法，不能当普通函数调用。
+
 ## 拼接、拆分与键值对
 
 `concat` 拼接各段，`concat_ws` 在有效项之间放分隔符。`split` 保留数组，`split_part` 只取某一段。
@@ -279,31 +305,31 @@ VARCHAR 返回 Unicode 码点数，CHAR 要考虑定长填充。计算存储字�
 
 <!-- doc:function -->
 
-`trim(char(x)) → varchar(x)`、`trim(varchar(x)) → varchar(x)`
+`trim(char(x)) → varchar(x)`、`trim(char(x), char(y)) → varchar(x)`、`trim(char(x), varchar(y)) → varchar(x)`、`trim(varchar(x)) → varchar(x)`、`trim(varchar(x), char(y)) → varchar(x)`、`trim(varchar(x), varchar(y)) → varchar(x)`
 
-去掉两端空白，保留中间的空白。
+去掉两端空白，保留中间的空白。第二项给出字符集时，改为从两端去掉其中的字符，见[去掉指定字符](#去掉指定字符)。
 
-`SELECT trim(' a b ')` 得到 `"a b"`。
+`SELECT trim(' a b ')` 得到 `"a b"`，`SELECT trim('xyab', 'yx')` 得到 `"ab"`。
 
 ### `ltrim`
 
 <!-- doc:function -->
 
-`ltrim(char(x)) → varchar(x)`、`ltrim(varchar(x)) → varchar(x)`
+`ltrim(char(x)) → varchar(x)`、`ltrim(char(x), char(y)) → varchar(x)`、`ltrim(char(x), varchar(y)) → varchar(x)`、`ltrim(varchar(x)) → varchar(x)`、`ltrim(varchar(x), char(y)) → varchar(x)`、`ltrim(varchar(x), varchar(y)) → varchar(x)`
 
-只删除左侧空白。
+只删除左侧空白。第二项给出字符集时，改为从左侧去掉其中的字符，见[去掉指定字符](#去掉指定字符)。
 
-`SELECT ltrim(' a ')` 得到 `"a "`。
+`SELECT ltrim(' a ')` 得到 `"a "`，`SELECT ltrim('00120', '0')` 得到 `"120"`。
 
 ### `rtrim`
 
 <!-- doc:function -->
 
-`rtrim(char(x)) → varchar(x)`、`rtrim(varchar(x)) → varchar(x)`
+`rtrim(char(x)) → varchar(x)`、`rtrim(char(x), char(y)) → varchar(x)`、`rtrim(char(x), varchar(y)) → varchar(x)`、`rtrim(varchar(x)) → varchar(x)`、`rtrim(varchar(x), char(y)) → varchar(x)`、`rtrim(varchar(x), varchar(y)) → varchar(x)`
 
-只删除右侧空白。
+只删除右侧空白。第二项给出字符集时，改为从右侧去掉其中的字符，见[去掉指定字符](#去掉指定字符)。
 
-`SELECT rtrim(' a ')` 得到 `" a"`。
+`SELECT rtrim(' a ')` 得到 `" a"`，`SELECT rtrim('12.500', '0')` 得到 `"12.5"`。
 
 ### `replace`
 

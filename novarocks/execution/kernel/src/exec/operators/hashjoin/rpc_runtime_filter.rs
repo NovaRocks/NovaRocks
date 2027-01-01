@@ -329,7 +329,8 @@ impl WorkerRuntimeFilterProducerSet {
     pub(crate) fn accepts_input(&self) -> bool {
         !self.completed
             && self.streams.iter().any(|stream| {
-                !stream.terminal && !stream.binding.coordinator.failed.load(Ordering::Acquire)
+                stream.phase != StreamPhase::Ended
+                    && !stream.binding.coordinator.failed.load(Ordering::Acquire)
             })
     }
 
@@ -432,12 +433,24 @@ impl Drop for WorkerRuntimeFilterProducerSet {
     }
 }
 
+/// What one partition still owes its channel and its build input.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StreamPhase {
+    /// The contribution is still open.
+    Contributing,
+    /// An ordinary join key owes no contribution, because it already handed
+    /// over an unconstrained one or its channel closed before it could open.
+    /// The build input must still satisfy the frozen key contract.
+    ValidatingInput,
+    Ended,
+}
+
 struct RpcMembershipProducerStream {
     binding: RpcMembershipProducerBinding,
     partition_id: execution::PartitionId,
     collector: Option<execution::membership::MembershipCollector>,
     next_sequence: u64,
-    terminal: bool,
+    phase: StreamPhase,
     saw_build_rows: bool,
     producer: Option<execution::SharedRuntimeFilterProducer>,
 }
@@ -454,7 +467,7 @@ impl RpcMembershipProducerStream {
             partition_id: execution::PartitionId::new(local_index),
             collector: None,
             next_sequence: 0,
-            terminal: false,
+            phase: StreamPhase::Contributing,
             saw_build_rows: false,
             producer: None,
         }
@@ -465,7 +478,7 @@ impl RpcMembershipProducerStream {
     }
 
     fn bind(&mut self, local_partition_count: u32) -> ExecutionResult<()> {
-        if self.producer.is_some() || self.terminal {
+        if self.producer.is_some() || self.phase != StreamPhase::Contributing {
             return Ok(());
         }
         let request = execution::RuntimeFilterProducerOpenRequest::new(
@@ -493,7 +506,7 @@ impl RpcMembershipProducerStream {
                     );
                 }
                 self.producer = Some(producer);
-                Ok(())
+                self.hand_off_unconstrained()
             }
             Ok(execution::RuntimeFilterBindOutcome::Unavailable(reason))
                 if self.requires_build_presence() =>
@@ -519,6 +532,41 @@ impl RpcMembershipProducerStream {
                     && error.kind()
                         == execution::RuntimeFilterContractViolationKind::SessionClosed =>
             {
+                if matches!(self.binding.input, RpcMembershipInput::Key(_)) {
+                    // A sibling Driver may have closed the channel with an
+                    // unconstrained contribution before this one opened. That
+                    // ends no Driver's input checks.
+                    self.phase = StreamPhase::ValidatingInput;
+                } else {
+                    self.mark_service_unavailable();
+                }
+                Ok(())
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// An unconstrained contribution absorbs every other one in its union, so
+    /// neither later input nor a sibling partition can change the result.
+    /// Exact keys, bounds and an empty prefix still wait for the normal EOF.
+    fn hand_off_unconstrained(&mut self) -> ExecutionResult<()> {
+        let Some(collector) = self.collector.take_if(|collector| collector.is_all()) else {
+            return Ok(());
+        };
+        let producer = self.producer.as_ref().ok_or_else(|| {
+            producer_contract(format!(
+                "runtime filter binding_id={} producer was not bound before hand-off",
+                self.binding.binding_id()
+            ))
+        })?;
+        match producer.finish_membership(self.partition_id, collector) {
+            Ok(_) => {
+                self.phase = StreamPhase::ValidatingInput;
+                Ok(())
+            }
+            Err(error)
+                if error.kind() == execution::RuntimeFilterContractViolationKind::SessionClosed =>
+            {
                 self.mark_service_unavailable();
                 Ok(())
             }
@@ -531,7 +579,9 @@ impl RpcMembershipProducerStream {
         key_arrays: &[ArrayRef],
         rows: usize,
     ) -> ExecutionResult<RpcMembershipSubmitOutcome> {
-        if self.terminal || self.binding.coordinator.failed.load(Ordering::Acquire) {
+        if self.phase == StreamPhase::Ended
+            || self.binding.coordinator.failed.load(Ordering::Acquire)
+        {
             return Ok(RpcMembershipSubmitOutcome::Applied);
         }
         let (RpcMembershipInput::Key(ordinal) | RpcMembershipInput::ContentDemand(ordinal)) =
@@ -540,22 +590,35 @@ impl RpcMembershipProducerStream {
             self.saw_build_rows |= rows != 0;
             return Ok(RpcMembershipSubmitOutcome::Applied);
         };
+        let array = key_arrays.get(ordinal).ok_or_else(|| producer_contract(format!(
+            "runtime filter binding_id={} build key ordinal {ordinal} is missing from evaluated arrays",
+            self.binding.binding_id()
+        )))?;
+        if self.phase == StreamPhase::ValidatingInput {
+            let RuntimeFilterExecutionContract::Membership(schema) =
+                self.binding.contract.contract()
+            else {
+                return Err(producer_contract(
+                    "join build key requires membership".into(),
+                ));
+            };
+            execution::membership::validate_membership_input(schema, array)
+                .map_err(ExecutionFailure::from_domain)?;
+            return Ok(RpcMembershipSubmitOutcome::Applied);
+        }
+        if let Some(collector) = &mut self.collector {
+            collector
+                .append(array)
+                .map_err(ExecutionFailure::from_domain)?;
+            self.hand_off_unconstrained()?;
+            return Ok(RpcMembershipSubmitOutcome::Applied);
+        }
         let producer = self.producer.as_ref().ok_or_else(|| {
             producer_contract(format!(
                 "runtime filter binding_id={} producer was not bound before build input",
                 self.binding.binding_id()
             ))
         })?;
-        let array = key_arrays.get(ordinal).ok_or_else(|| producer_contract(format!(
-            "runtime filter binding_id={} build key ordinal {ordinal} is missing from evaluated arrays",
-            self.binding.binding_id()
-        )))?;
-        if let Some(collector) = &mut self.collector {
-            collector
-                .append(array)
-                .map_err(ExecutionFailure::from_domain)?;
-            return Ok(RpcMembershipSubmitOutcome::Applied);
-        }
         let contributions = match execution::contribution::encode_membership_contributions(
             &self.binding.contract,
             array,
@@ -581,7 +644,7 @@ impl RpcMembershipProducerStream {
                         .coordinator
                         .failed
                         .store(true, Ordering::Release);
-                    self.terminal = true;
+                    self.phase = StreamPhase::Ended;
                     return Ok(RpcMembershipSubmitOutcome::Applied);
                 }
                 Ok(_) => {}
@@ -662,13 +725,19 @@ impl RpcMembershipProducerStream {
 
     fn finish(&mut self) -> ExecutionResult<()> {
         let required = self.requires_build_presence();
-        if self.terminal || self.binding.coordinator.failed.load(Ordering::Acquire) {
-            self.terminal = true;
+        if self.phase == StreamPhase::Ended
+            || self.binding.coordinator.failed.load(Ordering::Acquire)
+        {
+            self.phase = StreamPhase::Ended;
             if required {
                 return Err(producer_contract(
                     "required join build presence ended before normal EOF".into(),
                 ));
             }
+            return Ok(());
+        }
+        if self.phase == StreamPhase::ValidatingInput {
+            self.phase = StreamPhase::Ended;
             return Ok(());
         }
         let producer = self.producer.as_ref().ok_or_else(|| {
@@ -723,7 +792,7 @@ impl RpcMembershipProducerStream {
                 return Err(error.into());
             }
         }
-        self.terminal = true;
+        self.phase = StreamPhase::Ended;
         Ok(())
     }
 
@@ -732,14 +801,14 @@ impl RpcMembershipProducerStream {
             .coordinator
             .failed
             .store(true, Ordering::Release);
-        self.terminal = true;
+        self.phase = StreamPhase::Ended;
     }
 
     fn fail(&mut self, reason: execution::RuntimeFilterProducerFailure) -> ExecutionResult<()> {
-        if self.terminal {
+        let previous = std::mem::replace(&mut self.phase, StreamPhase::Ended);
+        if previous != StreamPhase::Contributing {
             return Ok(());
         }
-        self.terminal = true;
         if self
             .binding
             .coordinator
@@ -762,511 +831,4 @@ impl RpcMembershipProducerStream {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
-
-    use arrow::array::{ArrayRef, Int32Array};
-    use arrow::datatypes::DataType;
-
-    use super::{WorkerRuntimeFilterProducerFactory, execution};
-    use crate::runtime_filter::RuntimeFilterExecutionContract;
-
-    #[derive(Debug, Eq, PartialEq)]
-    enum Event {
-        Membership {
-            partition: u32,
-            digest: [u8; 32],
-            domain: novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain,
-        },
-
-        Submit {
-            partition: u32,
-            sequence: u64,
-            contribution: execution::RuntimeFilterContribution,
-        },
-        Close {
-            partition: u32,
-            sequence: u64,
-        },
-    }
-
-    #[derive(Default)]
-    struct RecordingProducer {
-        events: Mutex<Vec<Event>>,
-        max_bytes: Option<usize>,
-    }
-
-    impl RecordingProducer {
-        fn events(&self) -> Vec<Event> {
-            self.events.lock().expect("events lock").drain(..).collect()
-        }
-    }
-
-    impl execution::RuntimeFilterProducer for RecordingProducer {
-        fn membership_limits(&self) -> Option<execution::membership::MembershipLimits> {
-            Some(execution::membership::MembershipLimits::new(
-                0,
-                novarocks_execution_types::feedback_domain::MAX_FEEDBACK_DOMAIN_BYTES,
-                0,
-                |_, _, _, _| None,
-            ))
-        }
-
-        fn finish_membership(
-            &self,
-            partition: execution::PartitionId,
-            members: execution::membership::MembershipCollector,
-        ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
-        {
-            self.events.lock().unwrap().push(Event::Membership {
-                partition: partition.get(),
-                digest: members.schema().digest(),
-                domain: members.into_domain(),
-            });
-            Ok(execution::RuntimeFilterSubmitOutcome::Completed)
-        }
-        fn max_contribution_bytes(&self) -> usize {
-            self.max_bytes.unwrap_or(1024)
-        }
-
-        fn submit(
-            &self,
-            partition: execution::PartitionId,
-            sequence: execution::ProducerSequence,
-            contribution: execution::RuntimeFilterContribution,
-        ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
-        {
-            self.events
-                .lock()
-                .expect("events lock")
-                .push(Event::Submit {
-                    partition: partition.get(),
-                    sequence: sequence.get(),
-                    contribution,
-                });
-            Ok(execution::RuntimeFilterSubmitOutcome::Applied)
-        }
-
-        fn close_partition(
-            &self,
-            partition: execution::PartitionId,
-            sequence: execution::ProducerSequence,
-        ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
-        {
-            self.events.lock().expect("events lock").push(Event::Close {
-                partition: partition.get(),
-                sequence: sequence.get(),
-            });
-            Ok(execution::RuntimeFilterSubmitOutcome::Completed)
-        }
-
-        fn fail(
-            &self,
-            _reason: execution::RuntimeFilterProducerFailure,
-        ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
-        {
-            Ok(execution::RuntimeFilterSubmitOutcome::TerminalNoop)
-        }
-    }
-
-    struct Session {
-        producer: Arc<RecordingProducer>,
-        producer_open_count: AtomicUsize,
-    }
-
-    impl Session {
-        fn producer_open_count(&self) -> usize {
-            self.producer_open_count.load(Ordering::Acquire)
-        }
-    }
-
-    impl execution::RuntimeFilterSession for Session {
-        fn open_producer(
-            &self,
-            _request: execution::RuntimeFilterProducerOpenRequest,
-        ) -> Result<
-            execution::RuntimeFilterBindOutcome<execution::SharedRuntimeFilterProducer>,
-            execution::RuntimeFilterContractViolation,
-        > {
-            self.producer_open_count.fetch_add(1, Ordering::AcqRel);
-            let producer = self.producer.clone() as execution::SharedRuntimeFilterProducer;
-            Ok(execution::RuntimeFilterBindOutcome::Bound(producer))
-        }
-
-        fn subscribe(
-            &self,
-            _request: execution::RuntimeFilterSubscriptionRequest,
-        ) -> Result<
-            execution::RuntimeFilterBindOutcome<execution::RuntimeFilterSubscriptionPin>,
-            execution::RuntimeFilterContractViolation,
-        > {
-            Err(execution::RuntimeFilterContractViolation::new(
-                execution::RuntimeFilterContractViolationKind::UnauthorizedBinding,
-                "producer test session has no subscriptions",
-            ))
-        }
-    }
-
-    fn producer_binding(
-        null_semantics: execution::RuntimeFilterNullSemantics,
-    ) -> (usize, execution::RuntimeFilterProducerContract) {
-        let schema =
-            execution::RuntimeFilterMembershipSchema::new(&DataType::Int32, null_semantics)
-                .expect("test membership schema");
-        let contract = execution::RuntimeFilterProducerContract::membership(
-            execution::RuntimeFilterBindingId::new(17),
-            execution::RuntimeFilterChannelId::new(23),
-            RuntimeFilterExecutionContract::Membership(schema),
-        )
-        .expect("test membership producer contract");
-        (0, contract)
-    }
-
-    fn exact_presence_factory(
-        recording: Arc<RecordingProducer>,
-    ) -> WorkerRuntimeFilterProducerFactory {
-        let session: execution::RuntimeFilterSessionRef = Arc::new(Session {
-            producer: recording,
-            producer_open_count: AtomicUsize::new(0),
-        });
-        let schema = execution::RuntimeFilterMembershipSchema::new(
-            &DataType::Boolean,
-            execution::RuntimeFilterNullSemantics::NullSafeEqual,
-        )
-        .unwrap();
-        let contract = execution::RuntimeFilterProducerContract::membership(
-            execution::RuntimeFilterBindingId::new(17),
-            execution::RuntimeFilterChannelId::new(23),
-            RuntimeFilterExecutionContract::Membership(schema),
-        )
-        .unwrap();
-        WorkerRuntimeFilterProducerFactory::from_compiled(
-            &[],
-            &[],
-            |_| unreachable!("presence has no key"),
-            session.clone(),
-            2,
-        )
-        .unwrap()
-        .with_exact_true_build_input(contract, session)
-        .unwrap()
-    }
-
-    #[test]
-    fn exact_build_presence_uses_actual_driver_eof_and_at_most_one_true() {
-        use execution::contribution::{
-            ContributionCodecExpectation, RuntimeFilterContribution, decode_contribution,
-        };
-        use novarocks_execution_types::{
-            filter_domain::MembershipValues, filter_domain::ValueDomainDelta,
-        };
-
-        let recording = Arc::new(RecordingProducer::default());
-        let factory = exact_presence_factory(recording.clone());
-        assert!(factory.create_for_driver(1, 0).is_err());
-        assert!(factory.create_for_driver(2, 2).is_err());
-        let mut present = factory.create_for_driver(2, 0).unwrap();
-        let mut empty = factory.create_for_driver(2, 1).unwrap();
-        present.bind(2).unwrap();
-        empty.bind(2).unwrap();
-
-        empty.submit_build_input(&[], 0).unwrap();
-        present.submit_build_input(&[], 1).unwrap();
-        present.submit_build_input(&[], 1_000_000).unwrap();
-        assert!(recording.events().is_empty());
-        empty.finish().unwrap();
-        assert_eq!(
-            recording.events(),
-            vec![Event::Close {
-                partition: 1,
-                sequence: 0
-            }]
-        );
-        present.finish().unwrap();
-        let events = recording.events();
-        let [
-            Event::Submit {
-                partition: 0,
-                sequence: 0,
-                contribution,
-            },
-            Event::Close {
-                partition: 0,
-                sequence: 1,
-            },
-        ] = events.as_slice()
-        else {
-            panic!("expected the single true domain and the exact terminal sequence: {events:?}");
-        };
-        assert_eq!(
-            decode_contribution(
-                contribution.canonical_bytes(),
-                &contribution.contract_digest(),
-                ContributionCodecExpectation::membership(
-                    &DataType::Boolean,
-                    contribution.contract_digest(),
-                ),
-                1024,
-            )
-            .unwrap(),
-            RuntimeFilterContribution::membership(ValueDomainDelta::new(
-                MembershipValues::boolean([true]),
-                false,
-            )),
-        );
-    }
-
-    #[test]
-    fn exact_build_presence_drop_or_size_failure_cannot_report_empty() {
-        let recording = Arc::new(RecordingProducer {
-            max_bytes: Some(1),
-            ..RecordingProducer::default()
-        });
-        let factory = exact_presence_factory(recording.clone());
-        let mut lost = factory.create_for_driver(2, 0).unwrap();
-        lost.bind(2).unwrap();
-        lost.submit_build_input(&[], 1).unwrap();
-        drop(lost);
-        assert!(recording.events().is_empty());
-
-        // Rebuild an independent producer after the previous binding failed.
-        let factory = exact_presence_factory(recording.clone());
-        let mut too_small = factory.create_for_driver(2, 1).unwrap();
-        too_small.bind(2).unwrap();
-        too_small.submit_build_input(&[], 1).unwrap();
-        let error = too_small.finish().unwrap_err();
-        assert!(error.to_string().contains("ResourceLimit"));
-        assert!(recording.events().is_empty());
-    }
-
-    #[test]
-    fn membership_producer_requires_exact_null_semantics_for_join_key() {
-        for (eq_null_safe, null_semantics, accepted) in [
-            (
-                false,
-                execution::RuntimeFilterNullSemantics::NeverMatches,
-                true,
-            ),
-            (
-                true,
-                execution::RuntimeFilterNullSemantics::NullSafeEqual,
-                true,
-            ),
-            (
-                false,
-                execution::RuntimeFilterNullSemantics::NullSafeEqual,
-                false,
-            ),
-            (
-                true,
-                execution::RuntimeFilterNullSemantics::NeverMatches,
-                false,
-            ),
-        ] {
-            let recording = Arc::new(RecordingProducer::default());
-            let session = Arc::new(Session {
-                producer: Arc::clone(&recording),
-                producer_open_count: AtomicUsize::new(0),
-            });
-            let session_ref: execution::RuntimeFilterSessionRef = session.clone();
-            let spec = producer_binding(null_semantics);
-
-            let factory = WorkerRuntimeFilterProducerFactory::from_compiled(
-                &[spec],
-                &[eq_null_safe],
-                |_| Ok(DataType::Int32),
-                session_ref,
-                1,
-            );
-
-            assert_eq!(factory.is_ok(), accepted);
-            assert_eq!(session.producer_open_count(), 0);
-            assert!(recording.events().is_empty());
-        }
-    }
-
-    #[test]
-    fn membership_producer_rejects_non_membership_kind_before_open() {
-        let recording = Arc::new(RecordingProducer::default());
-        let session = Arc::new(Session {
-            producer: Arc::clone(&recording),
-            producer_open_count: AtomicUsize::new(0),
-        });
-        let session_ref: execution::RuntimeFilterSessionRef = session.clone();
-        let order = execution::contribution::RuntimeOrderContract::new(
-            [execution::contribution::RuntimeOrderKey::new(
-                DataType::Int32,
-            )],
-            [2; 32],
-        );
-        let contract = execution::RuntimeFilterProducerContract::ordered_bound(
-            execution::RuntimeFilterBindingId::new(17),
-            execution::RuntimeFilterChannelId::new(23),
-            RuntimeFilterExecutionContract::Ordered(Arc::new(order).into()),
-        )
-        .expect("ordered-bound producer contract");
-        let spec = (0, contract);
-
-        let error = match WorkerRuntimeFilterProducerFactory::from_compiled(
-            &[spec],
-            &[false],
-            |_| Ok(DataType::Int32),
-            session_ref,
-            1,
-        ) {
-            Ok(_) => panic!("non-membership producer kind must fail"),
-            Err(error) => error,
-        };
-
-        assert!(
-            error
-                .to_string()
-                .contains("requires a membership producer contract")
-        );
-        assert_eq!(session.producer_open_count(), 0);
-        assert!(recording.events().is_empty());
-    }
-
-    #[test]
-    fn membership_is_handed_off_once_at_eof_for_any_batch_shape() {
-        use novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain::Exact;
-        use novarocks_execution_types::filter_domain::{MembershipValues, ValueDomainDelta};
-        for n in [0, 228, 229, 378, 449] {
-            let keys = (1..=n).collect::<Vec<i32>>();
-            let expected = Exact(ValueDomainDelta::new(
-                MembershipValues::int32(keys.iter().copied()),
-                false,
-            ));
-            for width in [1, 228, 449] {
-                let recording = Arc::new(RecordingProducer::default());
-                let session: execution::RuntimeFilterSessionRef = Arc::new(Session {
-                    producer: recording.clone(),
-                    producer_open_count: AtomicUsize::new(0),
-                });
-                let factory = WorkerRuntimeFilterProducerFactory::for_test(session, 1).unwrap();
-                let mut producers = factory.create_for_driver(1, 0).unwrap();
-                producers.bind(1).unwrap();
-                producers
-                    .submit(&[Arc::new(Int32Array::from(Vec::<i32>::new()))])
-                    .unwrap();
-                for batch in keys.chunks(width).chain(keys.chunks(width).rev()) {
-                    producers
-                        .submit(&[Arc::new(Int32Array::from(batch.to_vec()))])
-                        .unwrap();
-                }
-                assert!(recording.events().is_empty());
-                producers.finish().unwrap();
-                producers.finish().unwrap();
-                let events = recording.events();
-                assert!(
-                    matches!(events.as_slice(), [Event::Membership{partition:0, domain, ..}] if domain == &expected),
-                    "{events:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn stopping_one_key_keeps_other_keys_and_required_presence_active() {
-        use novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain::{All, Exact};
-        let presence = Arc::new(RecordingProducer::default());
-        let mut factory = exact_presence_factory(presence.clone());
-        let wide = Arc::new(RecordingProducer::default());
-        let narrow = Arc::new(RecordingProducer::default());
-        for (ordinal, producer) in [wide.clone(), narrow.clone()].into_iter().enumerate() {
-            factory
-                .bindings
-                .push(super::RpcMembershipProducerBinding::for_test(
-                    18 + ordinal as u32,
-                    ordinal,
-                    DataType::Int32,
-                    Arc::new(Session {
-                        producer,
-                        producer_open_count: AtomicUsize::new(0),
-                    }),
-                ));
-        }
-        let mut driver = factory.create_for_driver(2, 0).unwrap();
-        driver.bind(2).unwrap();
-        let values = (1..=100_001).collect::<Vec<i32>>();
-        driver
-            .submit_build_input(
-                &[
-                    Arc::new(Int32Array::from(values)),
-                    Arc::new(Int32Array::from(vec![1; 100_001])),
-                ],
-                100_001,
-            )
-            .unwrap();
-        driver
-            .submit_build_input(
-                &[
-                    Arc::new(Int32Array::from(vec![7])),
-                    Arc::new(Int32Array::from(vec![500])),
-                ],
-                1,
-            )
-            .unwrap();
-        assert!(presence.events().is_empty() && narrow.events().is_empty());
-        driver.finish().unwrap();
-        assert!(matches!(
-            wide.events().as_slice(),
-            [Event::Membership { domain: All, .. }]
-        ));
-        assert!(
-            matches!(narrow.events().as_slice(),[Event::Membership{domain:Exact(values),..}] if values.values()==&novarocks_execution_types::filter_domain::MembershipValues::int32([1,500]))
-        );
-        assert!(matches!(
-            presence.events().as_slice(),
-            [Event::Submit { .. }, Event::Close { sequence: 1, .. }]
-        ));
-    }
-
-    #[test]
-    fn null_safe_membership_producer_preserves_null_in_contribution() {
-        let recording = Arc::new(RecordingProducer::default());
-        let session = Arc::new(Session {
-            producer: Arc::clone(&recording),
-            producer_open_count: AtomicUsize::new(0),
-        });
-        let session_ref: execution::RuntimeFilterSessionRef = session;
-        let spec = producer_binding(execution::RuntimeFilterNullSemantics::NullSafeEqual);
-        let factory = WorkerRuntimeFilterProducerFactory::from_compiled(
-            &[spec],
-            &[true],
-            |_| Ok(DataType::Int32),
-            session_ref,
-            1,
-        )
-        .expect("null-safe membership binding is accepted");
-        let mut producers = factory
-            .create_for_driver(1, 0)
-            .expect("test producer stream");
-        producers.bind(1).expect("bind producer");
-        let arrays = vec![Arc::new(Int32Array::from(vec![Some(2), None])) as ArrayRef];
-        producers.submit(&arrays).expect("submit membership");
-        producers.finish().expect("close producer");
-
-        let events = recording.events();
-        let [
-            Event::Membership {
-                partition: 0,
-                domain,
-                ..
-            },
-        ] = events.as_slice()
-        else {
-            panic!("expected a completed partition: {events:?}");
-        };
-        assert_eq!(
-            domain,
-            &novarocks_execution_types::feedback_domain::RuntimeFilterFeedbackDomain::Exact(
-                novarocks_execution_types::filter_domain::ValueDomainDelta::new(
-                    novarocks_execution_types::filter_domain::MembershipValues::int32([2]),
-                    true
-                )
-            )
-        );
-    }
-}
+mod tests;

@@ -219,6 +219,37 @@ impl TemporalValue {
         value.validate(ty)
     }
 
+    /// Decode the order encoding of a relation key. A zoned key keeps only its
+    /// instant, so its representative uses UTC or offset zero.
+    pub fn from_order_bytes(ty: TemporalType, bytes: [u8; 12]) -> Result<Self, TemporalValueError> {
+        let (sign_mapped, fraction) = bytes.split_at(8);
+        let coarse = (u64::from_be_bytes(sign_mapped.try_into().expect("eight order bytes"))
+            ^ (1_u64 << 63)) as i64;
+        let fraction = u32::from_be_bytes(fraction.try_into().expect("four order bytes"));
+        let time = || TemporalMicros::new(coarse, fraction).ok_or(TemporalValueError::OutOfRange);
+        let value = match ty {
+            TemporalType::Time(_) => Self::Time(coarse),
+            TemporalType::TimeWithTimeZone(_) => Self::TimeWithTimeZone {
+                picos: coarse,
+                offset_minutes: 0,
+            },
+            TemporalType::Timestamp(_) => Self::Timestamp(time()?),
+            TemporalType::TimestampWithTimeZone(_) => Self::TimestampWithTimeZone {
+                instant: time()?,
+                zone: TimeZoneKey::UTC,
+            },
+            TemporalType::Interval(q) if q.is_year_month() => Self::IntervalYearMonth(
+                i32::try_from(coarse).map_err(|_| TemporalValueError::OutOfRange)?,
+            ),
+            TemporalType::Interval(_) => Self::IntervalDayTime(time()?),
+        };
+        if value.relation_key(ty)? == (TemporalRelationKey { coarse, fraction }) {
+            Ok(value)
+        } else {
+            Err(TemporalValueError::OutOfRange)
+        }
+    }
+
     pub fn to_carrier(self, ty: TemporalType) -> Result<TemporalCarrier, TemporalValueError> {
         let valid = self.validate(ty)?;
         let fixed = |value: TemporalMicros| {
@@ -303,36 +334,9 @@ pub struct TemporalRelationKey {
 }
 
 impl TemporalRelationKey {
-    /// Check an encoded relational key against its frozen declaration. Its
-    /// normalized zoned representative uses UTC or offset zero by definition.
+    /// Check an encoded relational key against its frozen declaration.
     pub fn from_order_bytes(ty: TemporalType, bytes: [u8; 12]) -> Result<Self, TemporalValueError> {
-        let (sign_mapped, fraction) = bytes.split_at(8);
-        let coarse = (u64::from_be_bytes(sign_mapped.try_into().expect("eight order bytes"))
-            ^ (1_u64 << 63)) as i64;
-        let fraction = u32::from_be_bytes(fraction.try_into().expect("four order bytes"));
-        let time = || TemporalMicros::new(coarse, fraction).ok_or(TemporalValueError::OutOfRange);
-        let value = match ty {
-            TemporalType::Time(_) => TemporalValue::Time(coarse),
-            TemporalType::TimeWithTimeZone(_) => TemporalValue::TimeWithTimeZone {
-                picos: coarse,
-                offset_minutes: 0,
-            },
-            TemporalType::Timestamp(_) => TemporalValue::Timestamp(time()?),
-            TemporalType::TimestampWithTimeZone(_) => TemporalValue::TimestampWithTimeZone {
-                instant: time()?,
-                zone: TimeZoneKey::UTC,
-            },
-            TemporalType::Interval(q) if q.is_year_month() => TemporalValue::IntervalYearMonth(
-                i32::try_from(coarse).map_err(|_| TemporalValueError::OutOfRange)?,
-            ),
-            TemporalType::Interval(_) => TemporalValue::IntervalDayTime(time()?),
-        };
-        let key = value.relation_key(ty)?;
-        if key.coarse == coarse && key.fraction == fraction {
-            Ok(key)
-        } else {
-            Err(TemporalValueError::OutOfRange)
-        }
+        TemporalValue::from_order_bytes(ty, bytes)?.relation_key(ty)
     }
 
     /// The key's fixed-width order encoding is independent of the payload

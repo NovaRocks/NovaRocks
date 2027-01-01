@@ -96,7 +96,6 @@ async fn columns_registered_in_one_file_open_it_once() {
         &metadata,
         2,
         &BTreeSet::from([1, 2, 3]),
-        metadata.current_schema(),
         SketchScope::History,
     );
     let (blobs, opens) = observing_opens(StatsLoader::load_registered_blobs(&sketches, &io)).await;

@@ -110,7 +110,7 @@ fn written(query: &ClientQueryDescription) -> (Value, Value) {
     let base = "https://gateway/lake";
     (
         serde_json::to_value(QuerySummary::new(query, base)).unwrap(),
-        serde_json::to_value(QueryDetail::new(query, base, None)).unwrap(),
+        serde_json::to_value(QueryDetail::new(query, base, None, None)).unwrap(),
     )
 }
 

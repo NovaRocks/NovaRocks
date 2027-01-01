@@ -19,14 +19,11 @@
 
 use super::*;
 use novarocks_local_program::{
-    AggregateTopNFilter, FilterLateApplyGranularity, FilterNullOrder, FilterOrderKey,
-    FilterOrderKeys, FilterSortDirection, is_aggregate_topn_key_type,
-    is_ordered_filter_flat_payload_type, single_key_ordered_filter_digests_observed,
-    visit_ordered_filter_key_type,
+    AggregateTopNFilter, FilterNullOrder, FilterOrderKey, FilterOrderKeys, FilterSortDirection,
+    is_aggregate_topn_key_type, is_ordered_filter_flat_payload_type,
+    single_key_ordered_filter_digests_observed, visit_ordered_filter_key_type,
 };
-use novarocks_physical_plan::{
-    AggregateGrouping, LateApplyGranularity, NullOrdering, SortDirection,
-};
+use novarocks_physical_plan::{AggregateGrouping, NullOrdering, SortDirection};
 use novarocks_scalar_types::OrderedComparisonAlgorithm;
 use std::num::NonZeroU32;
 
@@ -321,29 +318,6 @@ pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
         )
         .into());
     }
-    match consumer.activation {
-        RuntimeFilterConsumerActivation::NonBlockingLive {
-            late_apply: LateApplyGranularity::Batch,
-        } => {}
-        RuntimeFilterConsumerActivation::NonBlockingLive {
-            late_apply:
-                LateApplyGranularity::RowGroup
-                | LateApplyGranularity::Split
-                | LateApplyGranularity::File,
-        } => {
-            return Err(unsupported(
-                node,
-                "Aggregate TopN runtime-filter live Batch scan consumer",
-            )
-            .into());
-        }
-        _ => {
-            return Err(FragmentCompileError::Invalid(
-                "Aggregate TopN runtime-filter consumer requires live scan activation",
-            )
-            .into());
-        }
-    }
     for output in scan.output.columns.iter() {
         work.step()?;
         if !is_ordered_filter_flat_payload_type(&package.fragment().values()[output].ty) {
@@ -380,15 +354,8 @@ pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
             unsupported(node, "Aggregate TopN runtime-filter complete scan key type").into(),
         );
     }
-    let consumer = StaticFilterConsumer::try_new(
-        binding_id.get(),
-        filter.id.get(),
-        FilterConsumerActivation::NonBlockingLive {
-            late_apply: FilterLateApplyGranularity::Batch,
-        },
-        contract,
-    )
-    .map_err(static_filter)?;
+    let consumer = StaticFilterConsumer::try_new(binding_id.get(), filter.id.get(), contract)
+        .map_err(static_filter)?;
     if !planned.consumers.contains_key(&node) {
         crate::creation::before_tree_insert::<NodeId, Vec<PlannedConsumer>, H>(
             planned.consumers.len(),

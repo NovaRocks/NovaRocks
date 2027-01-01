@@ -153,15 +153,18 @@ impl StatisticsDraftPreparer {
     ///
     /// Registering a file replaces the snapshot's previous one, so sketches that
     /// are not copied into the new file would be lost. Each attempt looks them up
-    /// again, because another ANALYZE may have registered more since.
+    /// again, because another ANALYZE may have registered more since. The columns
+    /// are those of the measured snapshot, which time travel still shows, and
+    /// those of the table now, which can be newer than that snapshot.
     ///
     /// Design: ADR-0388 (docs/adr/ADR-0388-reuse-each-columns-nearest-ndv-sketch.md)
+    /// Design: ADR-0477 (docs/adr/ADR-0477-keep-column-statistics-through-schema-changes.md)
     async fn retained_sketches(
         &self,
         metadata: &TableMetadata,
         file_io: &crate::iceberg::io::FileIO,
     ) -> Result<Vec<RetainedSketch>, ConnectorError> {
-        let schema = metadata
+        let measured = metadata
             .snapshot_by_id(self.snapshot_id)
             .ok_or_else(|| corrupt("Statistics preparation lost its measured snapshot"))?
             .schema(metadata)
@@ -171,15 +174,12 @@ impl StatisticsDraftPreparer {
             .iter()
             .flat_map(|draft| draft.identity().input_fields().iter().copied())
             .collect();
-        let others = schema.field_id_to_fields().keys().copied();
-        let others = others.filter(|field| !computed.contains(field)).collect();
-        let earlier = reusable_sketches(
-            metadata,
-            self.snapshot_id,
-            &others,
-            &schema,
-            SketchScope::History,
-        );
+        let others = [&measured, metadata.current_schema()]
+            .into_iter()
+            .flat_map(|schema| schema.field_id_to_fields().keys().copied())
+            .filter(|field| !computed.contains(field))
+            .collect();
+        let earlier = reusable_sketches(metadata, self.snapshot_id, &others, SketchScope::History);
         if earlier.is_empty() {
             return Ok(Vec::new());
         }

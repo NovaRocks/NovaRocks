@@ -465,7 +465,7 @@ fn m07_scalar_bound_conditionals_keep_only_homogeneous_returned_domains() {
     assert_eq!(
         output_domains(
             sql_catalog![Value, Json],
-            "select coalesce(j,null),ifnull(null,h),ifnull(b,null),if(true,h,null),case when true then h else null end from t"
+            "select coalesce(j,null),coalesce(null,h),coalesce(b,null),if(true,h,null),case when true then h else null end from t"
         ),
         vec![
             Some(SqlType::Json),
@@ -478,7 +478,7 @@ fn m07_scalar_bound_conditionals_keep_only_homogeneous_returned_domains() {
     assert_eq!(
         output_domains(
             sql_catalog![Value, Json],
-            "select coalesce(v,v),ifnull(a,null),case when true then b else b end,coalesce(m,m),if(true,r,r) from t"
+            "select coalesce(v,v),coalesce(a,null),case when true then b else b end,coalesce(m,m),if(true,r,r) from t"
         ),
         vec![
             Some(SqlType::Variant),

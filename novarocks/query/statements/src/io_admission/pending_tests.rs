@@ -26,6 +26,47 @@ use novarocks_resource_api::stop::StopSource;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Wake, Waker};
 
+thread_local! {
+    static PAUSE_INSPECTED_REQUEST: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn pause_inspected_request() {
+    let pause = PAUSE_INSPECTED_REQUEST.with(|pause| pause.borrow_mut().take());
+    if let Some(pause) = pause {
+        pause();
+    }
+}
+
+/// Run `poll` on another thread while a progress turn inspects a request.
+/// The turn resumes once `poll` returns, or after a moment when `poll` has
+/// to wait for the turn.
+fn poll_during_inspection<T: Send>(
+    source: &MetadataIoAdmission,
+    root: &StatementContext,
+    cx: &mut Context<'_>,
+    poll: impl FnOnce() -> T + Send,
+) -> T {
+    std::thread::scope(|threads| {
+        let (inspecting, inspected) = std::sync::mpsc::channel();
+        let (polled, wait_for_poll) = std::sync::mpsc::channel();
+        let poller = threads.spawn(move || {
+            inspected.recv().unwrap();
+            let observed = poll();
+            let _ = polled.send(());
+            observed
+        });
+        PAUSE_INSPECTED_REQUEST.with(|pause| {
+            *pause.borrow_mut() = Some(Box::new(move || {
+                inspecting.send(()).unwrap();
+                let _ = wait_for_poll.recv_timeout(std::time::Duration::from_millis(200));
+            }));
+        });
+        assert!(source.poll_progress(root, cx).unwrap());
+        poller.join().unwrap()
+    })
+}
+
 #[derive(Default)]
 struct OriginalWake(AtomicUsize);
 impl Wake for OriginalWake {
@@ -138,7 +179,6 @@ fn receiving_wakes_the_same_source_and_dropped_caller_never_dispatches() {
         let incoming = source.requests.lock().unwrap();
         incoming.pending.first().map_or((0, false), |cell| {
             let state = cell.original.lock().unwrap();
-            let state = state.as_ref().unwrap();
             (
                 Arc::as_ptr(cell) as usize,
                 state.full.is_none() && !state.admitted,
@@ -175,7 +215,6 @@ fn receiving_wakes_the_same_source_and_dropped_caller_never_dispatches() {
             !body.bound.contains(&dependency)
                 && body.cells.iter().all(|cell| {
                     let cell = cell.original.lock().unwrap();
-                    let cell = cell.as_ref().unwrap();
                     !cell.admitted
                 }),
         )
@@ -406,5 +445,92 @@ fn every_scan_waiting_for_the_loaned_body_is_woken_by_its_return() {
     );
     assert_eq!(scans.each_ref().map(open), [true; 2]);
     drop(context);
+    assert!(finish(source, root, control, &mut cx));
+}
+
+#[test]
+fn a_poll_during_a_progress_turn_sees_the_admission() {
+    let (control, root) = original_governor();
+    let source = source(&root.statement);
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(ready(&source, &root.statement, &mut cx));
+    let request = source.request(route()).unwrap();
+    // This turn admits the request. The next one has nothing to change, so
+    // it owes no wake to a caller that arrives while it looks.
+    assert!(source.poll_progress(&root.statement, &mut cx).unwrap());
+    let mut permit = None;
+    let admitted = poll_during_inspection(&source, &root.statement, &mut cx, || {
+        request.poll_admitted_in(&mut permit, &mut Context::from_waker(Waker::noop()))
+    });
+    assert!(matches!(admitted, Poll::Ready(Ok(()))));
+    drop((request, permit));
+    assert!(finish(source, root, control, &mut cx));
+}
+
+#[test]
+fn a_route_added_during_a_progress_turn_is_admitted_by_the_next() {
+    let (control, root) = original_governor();
+    let source = source(&root.statement);
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(ready(&source, &root.statement, &mut cx));
+    let request = source.request(SharedDependency::LocalHost).unwrap();
+    assert!(source.poll_progress(&root.statement, &mut cx).unwrap());
+    let mut permit = None;
+    assert!(request.poll_admitted_in(&mut permit, &mut cx).is_ready());
+    let permit = permit.unwrap();
+    let dependency = route();
+    // Two readers of one admitted phase need the same new route.
+    let readers = [(); 2].map(|()| Arc::new(OriginalWake::default()));
+    let wakers = readers
+        .each_ref()
+        .map(|reader| Waker::from(Arc::clone(reader)));
+    let mut added = wakers
+        .each_ref()
+        .map(|_| Box::pin(permit.include_dependency(&dependency)));
+    let pending = poll_during_inspection(&source, &root.statement, &mut cx, || {
+        std::array::from_fn::<_, 2, _>(|reader| {
+            added[reader]
+                .as_mut()
+                .poll(&mut Context::from_waker(&wakers[reader]))
+                .is_pending()
+        })
+    });
+    assert_eq!(pending, [true; 2]);
+    assert!(source.poll_progress(&root.statement, &mut cx).unwrap());
+    assert!(
+        readers
+            .iter()
+            .all(|reader| reader.0.load(Ordering::SeqCst) > 0)
+    );
+    for (added, waker) in added.iter_mut().zip(&wakers) {
+        let result = added.as_mut().poll(&mut Context::from_waker(waker));
+        assert!(matches!(result, Poll::Ready(Ok(()))));
+    }
+    drop(added);
+    drop((request, permit));
+    assert!(finish(source, root, control, &mut cx));
+}
+
+#[test]
+fn every_waiter_learns_that_the_source_is_ready() {
+    let (control, root) = original_governor();
+    let source = source(&root.statement);
+    let driver = Waker::from(Arc::new(OriginalWake::default()));
+    let mut cx = Context::from_waker(&driver);
+    let waiters = [(); 2].map(|()| Arc::new(OriginalWake::default()));
+    let poll = |waiter: &Arc<OriginalWake>| {
+        let waker = Waker::from(Arc::clone(waiter));
+        source
+            .poll_read_source_ready(&mut Context::from_waker(&waker))
+            .is_ready()
+    };
+    assert_eq!(waiters.each_ref().map(poll), [false; 2]);
+    assert!(ready(&source, &root.statement, &mut cx));
+    assert!(
+        waiters
+            .iter()
+            .all(|waiter| waiter.0.load(Ordering::SeqCst) > 0)
+    );
+    assert_eq!(waiters.each_ref().map(poll), [true; 2]);
     assert!(finish(source, root, control, &mut cx));
 }

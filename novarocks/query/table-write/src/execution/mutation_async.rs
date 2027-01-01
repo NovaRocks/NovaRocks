@@ -573,13 +573,13 @@ pub async fn compile_routed_mutation_write(
             options.unwrap_or_else(novarocks_query::preparation::contract::synthetic_query_options),
         );
         let session = Arc::clone(session);
-        let capacity =
-            novarocks_query::preparation::physical_encoding::encoding_capacity(execution)?.clone();
+        let statement =
+            novarocks_query::preparation::physical_encoding::StatementEncoding::of(execution)?;
         let kernel = state.clone();
         let assembly = cpu
             .encode(connector, move |control| {
                 finish_change_stream_write(
-                    &kernel, completion, facts, access, &session, options, &control, &capacity,
+                    &kernel, completion, facts, access, &session, options, &control, &statement,
                 )
             })
             .await?;

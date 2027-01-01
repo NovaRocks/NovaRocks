@@ -82,7 +82,6 @@ impl TargetScan {
         &self.pending
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn is_settled(&self) -> bool {
         self.retired || self.seal == Seal::Confirmed
     }

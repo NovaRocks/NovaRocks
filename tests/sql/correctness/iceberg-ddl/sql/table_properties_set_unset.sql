@@ -37,21 +37,21 @@ ALTER TABLE p SET PROPERTIES compression_codec = 'ZSTD';
 SELECT id FROM p ORDER BY id;
 
 -- query 5
-ALTER TABLE p SET PROPERTIES gc_enabled = true, extra_properties = MAP(ARRAY['comment'], ARRAY['hello']);
+ALTER TABLE p SET PROPERTIES gc_enabled = true, extra_properties = MAP(ARRAY['owner.note'], ARRAY['hello']);
 
 -- query 6
 SELECT id FROM p ORDER BY id;
 
 -- query 7
 -- Overwrite an existing key.
-ALTER TABLE p SET PROPERTIES extra_properties = MAP(ARRAY['comment'], ARRAY['world']);
+ALTER TABLE p SET PROPERTIES extra_properties = MAP(ARRAY['owner.note'], ARRAY['world']);
 
 -- query 8
 SELECT id FROM p ORDER BY id;
 
 -- query 9
 -- @skip_trino=unset_extra_properties is a NovaRocks procedure.
-ALTER TABLE p EXECUTE unset_extra_properties(keys => ARRAY['comment'], if_exists => false);
+ALTER TABLE p EXECUTE unset_extra_properties(keys => ARRAY['owner.note'], if_exists => false);
 
 -- query 10
 SELECT id FROM p ORDER BY id;
@@ -188,6 +188,11 @@ SELECT IF(min(sort_order_id)>0 AND count_if(sort_order_id IS NULL)=0,
 FROM "ordered_copy$files" WHERE content=0;
 
 -- query 36
+-- The table comment has its own statement.
+-- @expect_trino_error=INVALID_TABLE_PROPERTY,USER_ERROR
+ALTER TABLE p SET PROPERTIES extra_properties = MAP(ARRAY['comment'], ARRAY['hello']);
+
+-- query 37
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ordered_copy;

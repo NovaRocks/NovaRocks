@@ -106,6 +106,15 @@ pub(super) fn verify(
             "SET SESSION enable_dynamic_filtering = true",
             deadline,
         )?;
+        // Longer than the hold below, so only the filters can end the wait.
+        rf_execute(
+            &mut client,
+            format!(
+                "SET SESSION {}.dynamic_filtering_wait_timeout = '20s'",
+                tables.catalog
+            ),
+            deadline,
+        )?;
         let resources = resource_snapshot(context)?;
         let before = context.handle().fe_log_contents()?;
         let (pending, observation) = arm_selected(context, &client, &selected, &sql)?;
@@ -121,6 +130,9 @@ pub(super) fn verify(
                         &selected,
                         novarocks_dev_controls::HOLD_FEEDBACK_READ,
                     )?;
+                    // Outlast the default wait of the catalog. A scan that
+                    // ignored the session property would have started.
+                    let default_wait_over = Instant::now() + Duration::from_millis(1_500);
                     loop {
                         let log = context.handle().fe_log_contents()?;
                         let appended = log
@@ -135,7 +147,8 @@ pub(super) fn verify(
                             appended,
                             marker_value(line, "execution_id=")?,
                             true,
-                        )? {
+                        )? && Instant::now() >= default_wait_over
+                        {
                             break;
                         }
                         thread::sleep(
@@ -234,8 +247,8 @@ fn scoped<'a>(log: &'a str, marker: &str, execution: &str) -> Vec<&'a str> {
         .collect()
 }
 
-// The placement determines whether the held RPC must see a combined response,
-// or another Task can already open the probe scan.
+// The probe scan prunes by both columns, so its first wait covers both filters
+// whether one Task or two report them.
 fn check(context: &mut ScenarioContext, log: &str, execution: &str, held: bool) -> Result<bool> {
     let selected = scoped(log, markers::RF_FEEDBACK_SELECTED, execution);
     let admitted = scoped(log, markers::RF_FEEDBACK_ADMITTED, execution);
@@ -273,18 +286,22 @@ fn check(context: &mut ScenarioContext, log: &str, execution: &str, held: bool) 
         channels.len() == 2 && publications.len() == 2,
         "unexpected feedback: {selected:?} {publications:?}"
     );
-    if held && tasks.len() == 1 {
-        ensure!(
-            admitted.is_empty(),
-            "a held Task was admitted: {admitted:?}"
-        );
-    } else if held {
-        if admitted.is_empty() || waits.is_empty() {
+    let ended = waits
+        .iter()
+        .filter(|line| !line.contains("outcome=\"no_filter\""))
+        .collect::<Vec<_>>();
+    if held {
+        let expected = tasks.len() - 1;
+        if admitted.len() < expected {
             return Ok(false);
         }
         ensure!(
-            admitted.len() == 1 && waits.iter().any(|line| line.contains("outcome=\"ready\"")),
-            "independent Task did not release the scan: {admitted:?} {waits:?}"
+            admitted.len() == expected,
+            "a held Task was admitted: {admitted:?}"
+        );
+        ensure!(
+            ended.is_empty(),
+            "a scan started without every filter: {ended:?}"
         );
     } else {
         let received = admitted
@@ -294,6 +311,10 @@ fn check(context: &mut ScenarioContext, log: &str, execution: &str, held: bool) 
         ensure!(
             channels == received,
             "missing admitted channel: {admitted:?}"
+        );
+        ensure!(
+            ended.len() == 1 && ended[0].contains("outcome=\"ready\""),
+            "the probe scan did not end its wait with both filters: {waits:?}"
         );
     }
     context.action(format!("held={held} selected={selected:?} committed={publications:?} admitted={admitted:?} waits={waits:?}"));

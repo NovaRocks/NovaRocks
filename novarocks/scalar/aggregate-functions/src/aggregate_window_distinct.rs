@@ -17,10 +17,10 @@
 //! A partition owns one table per call. Callers choose the order of positions
 //! and which rows participate. No array or physical row address survives a step.
 
-use crate::aggregate_distinct_key::{self as key, Bound, Bytes};
 use arrow_array::ArrayRef;
 use hashbrown::HashTable;
 use novarocks_functions::KernelFailure;
+use novarocks_functions::aggregate_distinct_key::{self as key, Bound, Bytes};
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
 use novarocks_functions::aggregate_scalar::ScalarStateAllocator;
 use novarocks_functions::kernel_control::internal;
