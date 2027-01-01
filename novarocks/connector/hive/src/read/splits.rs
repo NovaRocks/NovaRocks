@@ -20,6 +20,7 @@ fn length(remaining: u64) -> u64 {
     }
 }
 mod listing;
+mod symlink;
 use crate::properties::SESSION_IGNORE_ABSENT;
 use listing::{prefix, visible};
 use novarocks_connector_types::ConnectorValue;
@@ -50,12 +51,20 @@ impl Split {
     pub(super) fn belongs_to(&self, table: &Table) -> bool {
         let directory = match (&table.directory, &self.partition) {
             (Some(path), None) => path,
-            (None, Some(part)) if !part.name.is_empty() && !part.directory.is_empty() => {
+            (None, Some(part))
+                if !part.name.is_empty() && !part.directory.location().is_empty() =>
+            {
                 &part.directory
             }
             _ => return false,
         };
-        self.id == table.id && visible(&prefix(directory), &self.path, table.recursive)
+        self.id == table.id
+            && match directory {
+                Directory::Data(root) => visible(&prefix(root), &self.path, table.recursive),
+                // The FE resolves the exact target. The worker opens that target
+                // under its own authority, never relative to the manifest.
+                Directory::Symlink(_) => symlink::target_parent(&self.path).is_ok(),
+            }
     }
 }
 
@@ -167,15 +176,18 @@ fn files(
                 None
             };
             let directory = match &selected {
-                Some(p) => p.directory.as_str(),
-                None => table.directory.as_deref().ok_or_else(invalid)?,
+                Some(p) => &p.directory,
+                None => table.directory.as_ref().ok_or_else(invalid)?,
             };
-            let mut entries = listing::files(&listing,&request,directory,table.recursive,ignore_absent,&stop);
+            let mut entries = match directory {
+                Directory::Data(root) => listing::files(&listing, &request, root, table.recursive, ignore_absent, &stop),
+                Directory::Symlink(root) => symlink::files(&listing, &request, root, &stop),
+            };
             while let Some(entry) = entries.next().await {
                 stop.check()?;
-                let listing::Status{path,size,modified_ms}=entry?;
-                if size>0 {
-                    yield File { path, size,modified_ms,start: 0, partition: selected.clone() };
+                let listing::Status { path, size, modified_ms } = entry?;
+                if size > 0 {
+                    yield File { path, size, modified_ms, start: 0, partition: selected.clone() };
                 }
             }
             if partitions.is_none() {

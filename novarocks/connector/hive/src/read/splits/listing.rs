@@ -51,20 +51,26 @@ pub(super) fn files<'a>(
     stop: &'a FileCancellation,
 ) -> BoxStream<'a, Result<Status, Error>> {
     Box::pin(async_stream::try_stream! {
-        let root=prefix(directory);
-        let mut entries=listing.storage.list(request,directory,recursive,stop).await?;
-        let mut found=false;
-        while let Some(entry)=entries.next().await{
+        let root = prefix(directory);
+        let mut entries = listing.storage.list(request, directory, recursive, stop).await?;
+        let mut found = false;
+        while let Some(entry) = entries.next().await {
             stop.check()?;
-            let (path,size,is_dir,modified,archive)=entry?.into_parts();
-            if !is_dir && listing.settings.glacier.allows(archive) && visible(&root,&path,recursive){
-                found=true;
-                let modified_ms=modified.ok_or_else(||Error::new(Kind::CorruptData,"Missing object modification time"))?;
-                yield Status{path,size,modified_ms};
+            let (path, size, is_dir, modified, archive) = entry?.into_parts();
+            if is_dir || !listing.settings.glacier.allows(archive) || !visible(&root, &path, recursive) {
+                continue;
             }
+            found = true;
+            let modified_ms = modified.ok_or_else(|| {
+                Error::new(Kind::CorruptData, "Missing object modification time")
+            })?;
+            yield Status { path, size, modified_ms };
         }
-        if !found && !ignore_absent && listing.storage.directory_exists(request,directory,stop).await? == Some(false) {
-            Err(Error::new(Kind::NotFound,"HIVE_FILE_NOT_FOUND: Partition location does not exist").with_public_failure_detail())?;
+        if !found && !ignore_absent
+            && listing.storage.directory_exists(request, directory, stop).await? == Some(false)
+        {
+            Err(Error::new(Kind::NotFound, "HIVE_FILE_NOT_FOUND: Partition location does not exist")
+                .with_public_failure_detail())?;
         }
     })
 }

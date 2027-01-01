@@ -7,7 +7,7 @@ use super::*;
 fn private_ranges_and_projection_are_bound_to_one_relation() {
     let t = Table {
         id: [5; 16],
-        directory: Some("s3a://warehouse/db/flat".into()),
+        directory: Some(Directory::Data("s3a://warehouse/db/flat".into())),
         recursive: false,
         partitions: None,
         blocked: false,
@@ -77,7 +77,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
     let id = [2; 16];
     let t = Table {
         id,
-        directory: Some("s3://bucket/path".into()),
+        directory: Some(Directory::Data("s3://bucket/path".into())),
         recursive: false,
         partitions: None,
         blocked: false,

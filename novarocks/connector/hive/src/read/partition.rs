@@ -48,14 +48,14 @@ pub(super) struct Plan {
 #[serde(deny_unknown_fields)]
 pub(super) struct Selected {
     pub(super) name: String,
-    pub(super) directory: String,
+    pub(super) directory: Directory,
     pub(super) values: BTreeMap<usize, String>,
 }
 
 impl Selected {
     pub(super) fn heap_bytes(&self) -> usize {
         self.name.len()
-            + self.directory.len()
+            + self.directory.location().len()
             + self
                 .values
                 .values()
