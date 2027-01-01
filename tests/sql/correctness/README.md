@@ -72,7 +72,6 @@ authoritative current list.
 | `mysql` | `mysql` | full<br>catalogs: mysql<br>catalogs: mysql, ice_rest<br>catalogs: mysql, mysql_names, mysql_limited<br>catalogs: mysql, mysql_ro<br>catalogs: mysql, mysql_zero<br>catalogs: mysql_cached<br>fixture: Requires an isolated MySQL instance. |
 | `optimizer` | `optimizer.plan` | admission<br>3 real BEs<br>catalogs: ice_rest |
 | `paimon` | `paimon` | full<br>3 real BEs<br>catalogs: paimon<br>catalogs: paimon, ice_rest<br>fixture: Requires a Paimon v2 reference publication. |
-| `paimon_extended` | `paimon` | full<br>3 real BEs<br>catalogs: paimon<br>catalogs: paimon, ice_rest<br>fixture: Requires a Paimon v2 reference publication.<br>DISABLED: Deferred Paimon primary keys and extended types require SDK evidence |
 | `project` | `projection` | admission<br>catalogs: ice_rest |
 | `query-lifecycle` | `task.lifecycle` | admission<br>3 real BEs<br>catalogs: ice_rest |
 | `runtime-filter` | `runtime-filter` | admission<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest |

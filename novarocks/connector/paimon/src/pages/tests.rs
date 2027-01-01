@@ -177,8 +177,9 @@ fn scalar_channels_keep_decimal_scale_negative_micros_nulls_and_binary() {
 fn mismatched_field_id_fails_even_when_name_and_type_match() {
     use arrow::datatypes::{Field, Schema};
     let (batch, keys) = data();
-    let field = Field::new("id", DataType::Int32, true)
-        .with_metadata(std::collections::HashMap::from([("PARQUET:field_id".to_string(), "3".to_string())]));
+    let field = Field::new("id", DataType::Int32, true).with_metadata(
+        std::collections::HashMap::from([("PARQUET:field_id".to_string(), "3".to_string())]),
+    );
     let bad = RecordBatch::try_new(
         Arc::new(Schema::new(vec![field])),
         vec![batch.column(0).clone()],

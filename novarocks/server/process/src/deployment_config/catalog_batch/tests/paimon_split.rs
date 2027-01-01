@@ -66,12 +66,26 @@ fn paimon_split_roundtrip() {
     let config = super::paimon_io::store();
     assert!(config["fe_id"] != config["be_id"]);
     assert!(manifest["catalog"]["endpoint"].as_str() == Some(config["endpoint"].as_str()));
-    for (name,expected) in [
-        ("append_rename",2),("split_scale",4096),("orders_change",2),("mixed_append",65537),
-        ("pk_dynamic",5),("pk_default",3),("pk_sequence",4),("pk_composite",3),("pk_date_decimal",3),
-        ("pk_first",2),("pk_partial",1),("pk_history",1),("unsupported_dv",2),
-        ("unsupported_orc",1),("unsupported_avro_data",1),("unsupported_aggregation",1),
-        ("type_matrix",2),("negative_time",2),("schema_evolution",3)
+    for (name, expected) in [
+        ("append_rename", 2),
+        ("split_scale", 4096),
+        ("orders_change", 2),
+        ("mixed_append", 65537),
+        ("pk_dynamic", 5),
+        ("pk_default", 3),
+        ("pk_sequence", 4),
+        ("pk_composite", 3),
+        ("pk_date_decimal", 3),
+        ("pk_first", 2),
+        ("pk_partial", 1),
+        ("pk_history", 1),
+        ("unsupported_dv", 2),
+        ("unsupported_orc", 1),
+        ("unsupported_avro_data", 1),
+        ("unsupported_aggregation", 1),
+        ("type_matrix", 2),
+        ("negative_time", 2),
+        ("schema_evolution", 3),
     ] {
         let dir = tempfile::tempdir().unwrap();
         for role in ["split-fe", "split-be", "split-replay"] {
@@ -92,10 +106,17 @@ fn paimon_split_roundtrip() {
                 .unwrap();
             assert!(status.success() && dir.path().join(role).exists());
         }
-        let reference=fs::read(dir.path().join("sdk-rows")).unwrap();
+        let reference = fs::read(dir.path().join("sdk-rows")).unwrap();
         for worker in ["split-be", "split-replay"] {
-            assert_eq!(fs::read_to_string(dir.path().join(worker)).unwrap(),expected.to_string(),"{name} {worker}");
-            assert!(fs::read(dir.path().join(format!("{worker}-rows"))).unwrap()==reference,"{name} {worker} diverged from the unfiltered SDK");
+            assert_eq!(
+                fs::read_to_string(dir.path().join(worker)).unwrap(),
+                expected.to_string(),
+                "{name} {worker}"
+            );
+            assert!(
+                fs::read(dir.path().join(format!("{worker}-rows"))).unwrap() == reference,
+                "{name} {worker} diverged from the unfiltered SDK"
+            );
         }
     }
 }
@@ -148,15 +169,28 @@ fn ledger() -> ConnectorDecodeLedger {
     )
 }
 
-type Rows=Vec<Vec<Option<String>>>;
-fn collect_batch(rows:&mut Rows,batch:arrow::record_batch::RecordBatch) {
-    for i in 0..batch.num_rows(){
-        rows.push(batch.columns().iter().map(|a| (!a.is_null(i)).then(||arrow::util::display::array_value_to_string(a,i).unwrap())).collect());
+type Rows = Vec<Vec<Option<String>>>;
+fn collect_batch(rows: &mut Rows, batch: arrow::record_batch::RecordBatch) {
+    for i in 0..batch.num_rows() {
+        rows.push(
+            batch
+                .columns()
+                .iter()
+                .map(|a| {
+                    (!a.is_null(i))
+                        .then(|| arrow::util::display::array_value_to_string(a, i).unwrap())
+                })
+                .collect(),
+        );
     }
 }
-fn save_rows(dir:&Path,owner:&str,mut rows:Rows){
+fn save_rows(dir: &Path, owner: &str, mut rows: Rows) {
     rows.sort_unstable();
-    fs::write(dir.join(format!("{owner}-rows")),serde_json::to_vec(&rows).unwrap()).unwrap();
+    fs::write(
+        dir.join(format!("{owner}-rows")),
+        serde_json::to_vec(&rows).unwrap(),
+    )
+    .unwrap();
 }
 
 pub(super) async fn exercise(
@@ -190,10 +224,14 @@ pub(super) async fn exercise(
         )
         .await
         .unwrap();
-        let mut reference=restore::sdk_reference(install,context(),&view).await.unwrap();
-        let mut rows=Vec::new();
-        while let Some(batch)=reference.next().await {collect_batch(&mut rows,batch.unwrap());}
-        save_rows(dir,"sdk",rows);
+        let mut reference = restore::sdk_reference(install, context(), &view)
+            .await
+            .unwrap();
+        let mut rows = Vec::new();
+        while let Some(batch) = reference.next().await {
+            collect_batch(&mut rows, batch.unwrap());
+        }
+        save_rows(dir, "sdk", rows);
         let view_bytes = codec.encode_private(&view).unwrap();
         fs::write(dir.join("view"), &view_bytes).unwrap();
         let mut src = Source::open(install.clone(), view, context()).unwrap();
@@ -287,14 +325,14 @@ pub(super) async fn exercise(
         let mut stream =
             restore::open(install, request.clone(), ranges, &budget, &view, &unit).unwrap();
         while let Some(batch) = stream.next().await {
-            collect_batch(&mut rows,batch.unwrap());
+            collect_batch(&mut rows, batch.unwrap());
         }
     }
     service.close_admission();
     service.drain().await.unwrap();
     assert_eq!(budget.held_bytes(), 0);
     fs::write(dir.join(role), rows.len().to_string()).unwrap();
-    save_rows(dir,role,rows);
+    save_rows(dir, role, rows);
 }
 
 struct Ledger;

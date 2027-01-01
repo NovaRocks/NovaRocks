@@ -171,8 +171,13 @@ impl Scenario for PaimonCatalogDiscovery {
             .execute("SELECT id FROM paimon_catalog.fixture.append_rename ORDER BY id")
             .and_then(paimon_integer_rows)?;
         ensure!(rows == [1, 2], "Paimon discovery lost rows");
-        let orc=session.execute("SELECT id, value FROM paimon_catalog.fixture.unsupported_orc").and_then(paimon_int_text)?;
-        ensure!(orc==[(1,"orc".into())],"Paimon ORC rows differ from the oracle");
+        let orc = session
+            .execute("SELECT id, value FROM paimon_catalog.fixture.unsupported_orc")
+            .and_then(paimon_int_text)?;
+        ensure!(
+            orc == [(1, "orc".into())],
+            "Paimon ORC rows differ from the oracle"
+        );
         Ok(())
     }
 }
@@ -536,24 +541,36 @@ impl Scenario for PaimonMergeFilterCorrectness {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let fixture=prepare_owned_fixture(scenario_root,"s2")?;
-        let root=fixture.root.clone();
-        *self.fixture.lock().expect("Paimon fixture mutex poisoned")=Some(fixture);
-        paimon_launch_config(scenario_root,"paimon_merge",&load_fixture(&root.join("manifest.json"),"s2")?,None)
+        let fixture = prepare_owned_fixture(scenario_root, "s2")?;
+        let root = fixture.root.clone();
+        *self.fixture.lock().expect("Paimon fixture mutex poisoned") = Some(fixture);
+        paimon_launch_config(
+            scenario_root,
+            "paimon_merge",
+            &load_fixture(&root.join("manifest.json"), "s2")?,
+            None,
+        )
     }
 
-    fn run(&self, context:&mut ScenarioContext)->Result<()> {
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let fixture=self.fixture.lock().expect("Paimon fixture mutex poisoned").clone().context("missing merge fixture")?;
-        let baseline=resource_baseline(context)?;
-        let mut control=connect(context,"connect Paimon merge control session")?;
-        for stage in ["s2","compacted"] {
-            if stage=="compacted"{advance_owned_fixture(&fixture,stage,context.deadline())?;}
-            load_fixture(&fixture.root.join("manifest.json"),stage)?;
+        let fixture = self
+            .fixture
+            .lock()
+            .expect("Paimon fixture mutex poisoned")
+            .clone()
+            .context("missing merge fixture")?;
+        let baseline = resource_baseline(context)?;
+        let mut control = connect(context, "connect Paimon merge control session")?;
+        for stage in ["s2", "compacted"] {
+            if stage == "compacted" {
+                advance_owned_fixture(&fixture, stage, context.deadline())?;
+            }
+            load_fixture(&fixture.root.join("manifest.json"), stage)?;
             verify_fixture(&fixture.root)?;
             context.action(format!("check merged rows at {stage}"));
             check_merged_rows(&mut control)?;
-            await_resource_convergence(context,&baseline,"Paimon merge/filter reads")?;
+            await_resource_convergence(context, &baseline, "Paimon merge/filter reads")?;
         }
         Ok(())
     }
@@ -570,95 +587,124 @@ impl Scenario for PaimonMergeFilterCorrectness {
     }
 }
 
+fn check_merged_rows(control: &mut SqlSession) -> Result<()> {
+    const CATALOG: &str = "paimon_merge";
+    let compacted: Vec<(i64, i64, String)> = control
+        .execute(format!(
+            "SELECT id, metric, note FROM {CATALOG}.fixture.pk_default ORDER BY id"
+        ))
+        .and_then(paimon_int_int_text)
+        .context("read compacted deduplicate Paimon table")?;
+    ensure!(
+        compacted
+            == [
+                (1, 21, "new-a".to_string()),
+                (2, 22, "new-b".to_string()),
+                (4, 40, "new-d".to_string()),
+            ],
+        "compacted deduplicate result differs from the oracle: {compacted:?}"
+    );
 
-fn check_merged_rows(control:&mut SqlSession)->Result<()>{
-    const CATALOG:&str="paimon_merge";
-        let compacted: Vec<(i64, i64, String)> = control
-            .execute(format!(
-                "SELECT id, metric, note FROM {CATALOG}.fixture.pk_default ORDER BY id"
-            ))
-            .and_then(paimon_int_int_text)
-            .context("read compacted deduplicate Paimon table")?;
-        ensure!(
-            compacted
-                == [
-                    (1, 21, "new-a".to_string()),
-                    (2, 22, "new-b".to_string()),
-                    (4, 40, "new-d".to_string()),
-                ],
-            "compacted deduplicate result differs from the oracle: {compacted:?}"
-        );
+    let uncompact: Vec<(i64, i64, String)> = control
+        .execute(format!(
+            "SELECT id, metric, note FROM {CATALOG}.fixture.pk_dynamic ORDER BY id"
+        ))
+        .and_then(paimon_int_int_text)
+        .context("read uncompact dynamic-bucket deduplicate Paimon table")?;
+    ensure!(
+        uncompact
+            == [
+                (101, 1111, "d101-new".to_string()),
+                (102, 1020, "d102".to_string()),
+                (103, 1030, "d103".to_string()),
+                (104, 1040, "d104".to_string()),
+                (105, 1050, "d105".to_string()),
+            ],
+        "uncompact deduplicate result differs from the oracle: {uncompact:?}"
+    );
 
-        let uncompact: Vec<(i64, i64, String)> = control
-            .execute(format!(
-                "SELECT id, metric, note FROM {CATALOG}.fixture.pk_dynamic ORDER BY id"
-            ))
-            .and_then(paimon_int_int_text)
-            .context("read uncompact dynamic-bucket deduplicate Paimon table")?;
-        ensure!(
-            uncompact
-                == [
-                    (101, 1111, "d101-new".to_string()),
-                    (102, 1020, "d102".to_string()),
-                    (103, 1030, "d103".to_string()),
-                    (104, 1040, "d104".to_string()),
-                    (105, 1050, "d105".to_string()),
-                ],
-            "uncompact deduplicate result differs from the oracle: {uncompact:?}"
-        );
+    let sequence: Vec<(i64, i64, String)> = control
+        .execute(format!(
+            "SELECT id, seq, value FROM {CATALOG}.fixture.pk_sequence ORDER BY id"
+        ))
+        .and_then(paimon_int_int_text)
+        .context("read sequence-field Paimon table")?;
+    ensure!(
+        sequence
+            == [
+                (1, 11, "seq-11".to_string()),
+                (3, 1, "seq-1".to_string()),
+                (4, 7, "equal-second".to_string()),
+                (5, 10, "early-higher".to_string()),
+            ],
+        "sequence-field winners differ from the oracle: {sequence:?}"
+    );
 
-        let sequence: Vec<(i64, i64, String)> = control
-            .execute(format!(
-                "SELECT id, seq, value FROM {CATALOG}.fixture.pk_sequence ORDER BY id"
-            ))
-            .and_then(paimon_int_int_text)
-            .context("read sequence-field Paimon table")?;
-        ensure!(
-            sequence
-                == [
-                    (1, 11, "seq-11".to_string()),
-                    (3, 1, "seq-1".to_string()),
-                    (4, 7, "equal-second".to_string()),
-                    (5,10,"early-higher".to_string()),
-                ],
-            "sequence-field winners differ from the oracle: {sequence:?}"
-        );
-
-        let filtered: Vec<(i64, i64)> = control
-            .execute(format!(
-                "SELECT id, metric FROM {CATALOG}.fixture.pk_dynamic \
+    let filtered: Vec<(i64, i64)> = control
+        .execute(format!(
+            "SELECT id, metric FROM {CATALOG}.fixture.pk_dynamic \
                  WHERE (id = 101 OR id = 105) AND metric >= 1050 ORDER BY id LIMIT 2"
-            ))
-            .and_then(paimon_int_int)
-            .context("apply engine predicate and limit after Paimon merge")?;
-        ensure!(
-            filtered == [(101, 1111), (105, 1050)],
-            "filter/limit changed merged Paimon rows: {filtered:?}"
-        );
-        let deleted: Vec<i64> = control
-            .execute(format!(
-                "SELECT count(*) FROM {CATALOG}.fixture.pk_all_deleted"
-            ))
-            .and_then(paimon_integer_rows)
-            .context("read all-deleted Paimon key group")?;
-        ensure!(
-            deleted == [0],
-            "deleted Paimon keys were resurrected: {deleted:?}"
-        );
+        ))
+        .and_then(paimon_int_int)
+        .context("apply engine predicate and limit after Paimon merge")?;
+    ensure!(
+        filtered == [(101, 1111), (105, 1050)],
+        "filter/limit changed merged Paimon rows: {filtered:?}"
+    );
+    let deleted: Vec<i64> = control
+        .execute(format!(
+            "SELECT count(*) FROM {CATALOG}.fixture.pk_all_deleted"
+        ))
+        .and_then(paimon_integer_rows)
+        .context("read all-deleted Paimon key group")?;
+    ensure!(
+        deleted == [0],
+        "deleted Paimon keys were resurrected: {deleted:?}"
+    );
 
-        let visible=control.execute(format!("SELECT id,amount FROM {CATALOG}.fixture.orders_change ORDER BY id")).and_then(paimon_int_int)?;
-        ensure!(visible==[(1,50),(3,10)],"stale or deleted order: {visible:?}");
-        let amounts=control.execute(format!("SELECT amount FROM {CATALOG}.fixture.orders_change ORDER BY amount")).and_then(paimon_integer_rows)?;
-        ensure!(amounts==[10,50],"projection lost change history");
-        let totals=control.execute(format!("SELECT count(*),sum(amount) FROM {CATALOG}.fixture.orders_change")).and_then(paimon_int_int)?;
-        ensure!(totals==[(2,60)],"aggregate included stale data");
-        let keys=control.execute(format!("SELECT id FROM {CATALOG}.fixture.orders_change WHERE amount=10")).and_then(paimon_integer_rows)?;
-        ensure!(keys==[3],"non-key predicate resurrected an order");
-        let lower=control.execute(format!("SELECT count(*) FROM {CATALOG}.fixture.pk_sequence WHERE id=5 AND value='late-lower'")).and_then(paimon_count)?;
-        ensure!(lower==[0],"late lower sequence became visible");
-        let higher=control.execute(format!("SELECT id,value FROM {CATALOG}.fixture.pk_sequence WHERE id=5")).and_then(paimon_int_text)?;
-        ensure!(higher==[(5,"early-higher".into())],"missing hidden sequence input");
-        Ok(())
+    let visible = control
+        .execute(format!(
+            "SELECT id,amount FROM {CATALOG}.fixture.orders_change ORDER BY id"
+        ))
+        .and_then(paimon_int_int)?;
+    ensure!(
+        visible == [(1, 50), (3, 10)],
+        "stale or deleted order: {visible:?}"
+    );
+    let amounts = control
+        .execute(format!(
+            "SELECT amount FROM {CATALOG}.fixture.orders_change ORDER BY amount"
+        ))
+        .and_then(paimon_integer_rows)?;
+    ensure!(amounts == [10, 50], "projection lost change history");
+    let totals = control
+        .execute(format!(
+            "SELECT count(*),sum(amount) FROM {CATALOG}.fixture.orders_change"
+        ))
+        .and_then(paimon_int_int)?;
+    ensure!(totals == [(2, 60)], "aggregate included stale data");
+    let keys = control
+        .execute(format!(
+            "SELECT id FROM {CATALOG}.fixture.orders_change WHERE amount=10"
+        ))
+        .and_then(paimon_integer_rows)?;
+    ensure!(keys == [3], "non-key predicate resurrected an order");
+    let lower = control
+        .execute(format!(
+            "SELECT count(*) FROM {CATALOG}.fixture.pk_sequence WHERE id=5 AND value='late-lower'"
+        ))
+        .and_then(paimon_count)?;
+    ensure!(lower == [0], "late lower sequence became visible");
+    let higher = control
+        .execute(format!(
+            "SELECT id,value FROM {CATALOG}.fixture.pk_sequence WHERE id=5"
+        ))
+        .and_then(paimon_int_text)?;
+    ensure!(
+        higher == [(5, "early-higher".into())],
+        "missing hidden sequence input"
+    );
+    Ok(())
 }
 
 #[derive(Default)]
@@ -863,20 +909,28 @@ impl Scenario for PaimonUnsupportedAndBinding {
         )?;
 
         for (table, expected) in [
-            ("unsupported_orc", vec![(1,String::from("orc"))]),
-            ("unsupported_avro_data",vec![(1,"avro".into())]),
-            ("unsupported_dv",vec![(1,"new".into()),(2,"dv2".into())]),
-            ("pk_first",vec![(1,"first".into()),(2,"second".into())])
+            ("unsupported_orc", vec![(1, String::from("orc"))]),
+            ("unsupported_avro_data", vec![(1, "avro".into())]),
+            ("unsupported_dv", vec![(1, "new".into()), (2, "dv2".into())]),
+            ("pk_first", vec![(1, "first".into()), (2, "second".into())]),
         ] {
-            let rows=control.execute(format!("SELECT id,value FROM {CATALOG}.fixture.{table} ORDER BY id")).and_then(paimon_int_text)?;
-            ensure!(rows==expected,"{table} did not match its oracle");
+            let rows = control
+                .execute(format!(
+                    "SELECT id,value FROM {CATALOG}.fixture.{table} ORDER BY id"
+                ))
+                .and_then(paimon_int_text)?;
+            ensure!(rows == expected, "{table} did not match its oracle");
         }
-        let aggregate=control.execute(format!("SELECT id,metric FROM {CATALOG}.fixture.unsupported_aggregation")).and_then(paimon_int_int)?;
-        ensure!(aggregate==[(1,3)],"aggregate merge engine output differs");
-        for table in [
-            "unsupported_nested",
-            "unsupported_timestamp_ltz",
-        ] {
+        let aggregate = control
+            .execute(format!(
+                "SELECT id,metric FROM {CATALOG}.fixture.unsupported_aggregation"
+            ))
+            .and_then(paimon_int_int)?;
+        ensure!(
+            aggregate == [(1, 3)],
+            "aggregate merge engine output differs"
+        );
+        for table in ["unsupported_nested", "unsupported_timestamp_ltz"] {
             expect_error_any(
                 control.execute(format!("SELECT * FROM {CATALOG}.fixture.{table}")),
                 &[
