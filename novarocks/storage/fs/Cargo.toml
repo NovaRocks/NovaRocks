@@ -66,6 +66,8 @@ novarocks-secret.workspace = true
 novarocks-connector-api.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
+tokio-rustls.workspace = true
 novarocks-test-support.workspace = true
 novarocks-dev-controls = { workspace = true, features = ["typed"] }
 serde_json.workspace = true

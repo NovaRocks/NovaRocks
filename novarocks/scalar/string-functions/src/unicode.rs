@@ -22,7 +22,7 @@ use regex_syntax::{
 };
 use std::{cmp::Ordering, sync::LazyLock};
 
-/// Trino 484's JDK 25 uses Unicode 16.0, while ICU4X 2.1 uses Unicode 17.
+/// Trino 484's JDK 25 uses Unicode 16.0, while ICU4X 2.2 uses Unicode 17.
 /// The locked regex-syntax tables supply the Unicode 16.0 assigned ranges.
 static UNICODE_16_AGE: LazyLock<ClassUnicode> = LazyLock::new(|| unicode_class(r"\p{Age=16.0}"));
 static LETTERS: LazyLock<ClassUnicode> = LazyLock::new(|| unicode_class(r"\p{L}"));

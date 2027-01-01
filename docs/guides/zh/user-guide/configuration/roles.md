@@ -23,7 +23,7 @@ under the License.
 
 分布式部署将 NovaRocks 的协调节点和计算节点拆分为不同进程。coordinator 角色提供 Trino HTTP 客户端入口、SQL 解析、优化和 fragment 调度；worker 角色通过独立的 Data 与 Control gRPC listener 执行 fragment 和处理控制请求。
 
-该模式不依赖 StarRocks coordinator。当前 Server 的封闭 connector manifest 保留 Iceberg 与 Paimon；Iceberg 保留现有读写能力。Paimon 保留注册、catalog 配置与投影，目录和读取操作返回 `Unsupported`，不进入 pure catalogue。恢复须等待 paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138 的授权读取边界，见 [ADR-0204](../../../../adr/ADR-0204-upstream-iceberg-backports-and-provider-suspension.md)。StarRocks 源码仅供参考，Server 未注册该连接器。
+该模式不依赖 StarRocks coordinator。当前 Server 的封闭 connector manifest 保留 Iceberg 与 Paimon；Iceberg 保留现有读写能力。Paimon 保留注册、catalog 配置与投影，目录和读取操作返回 `Unsupported`，不进入 pure catalogue。恢复前须按 ADR-0138 验证授权访问和分布式读取，见 [ADR-0483](../../../../adr/ADR-0483-bound-paimon-reader-dependency-patches.md)。StarRocks 源码仅供参考，Server 未注册该连接器。
 
 ## 部署拓扑
 
