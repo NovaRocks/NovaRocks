@@ -64,6 +64,17 @@ cloud validate-config
 
 首次调用不指定盘 ID 时，新建独立盘。默认容量取 `work_disk.size_gib`，例如 150 GiB。可加 `--data-disk-size-gib 80` 指定新盘容量。要接用已结束任务的盘，改用 `--data-disk-id "$disk_id"`，两项互斥。两个测试入口都会先绑定本任务的 OSS fixture。SQL 用例是 `iceberg-rest-object-store/object_store_read_write_delete`。
 
+## 在线扩容原工作盘
+
+从 `cloud dev-status --task "$task" --evidence-root "$evidence"` 读取 `disk.disk_id`、`disk.size_gib` 和 `disk.delete_with_instance`。在用户授权的容量和费用范围内，按[工作盘扩容权限和脚本版本](references/controller.md#独立工作盘在线扩容)核实目标，并把 `size_gib` 设为扩容后的总容量。
+
+```bash
+cloud dev-resize --task "$task" --disk-id "${disk_id:?use the attached retained disk ID}" \
+  --size-gib "${size_gib:?set the authorized total capacity}" --evidence-root "$evidence"
+```
+
+核对回执中的盘 ID、文件系统 UUID、云盘容量和文件系统字节数。云盘已变大且文件系统尚未扩完时，用同一目标重试。保留原盘、工作树、镜像和增量目录。
+
 ## 原机续期
 
 手动申请的实例按[手动实例续期](references/workbench.md#手动实例续期)操作。托管机使用支持 `cloud dev-extend --help` 的可信控制端。每次准备下一轮或启动耗时操作前，先查原任务。用 `deadline` 估算剩余工作时间，`auto_release` 还包含上传和收尾的预留时间。预计无法跑完时，在提交前续期。
