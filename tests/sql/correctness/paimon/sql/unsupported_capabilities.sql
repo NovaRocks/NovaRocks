@@ -17,10 +17,31 @@
 
 -- query 1
 -- @skip_trino=The reference cluster has no Paimon catalog.
--- @expect_error=Unsupported Paimon read layout
-SELECT id FROM paimon.fixture.pk_default;
+-- @expect_error=no distributed write capability
+INSERT INTO paimon.fixture.pk_default
+VALUES (9, 9, 'forbidden');
 
 -- query 2
 -- @skip_trino=The reference cluster has no Paimon catalog.
--- @expect_error=Unsupported Paimon read layout
-SELECT id FROM paimon.fixture.unsupported_orc;
+-- @expect_error=no catalog mutation capability
+CREATE TABLE paimon.fixture.forbidden (id INT);
+
+-- query 3
+-- @skip_trino=The reference cluster has no Paimon catalog.
+-- @expect_error=no metadata maintenance capability
+ALTER TABLE paimon.fixture.pk_default EXECUTE optimize;
+
+-- query 4
+-- @skip_trino=The reference cluster has no Paimon catalog.
+-- @expect_error=no statistics capability
+ANALYZE paimon.fixture.pk_default;
+
+-- query 5
+-- @skip_trino=The reference cluster has no Paimon catalog.
+-- @expect_error=Paimon requires a supported ordinary current table
+SELECT * FROM paimon.fixture.unsupported_nested;
+
+-- query 6
+-- @skip_trino=The reference cluster has no Paimon catalog.
+-- @expect_error=Paimon requires a supported ordinary current table
+SELECT * FROM paimon.fixture.unsupported_timestamp_ltz;

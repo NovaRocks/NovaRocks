@@ -1231,8 +1231,8 @@
 | `optimizer.optimize-hash-generation` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `optimizer.optimize-metadata-queries` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Optimizer property requires a per-key impact decision |
 | `optimizer.optimize-mixed-distinct-aggregations` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
-| `optimizer.optimize-top-n-ranking` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Optimizer property requires a per-key impact decision |
-| `optimizer.optimize-top-n-row-number` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Optimizer property requires a per-key impact decision |
+| `optimizer.optimize-top-n-ranking` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Use TopN for eligible ordered rankings |
+| `optimizer.optimize-top-n-row-number` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Use TopN for eligible ordered rankings |
 | `optimizer.plan-with-table-node-partitioning` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Optimizer property requires a per-key impact decision |
 | `optimizer.pre-aggregate-case-aggregations.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Optimizer property requires a per-key impact decision |
 | `optimizer.predicate-pushdown-use-table-properties` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Optimizer property requires a per-key impact decision |

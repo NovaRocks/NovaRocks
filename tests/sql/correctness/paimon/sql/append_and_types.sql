@@ -49,3 +49,28 @@ SELECT COUNT(*) AS row_count FROM paimon.fixture.empty_append;
 -- query 5
 -- @skip_trino=The reference cluster has no Paimon catalog.
 SELECT COUNT(*) AS rows_seen, COUNT(amount) AS non_null FROM paimon.fixture.orders WHERE dt = DATE '2026-12-30';
+
+-- query 6
+-- @skip_trino=The reference cluster has no Paimon catalog.
+-- @order_sensitive=true
+SELECT id, CAST(c_decimal AS VARCHAR) AS c_decimal, to_hex(c_binary) AS c_binary_hex,
+       CAST(c_date AS VARCHAR) AS c_date, CAST(c_timestamp AS VARCHAR) AS c_timestamp
+FROM paimon.fixture.type_matrix
+ORDER BY id;
+
+-- query 7
+-- @skip_trino=The reference cluster has no Paimon catalog.
+SELECT id, value FROM paimon.fixture.unsupported_orc;
+
+-- query 8
+-- @skip_trino=The reference cluster has no Paimon catalog.
+SELECT id, value FROM paimon.fixture.unsupported_avro_data;
+
+-- query 9
+-- @skip_trino=The reference cluster has no Paimon catalog.
+SELECT count(*) AS n, sum(id) AS total, count(DISTINCT id) AS unique_ids FROM paimon.fixture.mixed_append;
+
+-- query 10
+-- @skip_trino=The reference cluster has no Paimon catalog.
+-- @order_sensitive=true
+SELECT id, CAST(t AS VARCHAR) AS t FROM paimon.fixture.negative_time ORDER BY id;

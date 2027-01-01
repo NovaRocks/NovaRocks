@@ -96,6 +96,7 @@ default = ["jemalloc"]
 jemalloc = ["dep:tikv-jemalloc-ctl", "dep:tikv-jemalloc-sys", "dep:tikv-jemallocator"]
 
 [dev-dependencies]
+novarocks-paimon = { workspace = true, features = ["testkit"] }
 novarocks-query = { workspace = true, features = ["test-support"] }
 futures.workspace = true
 novarocks-access-control-testkit.workspace = true
