@@ -62,6 +62,7 @@ fn listing_uses_the_coordinator_reactor_on_a_plain_connector_thread() {
         file: None,
         stop: FileCancellation::new(),
         failure: None,
+        waiting: None,
     };
     assert!(tokio::runtime::Handle::try_current().is_err());
     let result = futures::executor::block_on(futures::future::poll_fn(|cx| source.poll(cx, 1)));
@@ -90,4 +91,106 @@ fn glacier_filters_distinguish_restored_files_in_both_archive_classes() {
             )
         );
     }
+}
+
+fn source(files: BoxStream<'static, Result<File, Error>>) -> Source {
+    Source {
+        runtime: tokio::runtime::Handle::current(),
+        id: [0; 16],
+        files: Some(files),
+        file: None,
+        stop: FileCancellation::new(),
+        failure: None,
+        waiting: None,
+    }
+}
+
+fn single(path: &str) -> File {
+    File {
+        partition: None,
+        path: path.into(),
+        size: 1,
+        start: 0,
+        modified_ms: 7,
+    }
+}
+
+#[tokio::test]
+async fn wake_before_pending_and_a_nonempty_terminal_batch_are_not_lost() {
+    let mut position = 0;
+    let mut source = source(Box::pin(futures::stream::poll_fn(move |cx| {
+        position += 1;
+        match position {
+            1 => {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+            2 => Poll::Ready(Some(Ok(single("a")))),
+            _ => Poll::Ready(None),
+        }
+    })));
+    let batch = futures::future::poll_fn(|cx| {
+        source.poll_next_batch(cx, 2, &DynamicFilterSnapshot::all_complete())
+    })
+    .await
+    .unwrap();
+    assert_eq!(batch.splits().len(), 1);
+    assert!(batch.no_more_splits() && source.is_finished());
+    source.close().unwrap();
+}
+
+#[tokio::test]
+async fn close_wakes_a_parked_fetch_and_discards_its_response() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Notify(AtomicBool);
+    impl std::task::Wake for Notify {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let notify = Arc::new(Notify(AtomicBool::new(false)));
+    let waker = Waker::from(notify.clone());
+    let mut cx = Context::from_waker(&waker);
+    let (send, receive) = futures::channel::oneshot::channel();
+    let mut source = source(Box::pin(futures::stream::once(async move {
+        receive.await.unwrap()
+    })));
+    let all = DynamicFilterSnapshot::all_complete();
+    assert!(source.poll_next_batch(&mut cx, 1, &all).is_pending());
+    assert!(!source.is_finished());
+    source.close().unwrap();
+    assert!(notify.0.load(Ordering::Acquire));
+    assert!(send.send(Ok(single("late"))).is_err());
+    assert!(source.is_finished());
+    assert!(
+        matches!(source.poll_next_batch(&mut cx, 1, &all),Poll::Ready(Ok(batch)) if batch.no_more_splits() && batch.is_empty())
+    );
+}
+
+#[tokio::test]
+async fn a_pending_tail_allows_delivery_and_its_failure_is_retained_until_close() {
+    let (send, receive) = futures::channel::oneshot::channel();
+    let files = futures::stream::iter([Ok(single("a"))])
+        .chain(futures::stream::once(async move { receive.await.unwrap() }));
+    let mut source = source(Box::pin(files));
+    let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+    let all = DynamicFilterSnapshot::all_complete();
+    let Poll::Ready(Ok(batch)) = source.poll_next_batch(&mut cx, 2, &all) else {
+        panic!("first file missing")
+    };
+    assert_eq!(batch.splits()[0].path, "a");
+    assert!(!batch.no_more_splits());
+    assert!(source.poll_next_batch(&mut cx, 2, &all).is_pending());
+    assert!(
+        send.send(Err(Error::new(Kind::Unavailable, "late failure")))
+            .is_ok()
+    );
+    for _ in 0..2 {
+        assert!(
+            matches!(source.poll_next_batch(&mut cx, 2, &all), Poll::Ready(Err(error)) if error.message() == "late failure")
+        );
+        assert!(!source.is_finished());
+    }
+    source.close().unwrap();
+    assert!(source.is_finished());
 }

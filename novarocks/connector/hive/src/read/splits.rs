@@ -5,7 +5,7 @@
 use super::*;
 use futures::{StreamExt, stream::BoxStream};
 use novarocks_fs::FileCancellation;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 
 // HiveConfig.getParquetMaxSplitSize and HiveSplitSource in Trino 484.
 const PARQUET_SPLIT_BYTES: u64 = 120 * 1024 * 1024;
@@ -75,12 +75,16 @@ struct Source {
     file: Option<File>,
     stop: FileCancellation,
     failure: Option<Error>,
+    waiting: Option<Waker>,
 }
 impl Source {
     fn stop(&mut self) {
         self.stop.cancel();
         self.files = None;
         self.file = None;
+        if let Some(waker) = self.waiting.take() {
+            waker.wake();
+        }
     }
     fn poll(
         &mut self,
@@ -138,10 +142,17 @@ impl TypedConnectorSplitSource<Runtime> for Source {
         max_size: usize,
         _: &DynamicFilterSnapshot<Key>,
     ) -> Poll<Result<ConnectorSplitBatch<Split>, Error>> {
+        // The stream registers the job waker with the actual I/O before
+        // returning Pending. Retain it here for an explicit close as well.
+        self.waiting = None;
         let result = self.poll(cx, max_size);
-        if let Poll::Ready(Err(error)) = &result {
-            self.failure = Some(error.clone());
-            self.stop();
+        match &result {
+            Poll::Pending => self.waiting = Some(cx.waker().clone()),
+            Poll::Ready(Err(error)) => {
+                self.failure = Some(error.clone());
+                self.stop();
+            }
+            Poll::Ready(Ok(_)) => {}
         }
         result
     }
@@ -233,6 +244,7 @@ impl TypedConnectorSplitManager for Runtime {
                 file: None,
                 stop,
                 failure: None,
+                waiting: None,
             }) as Box<dyn TypedConnectorSplitSource<Self>>)
         })
     }
