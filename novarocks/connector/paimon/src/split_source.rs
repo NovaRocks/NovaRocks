@@ -71,6 +71,7 @@ impl Source {
                 "Paimon planning requires the authorized catalog",
             ));
         }
+        view.columns()?;
         let id = view.id;
         let snapshot = view.snapshot_id();
         let request = control.clone();
@@ -79,7 +80,11 @@ impl Source {
             let table = view.table(&install, &io)?;
             let builder = view.builder(&table)?;
             let scan = builder.new_scan();
-            scan.plan().await.map_err(sdk_error)
+            let plan=scan.plan().await.map_err(sdk_error)?;
+            for unit in plan.splits(){
+                crate::read_layout::admit_split(unit)?;
+            }
+            Ok(plan)
         });
         Ok(Self::new(control, id, snapshot, plan))
     }

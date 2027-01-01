@@ -24,6 +24,7 @@ mod catalog;
 pub mod domain;
 mod file_io;
 pub mod options;
+mod read_layout;
 mod recipe;
 pub mod resources;
 pub mod restore;

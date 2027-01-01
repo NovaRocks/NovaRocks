@@ -54,7 +54,7 @@ fn active(ctx: &ConnectorRequestContext) -> std::result::Result<(), CompileContr
     }
 }
 
-fn typed(field: &DataField, creation: &mut Creation<'_>) -> Created<(Field, FunctionValueType)> {
+pub(crate) fn typed(field: &DataField, creation: &mut Creation<'_>) -> Created<(Field, FunctionValueType)> {
     creation.work(field.name().len() + 1)?;
     match field.data_type() {
         PaimonType::Boolean(_)

@@ -37,6 +37,8 @@ fn check(
     split: &PaimonSplit,
     installation: &Installation,
 ) -> Result<(), Error> {
+    view.columns()?;
+    crate::read_layout::admit_split(&split.unit)?;
     let recipe = &view.recipe;
     if view.id != split.id
         || view.snapshot_id() != Some(split.snapshot_id())
