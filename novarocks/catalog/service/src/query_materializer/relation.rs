@@ -408,9 +408,13 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
         };
         // A retained tag and a numeric selection can have the same number
         // but different availability. Validate each native request first.
-        if self.bindings.binding(binding).ok()
+        if self
+            .bindings
+            .binding(binding)
+            .ok()
             .and_then(|b| b.admission.exact_planning_pin().ok())
-            .is_some_and(|pin|pin.binding().metadata().supports_native_history()){
+            .is_some_and(|pin| pin.binding().metadata().supports_native_history())
+        {
             return None;
         }
         Some(

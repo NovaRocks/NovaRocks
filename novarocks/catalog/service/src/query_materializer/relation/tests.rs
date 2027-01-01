@@ -519,16 +519,34 @@ fn a_sealed_statement_cannot_observe_an_unknown_view_without_a_scan_token() {
 }
 
 #[test]
-fn native_historical_selection_preserves_numeric_tags_and_rejects_snapshot_substitution(){
-    use novarocks_sql::{compiler::CatalogTimeTravelResolution as Result,planning::catalog::SqlMvReadChoice as Choice};
-    let tag=orders_need("SELECT x FROM ice.db.orders FOR VERSION AS OF '17'");
-    let Result::Selected(facts)=tag.resolve_native_history(Some(4)).unwrap() else {panic!()};
-    assert_eq!(facts.snapshot_id(),4);
-    assert_eq!(facts.choice().unwrap(),Choice::Tag("17".into()));
-    let snapshot=orders_need("SELECT x FROM ice.db.orders FOR VERSION AS OF 17");
-    assert!(matches!(snapshot.resolve_native_history(Some(4)).unwrap(),Result::Rejected(_)));
-    assert!(matches!(tag.resolve_native_history(None).unwrap(),Result::Rejected(_)));
-    let instant=novarocks_sql::compiler::fixtures::evaluated_timestamp(orders_need("SELECT x FROM ice.db.orders FOR TIMESTAMP AS OF TIMESTAMP '1970-01-01 00:00:02 UTC'"),2000);
-    let Result::Selected(facts)=instant.resolve_native_history(Some(4)).unwrap() else {panic!()};
-    assert_eq!(facts.choice().unwrap(),Choice::TimestampMillis(2000));
+fn native_historical_selection_preserves_numeric_tags_and_rejects_snapshot_substitution() {
+    use novarocks_sql::{
+        compiler::CatalogTimeTravelResolution as Result,
+        planning::catalog::SqlMvReadChoice as Choice,
+    };
+    let tag = orders_need("SELECT x FROM ice.db.orders FOR VERSION AS OF '17'");
+    let Result::Selected(facts) = tag.resolve_native_history(Some(4)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(facts.snapshot_id(), 4);
+    assert_eq!(facts.choice().unwrap(), Choice::Tag("17".into()));
+    let snapshot = orders_need("SELECT x FROM ice.db.orders FOR VERSION AS OF 17");
+    assert!(matches!(
+        snapshot.resolve_native_history(Some(4)).unwrap(),
+        Result::Rejected(_)
+    ));
+    assert!(matches!(
+        tag.resolve_native_history(None).unwrap(),
+        Result::Rejected(_)
+    ));
+    let instant = novarocks_sql::compiler::fixtures::evaluated_timestamp(
+        orders_need(
+            "SELECT x FROM ice.db.orders FOR TIMESTAMP AS OF TIMESTAMP '1970-01-01 00:00:02 UTC'",
+        ),
+        2000,
+    );
+    let Result::Selected(facts) = instant.resolve_native_history(Some(4)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(facts.choice().unwrap(), Choice::TimestampMillis(2000));
 }

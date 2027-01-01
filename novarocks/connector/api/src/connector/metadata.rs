@@ -823,16 +823,23 @@ pub trait ConnectorMetadata: Send + Sync {
 
     /// A native selector is resolved before SQL binds the historical columns.
     /// Other connectors keep the existing observed reference metadata path.
-    fn supports_native_history(&self) -> bool { false }
+    fn supports_native_history(&self) -> bool {
+        false
+    }
 
     fn prepare_observed_history<'a>(
         &'a self,
         _original: &'a ConnectorTableMetadata,
         _selector: ConnectorHistorySelector,
         _context: ConnectorRequestContext,
-    ) -> futures::future::BoxFuture<'a, Result<(i64, ConnectorTablePreparation), ConnectorError>> {
-        Box::pin(async {Err(ConnectorError::new(super::ConnectorErrorKind::Unsupported,
-            "connector cannot select a historical table observation"))})
+    ) -> futures::future::BoxFuture<'a, Result<(i64, ConnectorTablePreparation), ConnectorError>>
+    {
+        Box::pin(async {
+            Err(ConnectorError::new(
+                super::ConnectorErrorKind::Unsupported,
+                "connector cannot select a historical table observation",
+            ))
+        })
     }
 
     /// Supplement the held metadata revision under the original request.

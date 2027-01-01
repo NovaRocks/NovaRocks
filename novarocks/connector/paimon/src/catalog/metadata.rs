@@ -139,7 +139,7 @@ impl Binding {
             creation.storage(),
         )?;
         let identity = self.view.table.identity.clone();
-        let revision=self.view.revision()?;
+        let revision = self.view.revision()?;
         let version = bytes::Bytes::from(revision);
         let header = ConnectorTableMetadataHeader {
             table: ConnectorTableHandle::try_new(identity.catalog_name.clone(), version.clone())?,
@@ -180,9 +180,16 @@ impl Catalog {
     pub(super) async fn capture(&self, request: ConnectorTableRequest) -> Result<Binding> {
         let session = self.session(&request.table.catalog_name, &request.context)?;
         let table = session.authorize(request.table).await?;
-        let view = match request.resolution{
-            ConnectorTableResolution::HistoricalSnapshot(n)=>crate::history::select(Arc::new(table),&session.io,&ConnectorHistorySelector::SnapshotId(n)).await?,
-            _=>session.current(table).await?,
+        let view = match request.resolution {
+            ConnectorTableResolution::HistoricalSnapshot(n) => {
+                crate::history::select(
+                    Arc::new(table),
+                    &session.io,
+                    &ConnectorHistorySelector::SnapshotId(n),
+                )
+                .await?
+            }
+            _ => session.current(table).await?,
         };
         request
             .context
@@ -316,17 +323,38 @@ impl ConnectorMetadata for Catalog {
             table.discover(p, &mut creation).map_err(failure)
         })
     }
-    fn supports_native_history(&self)->bool{true}
-    fn prepare_observed_history<'a>(&'a self,original:&'a ConnectorTableMetadata,selector:ConnectorHistorySelector,ctx:ConnectorRequestContext)
-        ->BoxFuture<'a,Result<(i64,ConnectorTablePreparation)>>{
-        Box::pin(async move{
-            let binding=self.binding(original)?;
-            if binding.view.historical || ctx.access_identity()!=Some(&binding.reader){return Err(Error::new(Kind::PermissionDenied,"invalid Paimon history authorization"));}
-            let session=self.session(&original.identity.catalog_name,&ctx)?;
-            let view=crate::history::select(binding.view.table.clone(),&session.io,&selector).await?;
+    fn supports_native_history(&self) -> bool {
+        true
+    }
+    fn prepare_observed_history<'a>(
+        &'a self,
+        original: &'a ConnectorTableMetadata,
+        selector: ConnectorHistorySelector,
+        ctx: ConnectorRequestContext,
+    ) -> BoxFuture<'a, Result<(i64, ConnectorTablePreparation)>> {
+        Box::pin(async move {
+            let binding = self.binding(original)?;
+            if binding.view.historical || ctx.access_identity() != Some(&binding.reader) {
+                return Err(Error::new(
+                    Kind::PermissionDenied,
+                    "invalid Paimon history authorization",
+                ));
+            }
+            let session = self.session(&original.identity.catalog_name, &ctx)?;
+            let view =
+                crate::history::select(binding.view.table.clone(), &session.io, &selector).await?;
             ctx.original_operation_control().check_active()?;
-            let id=view.snapshot.as_ref().ok_or_else(unsupported)?.id();
-            Ok((id,ConnectorTablePreparation::new(self.key.catalog_name.clone(),Binding{view,..binding.clone()})))
+            let id = view.snapshot.as_ref().ok_or_else(unsupported)?.id();
+            Ok((
+                id,
+                ConnectorTablePreparation::new(
+                    self.key.catalog_name.clone(),
+                    Binding {
+                        view,
+                        ..binding.clone()
+                    },
+                ),
+            ))
         })
     }
     fn prepare_table(&self, r: ConnectorTableRequest) -> ConnectorTablePreparationFuture<'_> {

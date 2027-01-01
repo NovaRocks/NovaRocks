@@ -135,3 +135,9 @@ MinIO 端点和凭证、Compose 项目及网络。writer 容器只使用已供�
 
 `tests/test_runtime_binding.py` 验证端点校验、独立的前缀和按实际清单回收。
 Paimon SQL 和 System 产品用例的暂停状态由原生声明报告。
+
+The S1 writer retains the snapshot of `append_rename` under the main-branch
+tag `before_rename`. Every publication checks the tag against its snapshot and
+records the numeric ID, schema ID and UTC millisecond instant in
+`formats.json` under `history`. Use the schema-stage publication for
+historical queries. Rebuild older publications that lack this receipt.

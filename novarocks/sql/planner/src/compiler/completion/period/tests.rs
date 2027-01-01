@@ -95,8 +95,17 @@ fn cutoff_rounds_up_to_nanos_before_flooring_to_millis() {
 }
 
 #[test]
-fn historical_millisecond_selector_floors_negative_instants(){
-    for (us,expected) in [(-1001,-2),(-1000,-1),(-999,-1),(999,0),(1000,1)]{
-        assert_eq!(timestamp_millis(TemporalValue::Timestamp(TemporalMicros::whole_micros(us)),time("UTC"),false,SYNTHETIC).unwrap(),expected);
+fn historical_millisecond_selector_floors_negative_instants() {
+    for (us, expected) in [(-1001, -2), (-1000, -1), (-999, -1), (999, 0), (1000, 1)] {
+        assert_eq!(
+            timestamp_millis(
+                TemporalValue::Timestamp(TemporalMicros::whole_micros(us)),
+                time("UTC"),
+                false,
+                SYNTHETIC
+            )
+            .unwrap(),
+            expected
+        );
     }
 }

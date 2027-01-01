@@ -39,7 +39,7 @@ pub(crate) struct AuthorizedTable {
 
 #[derive(Clone)]
 pub(crate) struct FrozenReadView {
-    pub(crate) historical:bool,
+    pub(crate) historical: bool,
     pub(crate) table: Arc<AuthorizedTable>,
     pub(crate) schema: Arc<TableSchema>,
     // None means that the SDK resolved an empty table, never "resolve later".
@@ -149,8 +149,11 @@ impl Session {
         &self,
         identity: ConnectorTableIdentity,
     ) -> Result<AuthorizedTable> {
-        if crate::system_read::suffix(&identity.table).is_some(){
-            return Err(Error::new(Kind::Unsupported,"Paimon system reads require bounded SDK materialization and metadata column authorization"));
+        if crate::system_read::suffix(&identity.table).is_some() {
+            return Err(Error::new(
+                Kind::Unsupported,
+                "Paimon system reads require bounded SDK materialization and metadata column authorization",
+            ));
         }
         let location = self.location(&identity)?;
         let manager = SchemaManager::new(self.io.sdk().clone(), location.clone());
@@ -209,8 +212,8 @@ impl Session {
             }
         }
         Ok(FrozenReadView {
-            historical:false,
-            schema:authorized.schema.clone(),
+            historical: false,
+            schema: authorized.schema.clone(),
             table: Arc::new(authorized),
             snapshot: snapshot.map(Arc::new),
         })
@@ -218,12 +221,19 @@ impl Session {
 }
 
 impl FrozenReadView {
-    pub(crate) fn revision(&self)->Result<Vec<u8>>{
+    pub(crate) fn revision(&self) -> Result<Vec<u8>> {
         // Equal numbers only alias when the complete frozen facts agree.
-        let mut value=serde_json::to_value((self.historical,self.table.origin,&self.table.location,
-            &self.table.branch,self.schema.as_ref(),self.snapshot.as_deref())).map_err(|_| invalid())?;
+        let mut value = serde_json::to_value((
+            self.historical,
+            self.table.origin,
+            &self.table.location,
+            &self.table.branch,
+            self.schema.as_ref(),
+            self.snapshot.as_deref(),
+        ))
+        .map_err(|_| invalid())?;
         value.sort_all_objects();
-        Ok(Sha256::digest(serde_json::to_vec(&value).map_err(|_|invalid())?).to_vec())
+        Ok(Sha256::digest(serde_json::to_vec(&value).map_err(|_| invalid())?).to_vec())
     }
     pub(super) fn reauthorize(&self, next: &Self) -> Result<()> {
         let a = &self.table;
@@ -235,7 +245,7 @@ impl FrozenReadView {
             || a.schema.id() > b.schema.id()
             || (a.schema.id() == b.schema.id() && a.schema != b.schema)
             || match (&self.snapshot, &next.snapshot) {
-                (Some(x),Some(y)) if self.historical => x.id()==y.id() && x!=y,
+                (Some(x), Some(y)) if self.historical => x.id() == y.id() && x != y,
                 (Some(x), Some(y)) => x.id() > y.id() || (x.id() == y.id() && x != y),
                 (Some(_), None) => true,
                 _ => false,
