@@ -1533,6 +1533,27 @@ SET SESSION external.owned = 'owned';"#
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
     #[test]
+    fn suite_init_hook_seals_run_owned_catalogs() {
+        let repo = tempfile::tempdir().unwrap();
+        let suite = repo.path().join("tests/sql/correctness/hooks");
+        std::fs::create_dir_all(suite.join("sql")).unwrap();
+        std::fs::write(
+            suite.join("init.sql"),
+            "CREATE CATALOG owned_${run_id} USING iceberg;",
+        )
+        .unwrap();
+        let suites = crate::config::build_suite_configs(repo.path()).unwrap();
+        let sources = BTreeMap::from([("hooks".to_string(), Vec::new())]);
+        let mut names = crate::fixture_context::RunNames::prepare(RUN, &sources).unwrap();
+        names
+            .seal_catalogs(&crate::types::RunnerConfig::default(), &sources, &suites)
+            .unwrap();
+        assert_eq!(
+            names.catalogs.0,
+            BTreeMap::from([(format!("owned_{RUN}"), format!("nc_{RUN}_0000"))])
+        );
+    }
+    #[test]
     fn actual_candidate_corpus_and_hooks_seal_without_changing_case_ordinals_or_scratch_names() {
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
         let suites = crate::config::build_suite_configs(&repo).unwrap();
@@ -1585,7 +1606,6 @@ SET SESSION external.owned = 'owned';"#
                 .map(|(name, suite)| (name.clone(), suite.cases.clone()))
                 .collect::<Vec<_>>()
         );
-        assert!(!names.catalogs.0.is_empty());
         let (suite, frozen) = names
             .suites
             .iter()
