@@ -20,8 +20,11 @@ name = "novarocks-paimon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-# Keep retired wire fixtures out of the read path until the SDK protocol is integrated.
 autotests = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
 
 [lints]
 workspace = true
