@@ -264,7 +264,7 @@ async fn one_pending_plan_owns_every_split_until_delivery_or_close() {
 }
 
 #[test]
-fn output_order_and_count_use_stable_fields_and_reject_deletes() {
+fn output_order_and_count_use_stable_fields_and_preserve_sdk_deletes() {
     let view = PaimonReadView::encode(recipe()).unwrap();
     let keys = view.keys().unwrap();
     assert_eq!(keys[0].output_ordinal(), 1);
@@ -273,12 +273,12 @@ fn output_order_and_count_use_stable_fields_and_reject_deletes() {
         view.project(vec![]).unwrap().keys().unwrap(),
         vec![crate::read_layout::count().unwrap()]
     );
-    assert!(crate::read_layout::admit_split(&unit(7)).is_err());
+    assert!(crate::read_layout::admit_split(&unit(7)).is_ok());
     let mut bad = recipe();
     let mut schema = serde_json::to_value(&bad.schema).unwrap();
     schema["primaryKeys"] = serde_json::json!(["id"]);
     bad.schema = serde_json::from_value(schema).unwrap();
-    assert!(PaimonReadView::encode(bad).unwrap().columns().is_err());
+    assert!(PaimonReadView::encode(bad).unwrap().columns().is_ok());
 }
 
 #[test]
