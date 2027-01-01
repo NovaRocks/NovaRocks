@@ -16,6 +16,7 @@
 // under the License.
 
 //! Immutable scan choices. Dynamic partition feedback is local to planning.
+mod predicate;
 use crate::domain::{PaimonColumn as Key,PaimonReadView as Table};
 use crate::recipe::{invalid,Recipe};
 use novarocks_connector_types::ConnectorError as Error;
@@ -38,7 +39,8 @@ pub(crate) fn append(schema:&TableSchema)->bool {
 
 impl Choices {
     pub(crate) fn check(&self,schema:&TableSchema)->Result<(),Error>{
-        if self.limit.is_some_and(|n|n==0||usize::try_from(n).is_err())
+        if self.filter.as_ref().is_some_and(|p|!predicate::validate(schema,p))
+            || self.limit.is_some_and(|n|n==0||usize::try_from(n).is_err())
             || ((self.filter.is_some()||self.limit.is_some())&&!append(schema))
             || (self.filter.is_some()&&self.limit.is_some()) {
             return Err(invalid());
