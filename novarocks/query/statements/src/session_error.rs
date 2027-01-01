@@ -476,16 +476,15 @@ impl QueryServiceError {
             CompileControlError::Cancelled => "pure compilation observed a caller stop",
             CompileControlError::DeadlineExceeded => "pure compilation observed a caller deadline",
             CompileControlError::ResourceExhausted => "pure compilation work budget was exhausted",
-            CompileControlError::Source(source) => source
-                .downcast_ref::<novarocks_failure_types::connector_reason::PartitionFilterRequired>(
-                )
-                .map(|failure| failure.0.as_str())
-                .or_else(|| {
-                    source
-                        .downcast_ref::<novarocks_connector_types::ConnectorError>()?
-                        .public_failure_detail()
-                })
-                .unwrap_or("pure compilation failed in its source domain"),
+            CompileControlError::Source(source) => {
+                crate::execution_error::scan_admission_detail(source)
+                    .or_else(|| {
+                        source
+                            .downcast_ref::<novarocks_connector_types::ConnectorError>()?
+                            .public_failure_detail()
+                    })
+                    .unwrap_or("pure compilation failed in its source domain")
+            }
         };
         Self::from_execution_failure(ExecutionFailureInput::new(
             error.failure_fact(),

@@ -228,6 +228,7 @@ Connector metadata planning, admission, and scan preparation
 **SQL primary**
 
 - `sql-case:hive/hive_flat_orders`
+- `sql-case:hive/hive_partition_projection`
 - `sql-case:hive/hive_selected_partitions`
 
 **System primary**
@@ -238,6 +239,7 @@ Connector metadata planning, admission, and scan preparation
 - `system-scenario:catalog/connector-read-queued-progress` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 - `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
+- `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
 - `system-scenario:connector/hive-redirection` · [definition](../system-test-runner/src/scenarios/hive_redirection.rs)
 
 **System secondary**
@@ -1662,6 +1664,7 @@ Object-store access and object read, write, and delete behavior
 
 - `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
+- `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
 - `system-scenario:connector/iceberg-file-generation` · [definition](../system-test-runner/src/scenarios/iceberg_file_generation.rs)
 - `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
@@ -1805,6 +1808,10 @@ Predicate derivation, movement, and pushdown in optimized plans
 **System primary**
 
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
+
+**System secondary**
+
+- `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
 
 ### `optimizer.subquery`
 
@@ -2053,6 +2060,7 @@ Query result layout, delivery, replay, and retention
 **System secondary**
 
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
+- `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)

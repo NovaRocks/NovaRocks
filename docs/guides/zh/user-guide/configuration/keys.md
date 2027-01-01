@@ -71,6 +71,7 @@
 | [`hive.metastore.uri`](connector-keys.md#hivemetastoreuri) | coordinator | required |
 | [`hive.metastore.username`](connector-keys.md#hivemetastoreusername) | coordinator | supported |
 | [`hive.metastore.username`](connector-keys.md#hivemetastoreusername) | coordinator | supported |
+| [`hive.partition-projection-enabled`](connector-keys.md#hivepartition-projection-enabled) | coordinator, worker | supported |
 | [`hive.query-partition-filter-required`](connector-keys.md#hivequery-partition-filter-required) | coordinator, worker | supported |
 | [`hive.query-partition-filter-required-schemas`](connector-keys.md#hivequery-partition-filter-required-schemas) | coordinator, worker | supported |
 | [`hive.security`](connector-keys.md#hivesecurity) | coordinator, worker | supported |

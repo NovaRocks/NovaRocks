@@ -46,6 +46,20 @@ pub use novarocks_coordination_types::{
     TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
 };
 
+/// Scan admission is shared by queries and write sources. Relation preparation
+/// preserves the original domain cause, without the outer connector wrapper.
+pub fn scan_admission_detail(source: &novarocks_failure_types::SharedFailureCause) -> Option<&str> {
+    use novarocks_failure_types::connector_reason::{
+        InvalidColumnProperty, PartitionFilterRequired,
+    };
+    if let Some(failure) = source.downcast_ref::<PartitionFilterRequired>() {
+        return Some(&failure.0);
+    }
+    source
+        .downcast_ref::<InvalidColumnProperty>()
+        .map(|failure| failure.0.as_str())
+}
+
 /// The connector explicitly approved its bounded diagnostic for protocol use.
 pub fn has_explicit_connector_detail(error: &crate::session_error::QueryServiceError) -> bool {
     use novarocks_connector_api::connector::ConnectorMutationFailure;
