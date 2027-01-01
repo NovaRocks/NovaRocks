@@ -1698,6 +1698,7 @@ Object-store access and object read, write, and delete behavior
 - `system-scenario:connector/hive-cache-flush` · [definition](../system-test-runner/src/scenarios/hive_cache_flush.rs)
 - `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
 - `system-scenario:connector/hive-hms-cache` · [definition](../system-test-runner/src/scenarios/hive_hms_cache.rs)
+- `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
 - `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
 - `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
@@ -1714,6 +1715,7 @@ Aggregate rewrites, stage splitting, and placement in optimized plans
 
 **SQL primary**
 
+- `sql-case:hive/hive_metadata_aggregates`
 - `sql-case:optimizer/aggregate_filter_left_outer_join`
 - `sql-case:optimizer/aggregate_pushdown_count_star_rejected`
 - `sql-case:optimizer/aggregate_pushdown_disabled`
@@ -1724,6 +1726,10 @@ Aggregate rewrites, stage splitting, and placement in optimized plans
 - `sql-case:optimizer/split_aggregate_grouped`
 - `sql-case:optimizer/split_aggregate_scalar`
 - `sql-case:optimizer/union_distinct_to_aggregate_dist`
+
+**System primary**
+
+- `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
 
 ### `optimizer.column-pruning`
 
@@ -1824,6 +1830,7 @@ Plan inspection and general optimizer decisions visible in the plan
 
 **System secondary**
 
+- `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
 - `system-scenario:web-ui/execution-diagnostics` · [definition](../system-test-runner/src/scenarios/web_ui/execution_diagnostics.rs)
 
 ### `optimizer.predicate`
@@ -1854,6 +1861,7 @@ Predicate derivation, movement, and pushdown in optimized plans
 
 **System secondary**
 
+- `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
 - `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
 
 ### `optimizer.subquery`
@@ -2115,6 +2123,7 @@ Query result layout, delivery, replay, and retention
 - `system-scenario:connector/hive-file-discovery` · [definition](../system-test-runner/src/scenarios/hive_file_discovery.rs)
 - `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
 - `system-scenario:connector/hive-hms-cache` · [definition](../system-test-runner/src/scenarios/hive_hms_cache.rs)
+- `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
 - `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
@@ -2586,6 +2595,7 @@ SQL session configuration and property semantics
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
 - `system-scenario:connector/static-page-index-defaults` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/heterogeneous-query-memory-limits-per-node` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)

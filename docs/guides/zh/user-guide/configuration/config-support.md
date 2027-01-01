@@ -1278,7 +1278,7 @@
 | `optimizer.non-estimatable-predicate-approximation.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Optimizer property requires a per-key impact decision |
 | `optimizer.optimize-duplicate-insensitive-joins` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Optimizer property requires a per-key impact decision |
 | `optimizer.optimize-hash-generation` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
-| `optimizer.optimize-metadata-queries` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Optimizer property requires a per-key impact decision |
+| `optimizer.optimize-metadata-queries` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Use complete partition values for eligible aggregations, including empty partitions |
 | `optimizer.optimize-mixed-distinct-aggregations` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `optimizer.optimize-top-n-ranking` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Use TopN for eligible ordered rankings |
 | `optimizer.optimize-top-n-row-number` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Use TopN for eligible ordered rankings |
