@@ -5592,6 +5592,7 @@ dependencies = [
  "prost 0.13.5",
  "prost-build",
  "protoc-bin-vendored",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "tokio",

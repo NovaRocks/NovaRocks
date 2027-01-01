@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 mod filesystem;
 mod metadata;
-mod view;
+pub(crate) mod view;
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -60,7 +60,7 @@ impl Catalog {
 
 // Reject aliases, SDK branch/system-table syntax and encoded path separators
 // before constructing a URI. Listing never turns an untrusted key into a path.
-fn ordinary(name: &str) -> bool {
+pub(crate) fn ordinary(name: &str) -> bool {
     !name.is_empty()
         && name.trim() == name
         && !name.contains(['/', '\\', '%', '?', '#', '$', '@', '.', ':'])

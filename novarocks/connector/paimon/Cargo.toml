@@ -35,6 +35,7 @@ arrow.workspace = true
 async-trait.workspace = true
 novarocks-fs.workspace = true
 opendal.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
