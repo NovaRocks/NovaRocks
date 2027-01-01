@@ -282,30 +282,65 @@ fn output_order_and_count_use_stable_fields_and_reject_deletes() {
 }
 
 #[test]
-fn typed_relation_and_column_cross_the_role_boundary_only_for_this_catalog(){
-    use crate::{read::Runtime,read_compiler::Codec};
-    use novarocks_connector_api::connector::{ConnectorReadWireDecoder,ConnectorReadWireEncoder,read_stack::{ConnectorReadRelation,adapter::ReadRuntimeAdapter}};
-    use novarocks_connector_types::{ConnectorReadBinding,ConnectorReadRelationKind};
+fn typed_relation_and_column_cross_the_role_boundary_only_for_this_catalog() {
+    use crate::{read::Runtime, read_compiler::Codec};
+    use novarocks_connector_api::connector::{
+        ConnectorReadWireDecoder, ConnectorReadWireEncoder,
+        read_stack::{ConnectorReadRelation, adapter::ReadRuntimeAdapter},
+    };
+    use novarocks_connector_types::{ConnectorReadBinding, ConnectorReadRelationKind};
     struct Control;
-    impl novarocks_scalar_types::PureCompileControl for Control{
-        fn checkpoint(&self,_:novarocks_scalar_types::CompilePhase,_:u32)->Result<(),novarocks_scalar_types::CompileControlError>{Ok(())}
+    impl novarocks_scalar_types::PureCompileControl for Control {
+        fn checkpoint(
+            &self,
+            _: novarocks_scalar_types::CompilePhase,
+            _: u32,
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
+            Ok(())
+        }
     }
-    let make=|version|ReadRuntimeAdapter::new(Arc::new(Runtime{
-        binding:ConnectorReadBinding::new(header(Category::ReadTable,version).catalog().clone(),ConnectorName::parse("paimon").unwrap()),catalog:None,request:None,
-    }));
-    let adapter=make(1);
-    let worker=make(1);
-    let binding=Codec(adapter.clone());
-    let receiver=Codec(worker.clone());
-    let t=PaimonReadView::encode(recipe()).unwrap();
-    let key=t.keys().unwrap().remove(0);
-    let relation=ConnectorReadRelation::new(ConnectorReadRelationKind::Table,adapter.wrap_table(t.clone()),adapter.wrap_transaction(()));
-    let payload=binding.encode_relation_payload(&relation).unwrap();
-    let decoded=receiver.decode_relation_payload(&payload,&Control).unwrap();
-    assert_eq!(worker.table(decoded.table()).unwrap().recipe_id(),t.recipe_id());
-    assert!(Codec(make(2)).decode_relation_payload(&payload,&Control).is_err());
-    let encoded=binding.encode_column_payload(&adapter.wrap_column(key.clone())).unwrap();
-    let got=receiver.decode_column_payload(&encoded,&Control).unwrap();
-    assert_eq!(worker.column(&got).unwrap(),&key);
-    assert!(receiver.decode_column_payload(payload.table(),&Control).is_err());
+    let make = |version| {
+        ReadRuntimeAdapter::new(Arc::new(Runtime {
+            binding: ConnectorReadBinding::new(
+                header(Category::ReadTable, version).catalog().clone(),
+                ConnectorName::parse("paimon").unwrap(),
+            ),
+            catalog: None,
+            request: None,
+        }))
+    };
+    let adapter = make(1);
+    let worker = make(1);
+    let binding = Codec(adapter.clone());
+    let receiver = Codec(worker.clone());
+    let t = PaimonReadView::encode(recipe()).unwrap();
+    let key = t.keys().unwrap().remove(0);
+    let relation = ConnectorReadRelation::new(
+        ConnectorReadRelationKind::Table,
+        adapter.wrap_table(t.clone()),
+        adapter.wrap_transaction(()),
+    );
+    let payload = binding.encode_relation_payload(&relation).unwrap();
+    let decoded = receiver
+        .decode_relation_payload(&payload, &Control)
+        .unwrap();
+    assert_eq!(
+        worker.table(decoded.table()).unwrap().recipe_id(),
+        t.recipe_id()
+    );
+    assert!(
+        Codec(make(2))
+            .decode_relation_payload(&payload, &Control)
+            .is_err()
+    );
+    let encoded = binding
+        .encode_column_payload(&adapter.wrap_column(key.clone()))
+        .unwrap();
+    let got = receiver.decode_column_payload(&encoded, &Control).unwrap();
+    assert_eq!(worker.column(&got).unwrap(), &key);
+    assert!(
+        receiver
+            .decode_column_payload(payload.table(), &Control)
+            .is_err()
+    );
 }

@@ -61,9 +61,16 @@ fn check(batch: &RecordBatch, columns: &[Key]) -> Result<(), Error> {
     Ok(())
 }
 
-fn grow(resources:&Resources,lease:&mut Option<novarocks_connector_api::connector::ConnectorResourceReservation>,bytes:u64)->Result<(),Error>{
-    if let Some(existing)=lease{existing.try_grow(bytes)?}
-    else if bytes>0{*lease=Some(resources.reserve_output(bytes)?)}
+fn grow(
+    resources: &Resources,
+    lease: &mut Option<novarocks_connector_api::connector::ConnectorResourceReservation>,
+    bytes: u64,
+) -> Result<(), Error> {
+    if let Some(existing) = lease {
+        existing.try_grow(bytes)?
+    } else if bytes > 0 {
+        *lease = Some(resources.reserve_output(bytes)?)
+    }
     Ok(())
 }
 
@@ -78,13 +85,13 @@ fn page(
     let mut custody = PageOutputCustody::default();
     let mut source = 0u64;
     let mut allocations = HashSet::new();
-    let mut fresh=None;
+    let mut fresh = None;
     let mut exact = 0u64;
     let mut channels = Vec::<ArrayRef>::with_capacity(keys.len());
     for key in keys {
         resources.checkpoint()?;
         let array: ArrayRef = if key.name() == COUNT {
-            grow(resources,&mut fresh,(rows as u64).saturating_mul(4))?;
+            grow(resources, &mut fresh, (rows as u64).saturating_mul(4))?;
             Arc::new(Int32Array::from_iter_values(std::iter::repeat_n(1, rows)))
         } else {
             let index = key.output_ordinal() as usize;
@@ -96,7 +103,7 @@ fn page(
                 let estimate = (rows as u64)
                     .saturating_mul(17)
                     .saturating_add(strings.value_data().len() as u64);
-                grow(resources,&mut fresh,estimate)?;
+                grow(resources, &mut fresh, estimate)?;
                 Arc::new(strings.iter().collect::<StringViewArray>())
             } else {
                 let data = a.to_data();
@@ -119,15 +126,15 @@ fn page(
             }
         };
         exact = exact.saturating_add(array.get_array_memory_size() as u64);
-        let reserved=fresh.as_ref().map_or(0,|r|r.bytes());
-        grow(resources,&mut fresh,exact.saturating_sub(reserved))?;
+        let reserved = fresh.as_ref().map_or(0, |r| r.bytes());
+        grow(resources, &mut fresh, exact.saturating_sub(reserved))?;
         channels.push(array);
     }
     if source > 0 {
         let hold = resources.transfer_output(resources.reserve_output(source)?, source)?;
         custody.source_holds.push(hold.into_shared_source());
     }
-    if let Some(fresh)=fresh {
+    if let Some(fresh) = fresh {
         custody.new_output = Some(resources.transfer_output(fresh, exact)?);
     }
     resources.checkpoint()?;

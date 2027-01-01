@@ -308,27 +308,30 @@ fn statement_geometry_uses_the_same_connector_authored_components() {
     let write = novarocks_iceberg::write_control_io_geometry().unwrap();
     let maintenance = novarocks_iceberg::metadata_maintenance_io_geometry().unwrap();
     let iceberg_read = novarocks_iceberg::read_io_geometry().unwrap();
-    let paimon_read=novarocks_paimon::read_io_geometry().unwrap();
+    let paimon_read = novarocks_paimon::read_io_geometry().unwrap();
     assert_eq!(
         actual.max_concurrent_io(),
         write
             .max_concurrent_io()
             .max(maintenance.max_concurrent_io())
-            .max(iceberg_read.max_concurrent_io()).max(paimon_read.max_concurrent_io())
+            .max(iceberg_read.max_concurrent_io())
+            .max(paimon_read.max_concurrent_io())
     );
     assert_eq!(
         actual.metadata_bytes(),
         write
             .metadata_bytes()
             .max(maintenance.metadata_bytes())
-            .max(iceberg_read.metadata_bytes()).max(paimon_read.metadata_bytes())
+            .max(iceberg_read.metadata_bytes())
+            .max(paimon_read.metadata_bytes())
     );
     assert_eq!(
         actual.initial_owned_bytes(),
         write
             .initial_owned_bytes()
             .max(maintenance.initial_owned_bytes())
-            .max(iceberg_read.initial_owned_bytes()).max(paimon_read.initial_owned_bytes())
+            .max(iceberg_read.initial_owned_bytes())
+            .max(paimon_read.initial_owned_bytes())
     );
 }
 
