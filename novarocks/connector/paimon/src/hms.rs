@@ -18,3 +18,7 @@
 //! Discovery uses one role-local, read-only client. No metastore transport
 //! or service identity is part of a scan recipe.
 pub mod config;
+
+pub(crate) mod discovery;
+#[cfg(test)]
+pub(crate) mod tests;

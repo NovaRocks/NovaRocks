@@ -38,6 +38,7 @@ pub(crate) struct Catalog {
 
 struct Session {
     root: String,
+    registration:Option<crate::hms::discovery::Registration>,
     io: ManagedIo,
 }
 
@@ -51,8 +52,10 @@ impl Catalog {
             ));
         }
         request.original_operation_control().check_active()?;
-        if installation.metastore().is_some(){return Err(Error::new(Kind::Unsupported,"Paimon HMS discovery is not installed"))}
         Ok(Session {
+            registration: installation.metastore().map(|directory|crate::hms::discovery::Registration{
+                directory:directory.clone(),request:request.clone(),root:installation.warehouse().clone(),
+            }),
             root: installation.warehouse().uri().to_owned(),
             io: installation.open(request.clone(), None)?,
         })
@@ -79,7 +82,8 @@ impl Session {
         Ok(format!("{}/{}.db", self.root, component(name)?))
     }
 
-    fn location(&self, table: &ConnectorTableIdentity) -> Result<String> {
+    async fn location(&self, table: &ConnectorTableIdentity) -> Result<String> {
+        if let Some(hms)=&self.registration{return hms.location(&table.namespace,&table.table).await;}
         Ok(format!(
             "{}/{}",
             self.database(&table.namespace)?,

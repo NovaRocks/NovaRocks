@@ -44,10 +44,12 @@ impl Session {
     }
 
     pub(super) async fn databases(&self) -> Result<BTreeSet<String>> {
+        if let Some(hms)=&self.registration{return hms.databases().await;}
         self.directories(&self.root, ".db").await
     }
 
     pub(super) async fn tables(&self, name: &str) -> Result<Vec<String>> {
+        if let Some(hms)=&self.registration{return hms.tables(name).await;}
         let db = self.database(name)?;
         if !self.databases().await?.contains(name) {
             return Err(Error::new(Kind::NotFound, "Paimon database does not exist"));

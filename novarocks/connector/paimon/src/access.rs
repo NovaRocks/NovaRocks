@@ -35,13 +35,15 @@ pub struct Storage {
     warehouse: Warehouse,
     endpoint: ObjectStoreEndpointConfig,
     secrets: ObjectStoreSecretMaterial,
-    hms: Option<crate::hms::config::Discovery>,
+    hms: Option<Arc<dyn crate::hms::discovery::Directory>>,
     cache: bool,
 }
 
 impl Storage {
+    #[cfg(test)]
+    pub(crate) fn with_directory(mut self,directory:Arc<dyn crate::hms::discovery::Directory>)->Self{self.hms=Some(directory);self}
     pub fn with_metastore(mut self, catalog:crate::hms::config::Discovery)->Self{
-        self.hms=Some(catalog);
+        self.hms=Some(catalog.client);
         self
     }
     pub fn new(
@@ -100,8 +102,8 @@ pub struct Installation {
 }
 
 impl Installation {
-    pub(crate) fn metastore(&self)->Option<&Arc<novarocks_hive_metastore::Client>>{
-        self.storage.hms.as_ref().map(|service|&service.client)
+    pub(crate) fn metastore(&self)->Option<&Arc<dyn crate::hms::discovery::Directory>>{
+        self.storage.hms.as_ref()
     }
     pub(crate) fn dependency(
         &self,
