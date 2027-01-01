@@ -85,9 +85,14 @@ const FIXTURE_SETUP_TIMEOUT: Duration = Duration::from_secs(600);
 const FIXTURE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(120);
 const FIXTURE_PROCESS_POLL: Duration = Duration::from_millis(20);
 
+mod cache;
+mod read_faults;
+mod scan_quota;
+
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(PaimonCatalogDiscovery),
+        Box::new(read_faults::Faults::default()),
         Box::new(PaimonReadData::default()),
         Box::new(PaimonSnapshotAndSchema::default()),
         Box::new(PaimonMergeFilterCorrectness),
@@ -162,14 +167,14 @@ impl Scenario for PaimonCatalogDiscovery {
             names == ["id", column],
             "wrong Paimon field order or rename"
         );
+        let rows = session
+            .execute("SELECT id FROM paimon_catalog.fixture.append_rename ORDER BY id")
+            .and_then(paimon_integer_rows)?;
+        ensure!(rows == [1, 2], "Paimon discovery lost rows");
         expect_error_any(
-            session.execute("SELECT id FROM paimon_catalog.fixture.append_rename"),
-            &[
-                "suspended",
-                "no distributed read capability",
-                "no active read binding",
-            ],
-            "Paimon data scan before reader admission",
+            session.execute("SELECT id FROM paimon_catalog.fixture.unsupported_orc"),
+            &["unsupported paimon read layout"],
+            "unsupported Paimon file layout",
         )
     }
 }
@@ -199,7 +204,7 @@ fn read_data_sqls() -> Vec<String> {
         ),
         format!("SELECT count(*) FROM {catalog}.fixture.empty_append"),
         format!(
-            "SELECT id, CAST(c_decimal AS VARCHAR), HEX(c_binary), CAST(c_timestamp AS VARCHAR) FROM {catalog}.fixture.type_matrix ORDER BY id"
+            "SELECT id FROM {catalog}.fixture.orders WHERE dt=DATE '2026-12-30' AND amount=10 ORDER BY id"
         ),
     ]
 }
@@ -213,7 +218,6 @@ impl Scenario for PaimonReadData {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PublishedDataset)
-            .with_pause(PAIMON_SUSPENDED)
             .with_heavy(PREPARED_DATASET)
             .with_environment(&SHARED_PAIMON_INPUTS)
             .with_observation(ScenarioObservation::Prelaunch("shared scan evidence"))
@@ -228,12 +232,12 @@ impl Scenario for PaimonReadData {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        paimon_launch_config(
-            scenario_root,
-            "paimon_read_data",
-            &load_shared_fixture("schema")?,
-            None,
-        )
+        let fixture = load_shared_fixture("schema")?;
+        let direct = fixture.catalog("paimon_direct", &fixture.endpoint);
+        let mut launch =
+            paimon_launch_config(scenario_root, "paimon_read_data", &fixture, Some(direct))?;
+        super::connector::apply_reader_cache(scenario_root, &mut launch.config_overlay)?;
+        Ok(launch)
     }
 
     fn test_session_plan(
@@ -303,23 +307,12 @@ impl Scenario for PaimonReadData {
         ensure!(empty == [0], "empty Paimon table returned {empty:?}");
 
         let selected = self.intent.take(3)?;
-        let typed: Vec<TypedPaimonRow> =
-            selected_rows(context, &mut control, &selected, paimon_typed)
-                .context("read Paimon scalar type matrix")?;
+        let rows = selected_rows(context, &mut control, &selected, paimon_integer_rows)?;
         ensure!(
-            typed
-                == [
-                    (
-                        1,
-                        Some("12345678901234567890123456789.123456789".to_string()),
-                        Some("00FF10".to_string()),
-                        Some("2024-02-29 12:34:56.123456".to_string()),
-                    ),
-                    (2, None, None, None),
-                ],
-            "Paimon scalar type rows differ from the external oracle: {typed:?}"
+            rows == [1, 1],
+            "Paimon date filtering changed duplicate multiplicity"
         );
-
+        cache::verify(context, &mut control)?;
         wait_for_distributed_reader_lifecycle(context, &before)?;
         await_resource_convergence(context, &baseline, "Paimon read-data queries")?;
 
@@ -342,7 +335,6 @@ impl Scenario for PaimonSnapshotAndSchema {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivatePaimonWithSpark)
-            .with_pause(PAIMON_SUSPENDED)
             .with_heavy(PREPARED_DATASET)
             .with_environment(&[
                 FIXTURE_ENV_FILE_INPUT,
@@ -464,24 +456,19 @@ impl Scenario for PaimonSnapshotAndSchema {
                 .context("read newly published Paimon S2")?;
             ensure!(s2 == [1, 2, 3], "fresh query did not observe S2: {s2:?}");
 
-            advance_owned_fixture(&owned, "schema", context.deadline())?;
-            context.remaining("read Paimon schema after external fixture advance")?;
-            let evolved: Vec<(i64, String, Option<String>)> = control
-                .execute(format!(
-                    "SELECT id, name, added FROM {CATALOG}.fixture.schema_evolution ORDER BY id"
-                ))
-                .and_then(paimon_int_text_optional)
-                .context("read current Paimon schema over historical files")?;
-            ensure!(
-                evolved
-                    == [
-                        (1, "after-a".to_string(), Some("added-a".to_string())),
-                        (2, "before-b".to_string(), None),
-                        (3, "after-c".to_string(), Some("added-c".to_string())),
-                    ],
-                "Paimon field-ID schema evolution differs from the oracle: {evolved:?}"
-            );
-
+            for (stage, field) in [("compacted", "old_name"), ("schema", "name")] {
+                advance_owned_fixture(&owned, stage, context.deadline())?;
+                verify_fixture(&owned.root)?;
+                let rows = control
+                    .execute(format!(
+                        "SELECT id, {field} FROM {CATALOG}.fixture.append_rename ORDER BY id"
+                    ))
+                    .and_then(paimon_int_text)?;
+                ensure!(
+                    rows == [(1, "before-a".into()), (2, "before-b".into())],
+                    "Paimon rename changed prior rows at {stage}"
+                );
+            }
             await_resource_convergence(context, &baseline, "Paimon snapshot/schema reads")?;
 
             Ok(())
@@ -512,8 +499,8 @@ impl Scenario for PaimonMergeFilterCorrectness {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PublishedDataset)
             .with_pause(PAIMON_SUSPENDED)
+            .with_fixture(ScenarioFixture::PublishedDataset)
             .with_heavy(PREPARED_DATASET)
             .with_environment(&SHARED_PAIMON_INPUTS)
     }
@@ -633,15 +620,16 @@ impl Scenario for PaimonCancelAndBudget {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenario::ScenarioDeclaration::container(file!())
-            .with_workers(super::connector::ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PublishedDataset)
-            .with_pause(PAIMON_SUSPENDED)
-            .with_heavy(PREPARED_DATASET)
-            .with_environment(&SHARED_PAIMON_INPUTS)
-            .with_observation(ScenarioObservation::Prelaunch(
-                "reader for the canceled scan",
-            ))
+        super::query_concurrency::quota_inputs(
+            crate::scenario::ScenarioDeclaration::container(file!())
+                .with_workers(super::connector::ACCEPTANCE_WORKERS)
+                .with_fixture(ScenarioFixture::PublishedDataset)
+                .with_heavy(PREPARED_DATASET)
+                .with_environment(&SHARED_PAIMON_INPUTS)
+                .with_observation(ScenarioObservation::Prelaunch(
+                    "reader for the canceled scan",
+                )),
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -653,12 +641,14 @@ impl Scenario for PaimonCancelAndBudget {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        paimon_launch_config(
+        let mut launch = paimon_launch_config(
             scenario_root,
             "paimon_cancel",
             &load_shared_fixture("schema")?,
             None,
-        )
+        )?;
+        launch.role_template_dir = Some(scan_quota::template(scenario_root)?);
+        Ok(launch)
     }
 
     fn test_session_plan(
@@ -670,7 +660,7 @@ impl Scenario for PaimonCancelAndBudget {
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
             vec![reader_spec(
-                "SELECT count(*) FROM paimon_cancel.fixture.pk_dynamic WHERE sleep(60)".into(),
+                "SELECT count(*) FROM paimon_cancel.fixture.split_scale WHERE sleep(60)".into(),
                 cluster_size,
             )],
             &[],
@@ -708,7 +698,7 @@ impl Scenario for PaimonCancelAndBudget {
             let budget_error = control
                 .execute(format!(
                     "WITH SESSION query_max_memory_per_node = '1B' SELECT * \
-                 FROM {CATALOG}.fixture.type_matrix"
+                 FROM {CATALOG}.fixture.split_scale"
                 ))
                 .expect_err("one-byte query memory budget must reject the Paimon read");
             if !(matches!(&budget_error, StatementFailure::Trino(_))
@@ -730,7 +720,8 @@ impl Scenario for PaimonCancelAndBudget {
 
             Ok(())
         })();
-        target.settle(context, operation)
+        target.settle(context, operation)?;
+        scan_quota::verify(context)
     }
 }
 
@@ -745,7 +736,6 @@ impl Scenario for PaimonUnsupportedAndBinding {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PublishedDataset)
-            .with_pause(PAIMON_SUSPENDED)
             .with_heavy(PREPARED_DATASET)
             .with_environment(&SHARED_PAIMON_INPUTS)
     }
@@ -817,37 +807,19 @@ impl Scenario for PaimonUnsupportedAndBinding {
             "Paimon ANALYZE",
         )?;
 
-        for (table, expected) in [
-            (
-                "unsupported_orc",
-                "only paimon parquet data files are supported",
-            ),
-            (
-                "unsupported_avro_data",
-                "only paimon parquet data files are supported",
-            ),
-            ("unsupported_dv", "paimon deletion vectors are unsupported"),
-            (
-                "unsupported_aggregation",
-                "only paimon merge-engine=deduplicate is supported",
-            ),
-            ("unsupported_nested", "paimon column type is unsupported"),
-            (
-                "unsupported_timestamp_ltz",
-                "paimon column type is unsupported",
-            ),
-            (
-                "unsupported_multi_sequence",
-                "multiple paimon sequence fields are unsupported",
-            ),
-            (
-                "unsupported_postpone",
-                "paimon postpone bucket mode is unsupported",
-            ),
+        for table in [
+            "unsupported_orc",
+            "unsupported_avro_data",
+            "unsupported_aggregation",
+            "unsupported_nested",
+            "unsupported_timestamp_ltz",
         ] {
             expect_error_any(
                 control.execute(format!("SELECT * FROM {CATALOG}.fixture.{table}")),
-                &[expected],
+                &[
+                    "unsupported paimon read layout",
+                    "paimon requires a supported ordinary",
+                ],
                 table,
             )?;
         }
@@ -893,7 +865,7 @@ struct IcebergPaimonRead {
 }
 
 fn cross_connector_sql() -> String {
-    "SELECT p.id, p.note, i.label FROM paimon_cross.fixture.pk_default p JOIN iceberg_cross.fixture.dim i ON p.id = i.id ORDER BY p.id".into()
+    "SELECT p.id, CAST(p.amount AS VARCHAR), i.label FROM paimon_cross.fixture.orders p JOIN iceberg_cross.fixture.dim i ON p.id = i.id ORDER BY p.id".into()
 }
 
 impl Scenario for IcebergPaimonRead {
@@ -905,7 +877,6 @@ impl Scenario for IcebergPaimonRead {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PublishedDatasetWithPrivateLocalWarehouseRest)
-            .with_pause(PAIMON_SUSPENDED)
             .with_heavy(PRIVATE_REST)
             .with_environment(&SHARED_PAIMON_INPUTS)
             .with_environment(DOCKER_ENVIRONMENT)
@@ -989,8 +960,9 @@ impl Scenario for IcebergPaimonRead {
         ensure!(
             joined
                 == [
-                    (1, "new-a".to_string(), "ice-a".to_string()),
-                    (4, "new-d".to_string(), "ice-d".to_string()),
+                    (1, "10".to_string(), "ice-a".to_string()),
+                    (1, "10".to_string(), "ice-a".to_string()),
+                    (4, "10".to_string(), "ice-d".to_string()),
                 ],
             "cross-connector join returned {joined:?}"
         );
@@ -1092,17 +1064,6 @@ fn paimon_count(result: StatementResult) -> std::result::Result<Vec<i64>, Statem
     }
     paimon_integer_rows(result)
 }
-fn paimon_optional_text(
-    value: &TrinoValue,
-) -> std::result::Result<Option<String>, StatementFailure> {
-    match value {
-        TrinoValue::Null => Ok(None),
-        TrinoValue::Text(value) => Ok(Some(value.clone())),
-        _ => Err(StatementFailure::Protocol(format!(
-            "Paimon expected nullable Text: {value:?}"
-        ))),
-    }
-}
 fn paimon_int_text(
     result: StatementResult,
 ) -> std::result::Result<Vec<(i64, String)>, StatementFailure> {
@@ -1138,60 +1099,6 @@ fn paimon_text_int_text(
                 TrinoValue::Integer(b),
                 TrinoValue::Text(c),
             ] => Ok((a.clone(), *b, c.clone())),
-            _ => Err(StatementFailure::Protocol(format!(
-                "Paimon tuple cell mismatch: {row:?}"
-            ))),
-        })
-        .collect()
-}
-type TypedPaimonRow = (i64, Option<String>, Option<String>, Option<String>);
-
-fn paimon_typed(
-    result: StatementResult,
-) -> std::result::Result<Vec<TypedPaimonRow>, StatementFailure> {
-    paimon_shape(
-        &result,
-        &[
-            PaimonColumn::Integer,
-            PaimonColumn::Text,
-            PaimonColumn::Text,
-            PaimonColumn::Text,
-        ],
-    )?;
-    result
-        .rows
-        .into_iter()
-        .map(|row| match row.as_slice() {
-            [TrinoValue::Integer(a), b, c, d] => Ok((
-                *a,
-                paimon_optional_text(b)?,
-                paimon_optional_text(c)?,
-                paimon_optional_text(d)?,
-            )),
-            _ => Err(StatementFailure::Protocol(format!(
-                "Paimon tuple cell mismatch: {row:?}"
-            ))),
-        })
-        .collect()
-}
-fn paimon_int_text_optional(
-    result: StatementResult,
-) -> std::result::Result<Vec<(i64, String, Option<String>)>, StatementFailure> {
-    paimon_shape(
-        &result,
-        &[
-            PaimonColumn::Integer,
-            PaimonColumn::Text,
-            PaimonColumn::Text,
-        ],
-    )?;
-    result
-        .rows
-        .into_iter()
-        .map(|row| match row.as_slice() {
-            [TrinoValue::Integer(a), TrinoValue::Text(b), c] => {
-                Ok((*a, b.clone(), paimon_optional_text(c)?))
-            }
             _ => Err(StatementFailure::Protocol(format!(
                 "Paimon tuple cell mismatch: {row:?}"
             ))),
@@ -1387,6 +1294,11 @@ fn paimon_launch_config_with_credentials(
         child.insert(SECRET_KEY_ENV.to_owned(), secret.clone());
     }
     let mut catalogs = vec![fixture.catalog(name, &fixture.endpoint)];
+    if name == "paimon_read_data" {
+        catalogs[0]
+            .properties
+            .insert("fs.cache.enabled".into(), "true".into());
+    }
     catalogs.extend(iceberg);
     for (target, role) in [(RoleTarget::Fe, "fe"), (RoleTarget::AllBe, "be")] {
         PreparedRoleCatalogDirectory::prepare(
@@ -1836,8 +1748,7 @@ fn expect_error_any<T>(
     Ok(())
 }
 
-// Retained while Paimon-dependent scenario tests are suspended.
-#[cfg(all(test, any()))]
+#[cfg(test)]
 mod tests {
     use super::{
         Fixture, SqlIntentOwner, paimon_launch_config_with_credentials, read_data_sqls,

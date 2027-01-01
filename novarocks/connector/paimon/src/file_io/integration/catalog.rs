@@ -213,7 +213,23 @@ async fn managed_catalog_rebinds_an_empty_or_renamed_statement_input_without_io(
         let empty = catalog
             .create_prepared_table(load(ctx.clone()).await.unwrap(), &mut creation)
             .unwrap();
+        let install = catalog.installation.clone().unwrap();
+        let pinned = crate::domain::PaimonReadView::current(
+            install.clone(),
+            ConnectorTableRequest {
+                table: identity.clone(),
+                resolution: ConnectorTableResolution::StrictBaseTable,
+                context: ctx.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(pinned.snapshot_id(), None);
+        let mut source = crate::split_source::Source::open(install, pinned, ctx.clone()).unwrap();
         stage.store(1, Ordering::SeqCst);
+        let batch = source.batch(1).await.unwrap();
+        assert!(batch.is_empty() && batch.no_more_splits());
+        assert_eq!(source.held_split_bytes(), 0);
         let old = catalog
             .create_prepared_table(load(ctx.clone()).await.unwrap(), &mut creation)
             .unwrap();
