@@ -6,7 +6,7 @@ Paimon Connector 当前已暂停目录与读取能力。注册、catalog 配置�
 
 NovaRocks 暂时采用 paimon-rust 0.6.0 候选源码和 Mosaic 0.3.0 的兼容补丁。
 恢复查询前仍需满足 [ADR-0138](../../../../adr/ADR-0138-vendored-paimon-read-host-patch.md)
-的授权读取边界并验证分布式读取。依赖范围与退出条件见 [ADR-0480](../../../../adr/ADR-0480-bound-paimon-reader-dependency-patches.md)。
+的授权读取边界并验证分布式读取。依赖范围与退出条件见 [ADR-0483](../../../../adr/ADR-0483-bound-paimon-reader-dependency-patches.md)。
 
 下面保留 catalog 配置示例，以及暂停前的读取范围与语义约定。历史读取范围包括
 Filesystem Catalog、Parquet 数据文件、append-only 表，以及

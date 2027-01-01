@@ -1941,7 +1941,7 @@ impl ObjectStoreHttpClients {
         builder: impl Fn() -> reqwest::ClientBuilder,
     ) -> FileResult<Self> {
         let build = |builder: reqwest::ClientBuilder| {
-            // Design: ADR-0480 (docs/adr/ADR-0480-bound-paimon-reader-dependency-patches.md)
+            // Design: ADR-0483 (docs/adr/ADR-0483-bound-paimon-reader-dependency-patches.md)
             // Ranges and lengths refer to the stored representation even if
             // another crate enables transparent decoding in reqwest.
             builder

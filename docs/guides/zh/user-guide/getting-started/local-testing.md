@@ -143,7 +143,7 @@ cargo run -p novarocks-server -- all-in-one \
 
 当前 Server 的封闭 connector manifest 保留 Iceberg 与 Paimon。Paimon catalog 配置与
 投影保留，目录和读取操作返回 `Unsupported`，不进入 pure catalogue。恢复前须满足
-ADR-0138 的授权读取要求并验证分布式读取，见 [ADR-0480](../../../../adr/ADR-0480-bound-paimon-reader-dependency-patches.md) 与
+ADR-0138 的授权读取要求并验证分布式读取，见 [ADR-0483](../../../../adr/ADR-0483-bound-paimon-reader-dependency-patches.md) 与
 [Paimon 当前限制](../connectors/paimon.md)。StarRocks 源码仅供参考，Server 未注册该连接器。
 
 ## 停止与排障

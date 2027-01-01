@@ -39,7 +39,7 @@ const COMPONENT: Component = Component {
     issue: None,
 };
 const SUSPENSION_RECOVERY: Recovery = Recovery(
-    "Resume Paimon reads after verifying authorized paimon-rust I/O and distributed reads (ADR-0480)",
+    "Resume Paimon reads after verifying authorized paimon-rust I/O and distributed reads (ADR-0483)",
 );
 
 /// These properties describe the retained filesystem catalog projection.
@@ -71,7 +71,7 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
 };
 
 /// Shared refusal for catalog operations and BE execution binding.
-// Design: ADR-0480 (docs/adr/ADR-0480-bound-paimon-reader-dependency-patches.md)
+// Design: ADR-0483 (docs/adr/ADR-0483-bound-paimon-reader-dependency-patches.md)
 pub fn suspended() -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::Unsupported,

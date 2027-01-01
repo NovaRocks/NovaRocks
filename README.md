@@ -36,7 +36,7 @@ projection remain available, while catalog browsing and reads return
 `Unsupported`. Paimon is excluded from the pure program catalogue. Restoring
 reads requires verification of the authorized I/O boundary in
 [ADR-0138](docs/adr/ADR-0138-vendored-paimon-read-host-patch.md)
-and distributed reads with the Rust SDK. See [ADR-0480](docs/adr/ADR-0480-bound-paimon-reader-dependency-patches.md).
+and distributed reads with the Rust SDK. See [ADR-0483](docs/adr/ADR-0483-bound-paimon-reader-dependency-patches.md).
 The StarRocks connector source remains available for reference. The Server
 connector manifest exposes no StarRocks reads.
 

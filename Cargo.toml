@@ -299,7 +299,7 @@ debug-assertions = false
 # (docs/adr/ADR-0170-third-party-crates-are-bounded-by-public-configuration-not-forked.md)
 # Manifest-only alignment with Arrow and compression dependencies (ADR-0445).
 orc-rust = { path = "vendor/orc-rust-0.9.0" }
-# Design: ADR-0480 (docs/adr/ADR-0480-bound-paimon-reader-dependency-patches.md)
+# Design: ADR-0483 (docs/adr/ADR-0483-bound-paimon-reader-dependency-patches.md)
 paimon = { path = "vendor/paimon-0.6.0" }
 paimon-mosaic-core = { path = "vendor/paimon-mosaic-core-0.3.0" }
 iceberg = { path = "vendor/iceberg-0.11.0" }

@@ -1,5 +1,5 @@
 ---
-id: ADR-0480
+id: ADR-0483
 title: "Bound the Paimon Rust reader dependency patches"
 domain: [crate-boundary, provider-spi]
 status: active
