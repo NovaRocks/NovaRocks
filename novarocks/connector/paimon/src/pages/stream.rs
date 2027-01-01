@@ -48,6 +48,8 @@ struct Provider {
 }
 
 impl TypedConnectorPageSourceProviderFactory<Runtime> for Factory {
+    fn supports_parallel_table_scan(&self)->bool{true}
+
     fn create_page_source_provider(
         &self,
         context: &ConnectorRequestContext,

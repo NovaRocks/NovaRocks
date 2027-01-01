@@ -376,10 +376,13 @@ impl ConnectorReadRequestControlFactory for Planning {
     }
 }
 pub fn read_io_geometry() -> Result<ConnectorMetadataMaintenanceIoGeometry, Error> {
-    let bytes = std::num::NonZeroU64::new(crate::file_io::RANGE_BYTES).ok_or_else(invalid)?;
-    Ok(ConnectorMetadataMaintenanceIoGeometry::new(
-        std::num::NonZeroUsize::MIN,
-        bytes,
-        bytes,
-    ))
+    // The portable option allowlist excludes scan.manifest-parallelism.
+    // Ask the SDK for the same default used by the manifest scan. File
+    // buffers are charged at use, never preallocated by the statement.
+    let parallelism=paimon::spec::CoreOptions::new(&Default::default()).scan_manifest_parallelism().map_err(crate::file_io::sdk_error)?;
+    let headers=size_of::<Runtime>()+size_of::<Planning>()+size_of::<Seal>()+
+        size_of::<ReadRuntimeAdapter<Runtime>>()+size_of::<ConnectorReadRequestControl>()+
+        size_of::<ConnectorReadRelationPreparation>()+size_of::<crate::split_source::Source>();
+    let bytes=std::num::NonZeroU64::new(headers as u64).ok_or_else(invalid)?;
+    Ok(ConnectorMetadataMaintenanceIoGeometry::new(std::num::NonZeroUsize::new(parallelism).ok_or_else(invalid)?,bytes,bytes))
 }

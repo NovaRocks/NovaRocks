@@ -161,7 +161,7 @@ const CONNECTOR_BUILDERS: &[ConnectorBuilderDefinition] = &[
             write: false,
             write_layout: false,
         }),
-        metadata_io_geometry: Some(novarocks_paimon::read_io_geometry),
+        metadata_io_geometry: None,
         write_io_geometry: None,
         read_io_geometry: Some(novarocks_paimon::read_io_geometry),
         staged_create_source_bytes: None,
