@@ -65,10 +65,14 @@ def add_commands(sub):
     extend.add_argument('--instance-id', required=True, help='Current instance ID from dev-status')
     extend.add_argument('--auto-release', required=True, metavar='YYYY-MM-DDTHH:MM:00Z',
                         help='New absolute UTC release time including the original upload and teardown reserves')
+    resize = sub.add_parser('dev-resize', help='Grow the original retained work disk and its mounted ext4 filesystem')
+    resize.add_argument('--task', required=True)
+    resize.add_argument('--disk-id', required=True, help='Attached work disk ID from dev-status')
+    resize.add_argument('--size-gib', type=int, required=True, help='New total capacity in GiB (billable, cannot shrink)')
     close = sub.add_parser('dev-close', help='Recover evidence and release the original instance')
     close.add_argument('--task', required=True)
     close.add_argument('--cancel', action='store_true', help='Cancel an active writer and wait for its actual exit')
-    for parser in (run, status, close, resume, extend):
+    for parser in (run, status, close, resume, extend, resize):
         parser.add_argument('--evidence-root', type=Path, help='Worktree-local parent directory for this observation')
 
 
@@ -89,6 +93,9 @@ def execute(config, args):
     if args.command == 'dev-status':
         value = status_dev(config, services['ecs'], services['oss'], task=args.task, follow=args.follow, **args_root)
         return value, 0
+    if args.command == 'dev-resize':
+        return resize_dev(config, services['ecs'], services['oss'], task=args.task, disk_id=args.disk_id,
+                          size_gib=args.size_gib, **args_root), 0
     if args.command == 'dev-extend':
         return extend_dev(config, services['ecs'], services['oss'], task=args.task, instance_id=args.instance_id,
                           auto_release=args.auto_release, **args_root), 0
@@ -691,6 +698,43 @@ def extend_dev(config, ecs, oss, *, task, instance_id, auto_release, evidence_ro
     return result
 
 
+def resize_dev(config, ecs, oss, *, task, disk_id, size_gib, evidence_root=None, guest_factory=SSHGuest,
+               now=cloud.utcnow, sleep=time.sleep):
+    positive(size_gib, 'work disk size in GiB')
+    opening, closed = cloud.latest(config, oss, task)
+    if not opening or closed or 'disk_owner' not in opening or opening['purpose'] != 'development' or opening['qualify']:
+        raise ValueError('dev-resize requires an open development task with an independent work disk')
+    dev_disk.require_current(config, oss, opening)
+    identifier, instance = existing_instance(config, ecs, oss, opening)
+    disk = dev_disk.disposition(config, ecs, oss, opening)
+    volume = cloud.optional(oss, dev_disk.root(config, opening) + '/volume.json')
+    if (not instance or instance['Status'] != 'Running' or disk['state'] != 'attached'
+            or disk['instance_id'] != identifier or disk['disk_id'] != disk_id or not volume
+            or volume['disk_id'] != disk_id or volume['uuid'] != opening['work_disk']['uuid']):
+        raise ValueError('resize requires the original initialized work disk on the running instance')
+    if size_gib < disk['size_gib']:
+        raise ValueError('cannot shrink a retained work disk')
+    timeline = Timeline(evidence_parent(task, Path.cwd(), evidence_root))
+    request = dict(task=task, instance_id=identifier, disk_id=disk_id, size_gib=size_gib)
+    put_local(timeline.directory, 'invocation.json', dict(command='dev-resize', before=disk, **request))
+    Actions(config, oss, opening).require_open()
+    if size_gib > disk['size_gib']:
+        token = hashlib.sha256(cloud.encode(['resize', disk_id, size_gib])).hexdigest()
+        ecs.call('ResizeDisk', DiskId=disk_id, Type='online', NewSize=size_gib, ClientToken=token)
+    # An interrupted call can leave only the block device enlarged. A retry at
+    # the same size must still verify and complete the filesystem operation.
+    context = dict(opening, grow_to_gib=size_gib)
+    with guest_connection(guest_factory, config, ecs, context, instance, timeline.directory, timeline,
+                          now, sleep, oss=oss) as guest:
+        layout = guest.storage['layout']
+        if layout['size_gib'] != size_gib or layout.get('filesystem_bytes') != size_gib * 1024**3:
+            raise ValueError('filesystem growth not confirmed; check storage_sha and retry dev-resize at the same size')
+        result = dict(request, uuid=layout['uuid'], filesystem_bytes=layout['filesystem_bytes'],
+                      storage_sha=guest.storage['storage_sha'])
+    put_local(timeline.directory, 'resize.json', result)
+    return result
+
+
 def status_dev(config, ecs, oss, *, task, follow=False, evidence_root=None, guest_factory=SSHGuest,
                now=cloud.utcnow, sleep=time.sleep):
     opening, closed = cloud.latest(config, oss, task)
@@ -758,7 +802,8 @@ def status_dev(config, ecs, oss, *, task, follow=False, evidence_root=None, gues
             value['compute'] = 'active' if current else 'released' if cloud.optional(oss, actions.root + '/seen.json') else 'unknown'
         value.update(deadline=opening['deadline'], auto_release=opening['auto_release'])
     if 'disk_owner' in opening:
-        value.update(disk=dev_disk.disposition(config, ecs, oss, opening),
+        disk = dev_disk.disposition(config, ecs, oss, opening)
+        value.update(disk=disk, data_disk_size_gib=disk.get('size_gib'),
                      previous_instance_id=opening.get('previous_instance_id'),
                      restored=cloud.optional(oss, actions.root + '/restored.json'))
     put_local(timeline.directory, 'status.json', value)

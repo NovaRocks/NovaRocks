@@ -120,9 +120,9 @@ def retained_identity(args, dev, home, device, probe, metadata, recorded):
                     label=LABEL, user=dev.pw_name, uid=dev.pw_uid, gid=dev.pw_gid, home=str(home),
                     root=str(MOUNT), bindings={k: str(v) for k, v in stores.items()})
     volume = args['volume']
-    if volume is not None and volume != identity:
+    if volume is not None and dict(volume, size_gib=disk['Size']) != identity:
         raise ValueError('original filesystem account, path or disk identity differs')
-    if recorded and any(recorded.get(k) != v for k, v in identity.items()):
+    if recorded and any(recorded.get(k) != v for k, v in identity.items() if k != 'size_gib'):
         raise ValueError('local binding conflicts with original work disk')
     for line in FSTAB.read_text().splitlines():
         fields = line.split('#', 1)[0].split()
@@ -146,10 +146,20 @@ def retained_identity(args, dev, home, device, probe, metadata, recorded):
     return record
 
 
-def ext4_state(path):
+def ext4_header(path):
     header = output('env', 'LC_ALL=C', 'dumpe2fs', '-h', path)
-    fields = {key.strip(): value.strip() for key, value in
-              (line.split(':', 1) for line in header.splitlines() if ':' in line)}
+    return {key.strip(): value.strip() for key, value in
+            (line.split(':', 1) for line in header.splitlines() if ':' in line)}
+
+
+def grow_ext4(path):
+    output('resize2fs', path)
+    fields = ext4_header(path)
+    return int(fields['Block count']) * int(fields['Block size'])
+
+
+def ext4_state(path):
+    fields = ext4_header(path)
     features = fields['Filesystem features'].split()
     if (fields['Filesystem state'] != 'clean' or 'has_journal' not in features
             or 'journal_dev' in features or int(fields.get('FS Error count', '0'))):
@@ -220,6 +230,8 @@ def prepare(args):
         raise ValueError('system-tools requires the exact fresh disposable task disk or the original retained disk')
     if MOUNT.resolve() != MOUNT or RECORD.resolve() != RECORD:
         raise ValueError('storage control path is a symlink')
+    if args.get('grow') and (not retained or not args.get('volume') or args.get('unmount')):
+        raise ValueError('growth requires the original retained volume')
     if args.get('unmount') and (not retained or not args.get('volume')):
         raise ValueError('cannot unmount an unidentified retained volume')
     try:
@@ -273,7 +285,8 @@ def prepare(args):
             or recorded.get('label') != LABEL or recorded.get('layout') != layout):
         raise ValueError('disk binding belongs to a different layout or account')
     if layout == SYSTEM_TOOLS and (recorded.get('disk_id') != disk['DiskId']
-            or recorded.get('size_gib') != disk['Size'] or recorded.get('format_state') not in ('pending', 'formatted')):
+            or (not retained and recorded.get('size_gib') != disk['Size'])
+            or recorded.get('format_state') not in ('pending', 'formatted')):
         raise ValueError('disk binding belongs to a different task volume')
     if args.get('unmount'):
         return unmount_retained(path, number, recorded, stores_for(home, layout))
@@ -329,6 +342,8 @@ def prepare(args):
             check_writable(target)
         entries.append((target, f'{source} {target} none bind,x-systemd.requires-mounts-for={MOUNT} 0 0'))
     if retained:
+        if args.get('grow'):
+            recorded['filesystem_bytes'] = grow_ext4(path)
         return {**recorded, 'device': path, 'recovery': recovery}
     fstab = FSTAB
     previous = fstab.read_text()
