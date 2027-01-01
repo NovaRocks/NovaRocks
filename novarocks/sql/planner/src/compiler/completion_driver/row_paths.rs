@@ -55,11 +55,14 @@ impl Demand {
                         "Invalid ROW field arguments".into(),
                     ));
                 };
-                let ExprKind::Literal(LiteralValue::Int(index)) = ordinal.kind else {
-                    return Err(SqlCompileError::Compilation(
-                        "Missing bound ROW ordinal".into(),
-                    ));
-                };
+                // SQL analysis uses integer literals. Compiled expressions
+                // such as MV state components already carry typed constants.
+                let index = match &ordinal.kind {
+                    ExprKind::Literal(LiteralValue::Int(index)) => Some(*index),
+                    ExprKind::Constant(value) => value.try_i64()?,
+                    _ => None,
+                }
+                .ok_or_else(|| SqlCompileError::Compilation("Missing bound ROW ordinal".into()))?;
                 path.push(
                     usize::try_from(index)
                         .map_err(|_| SqlCompileError::Compilation("Invalid ROW ordinal".into()))?,

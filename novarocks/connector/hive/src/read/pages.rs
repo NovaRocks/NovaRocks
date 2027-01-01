@@ -171,12 +171,9 @@ impl Reader {
     ) -> Result<Self, Error> {
         resources.checkpoint()?;
         let size = file.identity().file_size();
-        let small = if size <= novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES {
-            size
-        } else {
-            0
-        };
-        let mut memory = resources.try_reserve(ConnectorResourceClass::ReaderState, small)?;
+        let small = (1..=novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES).contains(&size);
+        let reserve = |bytes| resources.try_reserve(ConnectorResourceClass::ReaderState, bytes);
+        let retained = small.then(|| reserve(size)).transpose()?;
         // Trino 484 ParquetReaderOptions defaults.
         let sizing = ReaderSizing {
             max_read_rows: NonZeroUsize::new(8192).unwrap(),
@@ -197,13 +194,22 @@ impl Reader {
             context,
         })
         .await?;
-        memory.try_grow(footer.metadata().memory_size() as u64)?;
+        // Range readers retain no whole-file probe. The metadata is
+        // their first allocation, followed by each selected row group.
+        let metadata = footer.metadata().memory_size() as u64;
+        let memory = match retained {
+            Some(mut memory) => {
+                memory.try_grow(metadata)?;
+                memory
+            }
+            None => reserve(metadata)?,
+        };
         let projection =
             Projection::bind(footer.metadata().file_metadata().schema_descr(), requested)?;
         let inner = footer.open_leaves(projection.leaves.clone())?;
         Ok(Self {
             base_bytes: memory.bytes(),
-            small: small > 0,
+            small,
             inner,
             projection,
             sizing,
