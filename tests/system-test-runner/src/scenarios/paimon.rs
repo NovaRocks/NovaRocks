@@ -86,12 +86,14 @@ const FIXTURE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(120);
 const FIXTURE_PROCESS_POLL: Duration = Duration::from_millis(20);
 
 mod cache;
+mod pushdown;
 mod read_faults;
 mod scan_quota;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(PaimonCatalogDiscovery),
+        Box::new(pushdown::Pushdown),
         Box::new(read_faults::Faults::default()),
         Box::new(PaimonReadData::default()),
         Box::new(PaimonSnapshotAndSchema::default()),

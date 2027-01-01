@@ -70,6 +70,8 @@ fn paimon_split_roundtrip() {
         ("append_rename", 2),
         ("split_scale", 4096),
         ("orders_change", 2),
+        ("orders_limit",4),
+        ("orders_wide",4),
         ("mixed_append", 65537),
         ("pk_dynamic", 5),
         ("pk_default", 3),
@@ -224,7 +226,11 @@ pub(super) async fn exercise(
         )
         .await
         .unwrap();
-        let mut reference = restore::sdk_reference(install, context(), &view)
+        if name=="orders_limit"{
+            restore::check_limit_inputs(install,context(),&view).await.unwrap();
+        }
+        let full=view.without_pushdown().unwrap();
+        let mut reference = restore::sdk_reference(install, context(), &full)
             .await
             .unwrap();
         let mut rows = Vec::new();
@@ -279,6 +285,7 @@ pub(super) async fn exercise(
         if name == "split_scale" {
             assert!(facts.len() > 1);
         }
+        eprintln!("{name} files/splits/early-stop {:?}",src.scan_work());
         src.stop();
         assert_eq!(src.held_split_bytes(), 0);
         eprintln!(

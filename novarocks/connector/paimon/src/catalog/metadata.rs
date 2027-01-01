@@ -148,9 +148,12 @@ impl Binding {
         let version = bytes::Bytes::from(revision);
         let header = ConnectorTableMetadataHeader {
             table: ConnectorTableHandle::try_new(identity.catalog_name.clone(), version.clone())?,
-            planning_facts: if crate::pushdown::append(source){
-                ConnectorTablePlanningFacts::empty().with_relation_pushdown(novarocks_connector_types::RelationPushdown::Unary)
-            }else{ConnectorTablePlanningFacts::empty()},
+            planning_facts: if crate::pushdown::append(source) {
+                ConnectorTablePlanningFacts::empty()
+                    .with_relation_pushdown(novarocks_connector_types::RelationPushdown::Unary)
+            } else {
+                ConnectorTablePlanningFacts::empty()
+            },
             definition_facts: ConnectorTableDefinitionFacts::empty(),
             version: Some(version),
             statistics_data_version: None,
