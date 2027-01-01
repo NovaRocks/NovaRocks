@@ -118,3 +118,13 @@ impl std::fmt::Debug for PaimonExecutionResources {
         formatter.write_str("PaimonExecutionResources(<admitted ledger>)")
     }
 }
+
+mod reader_pool;
+pub use reader_pool::ReaderBudget;
+
+impl PaimonExecutionResources {
+    pub fn reader_budget(&self) -> Result<ReaderBudget, ConnectorError> {
+        self.checkpoint()?;
+        ReaderBudget::new(self.clone())
+    }
+}
