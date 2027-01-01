@@ -54,3 +54,6 @@ primary = "catalog.planning"
 
 [case_functions.hive_scalar_evolution]
 primary = "sql.cast"
+
+[case_functions.hive_nested_projection]
+primary = "row-type"

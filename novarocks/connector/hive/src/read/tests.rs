@@ -137,6 +137,44 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
                 .is_err()
         );
     }
+    let mut nested = t.clone();
+    nested.columns[1].ty = PhysicalType::File(
+        HiveType::parse("struct<id:int,names:array<string>>", "NANOSECONDS")
+            .unwrap()
+            .unwrap(),
+    );
+    let subfield = |i| {
+        Assignment::try_new(
+            "customer",
+            Key(id, Some(1)),
+            ConnectorValueType::NonComparable,
+        )
+        .unwrap()
+        .with_row_paths(&[vec![i]])
+    };
+    for enabled in [true, false] {
+        let projected = nested
+            .project(&[subfield(1), column(Some(0)), subfield(0)], enabled)
+            .unwrap();
+        let expected = projected.columns.clone();
+        let relation = ConnectorReadRelation::new(
+            Relation::Table,
+            fe.wrap_table(projected),
+            fe.wrap_transaction(()),
+        );
+        let wire = encoder.encode_relation_payload(&relation).unwrap();
+        let relation = decoder.decode_relation_payload(&wire, &Control).unwrap();
+        let fields = &be.table(relation.table()).unwrap().columns;
+        assert_eq!(fields, &expected);
+        assert_eq!(
+            fields[0].paths,
+            if enabled { vec![vec![1]] } else { vec![] }
+        );
+        assert_eq!(
+            fields[2].paths,
+            if enabled { vec![vec![0]] } else { vec![] }
+        );
+    }
     for (start, length, ok) in [
         (0, 100, true),
         (100, 1, true),

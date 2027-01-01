@@ -648,6 +648,12 @@ SHOW SESSION LIKE 'lake.incremental_refresh_enabled';
 
 ## Hive 目录
 
+### `projection_pushdown_enabled`
+
+<!-- doc:session Hive -->
+
+默认沿用 `hive.projection-pushdown-enabled`，未配置时为 `true`。用 `SET SESSION shop.projection_pushdown_enabled = false` 可对照整列读取结果。用 `RESET SESSION shop.projection_pushdown_enabled` 恢复 shop 的部署值。参见[嵌套字段](catalogs.md#读取嵌套字段)。
+
 ### `parquet_use_column_names`
 
 <!-- doc:session Hive -->

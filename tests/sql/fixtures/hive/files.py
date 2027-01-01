@@ -57,6 +57,19 @@ def materialize(spark, catalog, create):
         path, fmt, rows = obj["location"], obj["format"], obj["rows"]
         if fmt == "iceberg":
             result[name] = iceberg(spark, path, rows, create)
+        elif name == "nested_orders":
+            if create:
+                schema = "seq int, customer struct<id:int>, tags array<int>, scores map<string,int>"
+                spark.createDataFrame(rows, schema).write.mode("errorifexists").parquet(path)
+            data = spark.read.parquet(path)
+            types = [["seq", "int"], ["customer", "struct<id:int>"],
+                     ["tags", "array<int>"], ["scores", "map<string,int>"]]
+            actual = [[r.seq, None if r.customer is None else list(r.customer), r.tags, r.scores]
+                      for r in data.orderBy("seq").collect()]
+            if [list(pair) for pair in data.dtypes] != types or actual != rows:
+                raise ValueError(f"Nested file readback differs at {path}: {data.dtypes}, {actual}")
+            result[name] = {"columns": types, "rows": actual}
+            continue
         elif name == "scalar_orders":
             # Keep the civil timestamp as text across the Python/JVM boundary.
             # Spark writes microsecond precision into the original INT96.
