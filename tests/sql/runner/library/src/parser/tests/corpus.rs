@@ -205,7 +205,10 @@ fn hive_reference_keeps_the_prepared_schema_and_typed_expectations() -> Result<(
         } else {
             "hive_named"
         };
-        assert!(step.sql.contains(&format!("{alias}.{}.", input.schema)));
+        assert!(
+            step.sql
+                .contains(&format!("{alias}.{}.", input.receipt.schema))
+        );
         let statements = split_trino_step_sql(&step.sql, None)?;
         assert_eq!(statements.len(), 1);
         assert!(matches!(
