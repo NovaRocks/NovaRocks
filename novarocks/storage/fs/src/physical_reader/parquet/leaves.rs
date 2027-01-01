@@ -3,7 +3,16 @@
 //! Some logical types cannot be represented by the Arrow interpretation of a
 //! Parquet file (e.g. a year-2500 INT96). Deliver the original leaf streams
 //! together, before narrowing, with one record budget per row group.
+mod footer;
+mod input;
+mod pruning;
 use super::*;
+pub use footer::{ParquetLeafFooter, ParquetLeafOptions};
+use std::ops::Range;
+
+fn corrupt(message: &'static str) -> FileError {
+    FileError::new(FileErrorKind::Corrupt, message)
+}
 use parquet::column::reader::{ColumnReader, get_column_reader};
 use parquet::data_type::{ByteArray, FixedLenByteArray, Int96};
 use parquet::file::serialized_reader::SerializedPageReader;
@@ -43,61 +52,133 @@ pub struct ParquetLeafReader {
     options: FileReaderOptions,
     context: FileReadContext,
     leaves: Vec<usize>,
-    groups: VecDeque<(usize, PositionSpan)>,
+    groups: VecDeque<Group>,
+    max_page_read_size: u64,
     columns: Vec<ColumnReader>,
+    plan: Option<input::Plan>,
     batch_rows: usize,
 }
 
-impl ParquetFooterRead {
-    /// Apply necessary domains bound to this footer's physical leaves. As
-    /// with the Arrow reader, the predicates are supplied after the footer.
-    /// Selection still uses the original split range and row-group ordinals.
-    pub fn open_leaves_with_predicates(
-        mut self,
+struct Group {
+    ordinal: usize,
+    first: u64,
+    rows: usize,
+    partial: bool,
+    cursor: usize,
+    kept: VecDeque<Range<usize>>,
+}
+
+impl ParquetLeafFooter {
+    pub fn metadata(&self) -> &Arc<ParquetMetaData> {
+        self.inner.metadata()
+    }
+
+    /// The caller binds both projected and filtering leaves against this
+    /// footer. Predicates prune row groups and pages, never individual rows.
+    pub async fn open_leaves(
+        self,
         leaves: Vec<usize>,
         predicates: Arc<[ParquetLeafPredicate]>,
     ) -> FileResult<ParquetLeafReader> {
-        self.request.predicates = predicates;
-        self.open_leaves(leaves)
-    }
-
-    /// Continue this read using the file's physical leaf ordinals. Only
-    /// whole row groups within the split participate. The caller binds the
-    /// leaves against this footer, including any nested projection.
-    pub fn open_leaves(self, leaves: Vec<usize>) -> FileResult<ParquetLeafReader> {
-        let Self {
-            request,
+        let ParquetFooterRead {
+            mut request,
             open,
             footer,
-        } = self;
-        let metadata = footer.metadata().clone();
+        } = self.inner;
+        request.predicates = predicates;
+        let metadata = footer.metadata();
         let schema = metadata.file_metadata().schema_descr();
         if leaves.iter().any(|&leaf| leaf >= schema.num_columns()) {
             return Err(FileError::invalid("Unknown Parquet leaf"));
         }
         request.context.check_active()?;
-        let groups = open
-            .selected_groups(&request, &metadata)?
-            .into_iter()
-            .map(|g| g.ordinal)
-            .collect::<Vec<_>>();
+        let mut groups = Vec::new();
+        for group in select_row_groups(
+            metadata,
+            request.range,
+            request.row_groups.as_deref(),
+            &request.predicates,
+        )? {
+            if pruning::possible(&open, &request, self.options, metadata, group.ordinal).await? {
+                groups.push(group);
+            }
+        }
+        open.metrics
+            .record_row_group_selection(metadata.num_row_groups(), groups.len());
+        let judge = request.options.enable_parquet_reader_page_index
+            && groups.iter().any(|g| !g.page_predicates.is_empty());
+        let mut metadata = metadata.clone();
+        let mut pages = PageRows::default();
+        if judge {
+            if let Some(wanted) = PageIndexLeaves::wanted(
+                &metadata,
+                &groups,
+                &request.predicates,
+                leaves.iter().copied(),
+            ) {
+                metadata = IndexedFooter::load(
+                    &footer,
+                    &open.chunk_reader,
+                    &wanted,
+                    &request.context,
+                    open.policy,
+                )
+                .await?
+                .metadata_for(&wanted)?
+                .metadata()
+                .clone();
+            }
+            pages = page_rows(&metadata, &groups, &request.predicates, &leaves)?;
+            open.metrics.record_page_index(
+                pages.fallback,
+                pages.rows_considered,
+                pages.rows_pruned,
+            );
+        }
+        let first = row_group_first_rows(&metadata)?;
+        let mut selected = VecDeque::new();
+        for group in groups {
+            let ordinal = group.ordinal;
+            let rows = row_count(&metadata, ordinal)?;
+            let ranges = pages.kept.remove(&ordinal);
+            let partial = ranges.is_some();
+            let kept = ranges
+                .map(VecDeque::from)
+                .unwrap_or_else(|| std::iter::once(0..rows).collect());
+            if !kept.is_empty() {
+                selected.push_back(Group {
+                    ordinal,
+                    first: first[ordinal],
+                    rows,
+                    partial,
+                    cursor: 0,
+                    kept,
+                });
+            }
+        }
+        let ordinals = selected.iter().map(|g| g.ordinal).collect::<Vec<_>>();
         let batch_rows =
-            representation::leaf_batch_rows(&metadata, &groups, &leaves, request.sizing);
-        let rows = rows_to_read(&metadata, &groups, None)?;
+            representation::leaf_batch_rows(&metadata, &ordinals, &leaves, request.sizing);
         Ok(ParquetLeafReader {
             open,
             metadata,
             options: request.options,
             context: request.context,
             leaves,
-            groups: rows.row_groups.into_iter().zip(rows.positions).collect(),
+            groups: selected,
             columns: Vec::new(),
+            plan: None,
             batch_rows,
+            max_page_read_size: self.options.max_page_read_size,
         })
     }
 }
 
 impl ParquetLeafReader {
+    pub fn metadata_bytes(&self) -> u64 {
+        self.metadata.memory_size() as u64
+    }
+
     pub fn metrics_snapshot(&self) -> FileMetricsSnapshot {
         self.open.metrics.snapshot()
     }
@@ -106,62 +187,19 @@ impl ParquetLeafReader {
         self.batch_rows
     }
 
-    /// Compressed input for the group containing the next batch. Callers
-    /// can reserve this before any data request, even for the first group.
-    pub fn next_group_bytes(&self) -> u64 {
-        let Some(&(group, _)) = self.groups.front() else {
-            return 0;
-        };
-        let group = self.metadata.row_group(group);
-        self.leaves.iter().fold(0u64, |total, &leaf| {
-            total.saturating_add(group.column(leaf).compressed_size() as u64)
-        })
-    }
-
-    async fn load_group(&mut self, index: usize, rows: usize) -> FileResult<()> {
-        let group = self.metadata.row_group(index);
-        let ranges = self
-            .leaves
-            .iter()
-            .map(|&leaf| {
-                let (start, len) = group.column(leaf).byte_range();
-                Ok(start..start.checked_add(len).ok_or_else(|| {
-                    FileError::new(FileErrorKind::Corrupt, "Parquet chunk range overflow")
-                })?)
-            })
-            .collect::<FileResult<Vec<_>>>()?;
-        let data =
-            read_decoder_ranges_async(&self.open.chunk_reader, &ranges, self.options).await?;
-        for (&leaf, bytes) in self.leaves.iter().zip(data) {
-            self.context.check_active()?;
-            // Each Bytes starts at the dictionary (if present) or the first
-            // data page. Sequential page reading only needs this local range.
-            let chunk = group
-                .column(leaf)
-                .clone()
-                .into_builder()
-                .set_data_page_offset(0)
-                .set_dictionary_page_offset(None)
-                .build()
-                .map_err(|e| parquet_error("bind Parquet chunk", e))?;
-            let pages = SerializedPageReader::new(Arc::new(bytes), &chunk, rows, None)
-                .map_err(|e| parquet_error("open Parquet pages", e))?;
-            self.columns
-                .push(get_column_reader(chunk.column_descr_ptr(), Box::new(pages)));
-        }
-        Ok(())
-    }
-
     pub async fn next_batch(&mut self) -> FileResult<Option<ParquetLeafBatch>> {
         self.context.cooperate().await?;
-        let Some(&(group, span)) = self.groups.front() else {
+        if self.groups.is_empty() {
             return Ok(None);
-        };
+        }
         let began = Instant::now();
         if self.columns.is_empty() && !self.leaves.is_empty() {
-            self.load_group(group, span.remaining).await?;
+            self.load_group().await?;
         }
-        let rows = self.batch_rows.min(span.remaining);
+        let group = &mut self.groups[0];
+        let range = &mut group.kept[0];
+        let first_row = group.first + range.start as u64;
+        let rows = self.batch_rows.min(range.len());
         let mut columns = Vec::with_capacity(self.columns.len());
         let schema = self.metadata.file_metadata().schema_descr();
         for (&leaf, reader) in self.leaves.iter().zip(&mut self.columns) {
@@ -169,25 +207,28 @@ impl ParquetLeafReader {
             let field = schema.column(leaf);
             columns.push(read_column(
                 reader,
+                range.start - group.cursor,
                 rows,
                 field.max_def_level(),
                 field.max_rep_level(),
             )?);
         }
-        if rows == span.remaining {
+        range.start += rows;
+        group.cursor = range.start;
+        if range.start == range.end {
+            group.kept.pop_front();
+        }
+        if group.kept.is_empty() {
             self.groups.pop_front();
             self.columns.clear();
-        } else {
-            let current = &mut self.groups.front_mut().expect("current row group").1;
-            current.next += rows as u64;
-            current.remaining -= rows;
+            self.plan = None;
         }
         self.open
             .metrics
             .record_decode(rows, began.elapsed().as_nanos());
         self.open.metrics.record_delivery();
         Ok(Some(ParquetLeafBatch {
-            first_row: span.next,
+            first_row,
             rows,
             columns,
         }))
@@ -196,6 +237,7 @@ impl ParquetLeafReader {
 
 fn read_column(
     reader: &mut ColumnReader,
+    skip: usize,
     rows: usize,
     def: i16,
     rep: i16,
@@ -204,6 +246,14 @@ fn read_column(
     let mut repetitions = Vec::new();
     macro_rules! read {
         ($reader:expr, $variant:ident) => {{
+            if skip != 0
+                && $reader
+                    .skip_records(skip)
+                    .map_err(|e| parquet_error("skip Parquet records", e))?
+                    != skip
+            {
+                return Err(corrupt("Parquet leaf ended in a skipped interval"));
+            }
             let mut values = Vec::new();
             let (records, _, _) = $reader
                 .read_records(

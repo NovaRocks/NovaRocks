@@ -45,7 +45,10 @@ use novarocks_connector_types::StorageAccessDomainId;
 
 mod leaf_facts;
 mod leaves;
-pub use leaves::{ParquetLeafBatch, ParquetLeafColumn, ParquetLeafReader, ParquetLeafValues};
+pub use leaves::{
+    ParquetLeafBatch, ParquetLeafColumn, ParquetLeafFooter, ParquetLeafOptions, ParquetLeafReader,
+    ParquetLeafValues,
+};
 mod page_index;
 mod representation;
 

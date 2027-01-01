@@ -79,6 +79,7 @@ pub const PRECISION: &str = "hive.timestamp-precision";
 pub const SESSION_PRECISION: &str = "timestamp_precision";
 pub const PRECISIONS: &[&str] = &["MILLISECONDS", "MICROSECONDS", "NANOSECONDS"];
 mod file_cache;
+pub mod parquet;
 pub(crate) use file_cache::FileCacheSettings;
 const FILE_TABLES: &str = "hive.file-status-cache-tables";
 const FILE_EXCLUDED: &str = "hive.file-status-cache.excluded-tables";
@@ -160,6 +161,72 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: crate::CONNECTOR_NAME,
     owner: OWNER,
     properties: &[
+        property(
+            parquet::IGNORE,
+            Trino("false"),
+            false,
+            "Ignore Parquet statistics when pruning files",
+        ),
+        property(
+            parquet::INDEX,
+            Trino("true"),
+            false,
+            "Use Parquet page indexes to skip rows",
+        ),
+        property(
+            parquet::BLOOM,
+            Trino("true"),
+            false,
+            "Use Parquet Bloom filters to skip row groups",
+        ),
+        property(
+            parquet::BLOCK,
+            Trino("16MB"),
+            false,
+            "Target maximum size of a decoded Parquet batch",
+        ),
+        property(
+            parquet::ROWS,
+            Trino("8192"),
+            false,
+            "Maximum number of rows in a Parquet batch",
+        ),
+        property(
+            parquet::SMALL,
+            Trino("3MB"),
+            false,
+            "Read small Parquet files in a single request",
+        ),
+        property(
+            parquet::GAP,
+            Trino("1MB"),
+            false,
+            "Maximum gap between merged Parquet reads",
+        ),
+        property(
+            parquet::BUFFER,
+            Trino("8MB"),
+            false,
+            "Maximum size of a merged Parquet read",
+        ),
+        property(
+            parquet::FOOTER,
+            Trino("48kB"),
+            false,
+            "Bytes to fetch on the initial Parquet footer read",
+        ),
+        property(
+            parquet::MAX_FOOTER,
+            Trino("15MB"),
+            false,
+            "Maximum Parquet footer size including its trailer",
+        ),
+        property(
+            parquet::MAX_PAGE,
+            Trino("500MB"),
+            false,
+            "Maximum uncompressed Parquet page size",
+        ),
         property(
             FILE_TABLES,
             Trino(""),
@@ -695,6 +762,7 @@ pub(crate) struct LoaderSettings {
 
 #[derive(Clone)]
 pub struct Config {
+    pub(crate) parquet: parquet::Settings,
     pub(crate) cache: crate::cache::Settings,
     pub(crate) file_cache: FileCacheSettings,
     pub(crate) zone: crate::read::temporal::Zone,
@@ -713,12 +781,36 @@ pub struct Config {
 impl Config {
     pub fn session_defaults(&self) -> novarocks_connector_api::connector::ConnectorSessionDefaults {
         use novarocks_connector_api::connector::ConnectorSessionDefaultValue::{
-            Boolean, DataSize, DoubleBits, Duration, RedirectCatalog, SchemaNames,
+            Boolean, DataSize, DoubleBits, Duration, Integer, RedirectCatalog, SchemaNames,
         };
         use novarocks_connector_api::connector::{
             ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
         };
         BTreeMap::from([
+            (
+                parquet::SESSION_IGNORE,
+                Public(Boolean(self.parquet.ignore_statistics)),
+            ),
+            (
+                parquet::SESSION_INDEX,
+                Public(Boolean(self.parquet.io.enable_parquet_reader_page_index)),
+            ),
+            (
+                parquet::SESSION_BLOOM,
+                Public(Boolean(self.parquet.leaf.use_bloom_filter)),
+            ),
+            (
+                parquet::SESSION_BLOCK,
+                Public(DataSize(self.parquet.sizing.max_read_bytes)),
+            ),
+            (
+                parquet::SESSION_ROWS,
+                Public(Integer(self.parquet.sizing.max_read_rows.get() as i32)),
+            ),
+            (
+                parquet::SESSION_SMALL,
+                Public(DataSize(self.parquet.leaf.small_file_threshold)),
+            ),
             (
                 SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT,
                 Public(Duration(self.loaders.wait)),
@@ -851,6 +943,7 @@ impl Config {
         };
         let ttl = duration(CACHE_TTL, "0s")?;
         Ok(Self {
+            parquet: parquet::Settings::parse(values)?,
             file_cache: FileCacheSettings::parse(values, duration(FILE_TTL, "1m")?)?,
             cache: crate::cache::Settings {
                 ttl,

@@ -968,3 +968,266 @@ fn a_failed_index_load_is_retried_by_the_next_open() {
         assert_eq!(page_counts(&reader.metrics_snapshot()), (1, 0, 1536, 512));
     });
 }
+
+fn leaf_options() -> novarocks_fs::ParquetLeafOptions {
+    novarocks_fs::ParquetLeafOptions {
+        small_file_threshold: 0,
+        footer_read_size: 8,
+        max_footer_read_size: 1 << 20,
+        max_page_read_size: 1 << 20,
+        use_bloom_filter: true,
+    }
+}
+
+fn raw_leaves(
+    fixture: &Fixture,
+    request: FileReadRequest,
+    options: novarocks_fs::ParquetLeafOptions,
+    leaves: Vec<usize>,
+) -> FileResult<(Vec<novarocks_fs::ParquetLeafBatch>, FileMetricsSnapshot)> {
+    fixture.io.handle().block_on(async {
+        let predicates = request.predicates.clone();
+        let mut reader = options
+            .read_footer(request)
+            .await?
+            .open_leaves(leaves, predicates)
+            .await?;
+        let mut batches = vec![];
+        while let Some(batch) = reader.next_batch().await? {
+            batches.push(batch);
+        }
+        Ok((batches, reader.metrics_snapshot()))
+    })
+}
+
+fn staggered_pages() -> Bytes {
+    use parquet::data_type::Int32Type;
+    use parquet::file::writer::SerializedFileWriter;
+    use parquet::schema::parser::parse_message_type;
+    let mut bytes = Vec::new();
+    let schema = parse_message_type(
+        "message data { required int32 a; required int32 b; required int32 id; }",
+    )
+    .unwrap();
+    let props = properties()
+        .set_data_page_size_limit(1)
+        .set_write_batch_size(100)
+        .build();
+    let mut writer =
+        SerializedFileWriter::new(&mut bytes, Arc::new(schema), Arc::new(props)).unwrap();
+    let mut group = writer.next_row_group().unwrap();
+    for (leaf, ends) in [&[40, 100][..], &[25, 70, 100], &[20, 40, 60, 80, 100]]
+        .into_iter()
+        .enumerate()
+    {
+        let mut col = group.next_column().unwrap().unwrap();
+        let mut start = 0;
+        for &end in ends {
+            let values = (start..end)
+                .map(|i| match leaf {
+                    0 => i32::from(i == 10 || i == 32),
+                    1 => i32::from(i == 32 || i == 69),
+                    _ => i,
+                })
+                .collect::<Vec<_>>();
+            col.typed::<Int32Type>()
+                .write_batch(&values, None, None)
+                .unwrap();
+            start = end;
+        }
+        col.close().unwrap();
+    }
+    group.close().unwrap();
+    writer.close().unwrap();
+    Bytes::from(bytes)
+}
+
+#[test]
+fn raw_leaf_pages_intersect_on_row_numbers_and_fetch_only_overlapping_pages() {
+    use novarocks_fs::ParquetLeafValues::Int32;
+    let file = staggered_pages();
+    let facts = read_facts(&file);
+    let pages = facts.page_index().unwrap();
+    let payload = &pages.offset_index(0, 2).unwrap().page_locations()[1];
+    let expected =
+        payload.offset as u64..payload.offset as u64 + payload.compressed_page_size as u64;
+    let (begin, length) = facts.row_group(0).column(2).byte_range();
+    let predicates = [equal(0, 1), equal(1, 1)];
+    for (index, coalesce, small) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let (fixture, receipts) = stored(&file);
+        let mut req = request(&fixture, &predicates, index);
+        req.sizing.max_read_rows = 7.try_into().unwrap();
+        req.options.coalesce_reads = coalesce;
+        let mut options = leaf_options();
+        if small {
+            options.small_file_threshold = file.len() as u64;
+        }
+        let (batches, metrics) = raw_leaves(&fixture, req.clone(), options, vec![2, 0, 1]).unwrap();
+        let mut candidates = vec![];
+        let mut matches = vec![];
+        for batch in batches {
+            assert!(batch.rows <= 7);
+            let [id, a, b] = &batch.columns[..] else {
+                panic!("columns")
+            };
+            let (Int32(id), Int32(a), Int32(b)) = (&id.values, &a.values, &b.values) else {
+                panic!("physical type")
+            };
+            for i in 0..batch.rows {
+                assert_eq!(id[i] as u64, batch.first_row + i as u64);
+                candidates.push(id[i]);
+                if a[i] == 1 && b[i] == 1 {
+                    matches.push(id[i]);
+                }
+            }
+        }
+        assert_eq!(matches, [32]);
+        assert_eq!(
+            candidates,
+            if index { 25..40 } else { 0..100 }.collect::<Vec<_>>()
+        );
+        assert_eq!(metrics.page_index_rows_pruned, if index { 85 } else { 0 });
+        if small {
+            assert_eq!(metrics.read_requests, 1);
+        } else if !coalesce && index {
+            let payload_reads = receipts
+                .take()
+                .into_iter()
+                .filter(|range| range.start < begin + length && range.end > begin)
+                .collect::<Vec<_>>();
+            assert_eq!(payload_reads, std::slice::from_ref(&expected));
+        }
+        let (empty, _) = raw_leaves(&fixture, req, options, vec![]).unwrap();
+        assert!(empty.iter().all(|batch| batch.columns.is_empty()));
+        assert_eq!(
+            empty.iter().map(|b| b.rows).sum::<usize>(),
+            candidates.len()
+        );
+    }
+}
+
+#[test]
+fn leaf_skips_keep_positions_aligned_with_and_without_projected_offsets() {
+    let file = two_columns(B, 3);
+    for missing in [false, true] {
+        let file = restate(&file, DeclaredOrders::ByType, |facts| {
+            if missing {
+                facts.offset_index[0][1] = None;
+            }
+        });
+        let (fixture, _) = stored(&file);
+        let (batches, _) = raw_leaves(
+            &fixture,
+            request(&fixture, &a_and_b(), true),
+            leaf_options(),
+            vec![1],
+        )
+        .unwrap();
+        let actual = batches
+            .into_iter()
+            .flat_map(|batch| {
+                let novarocks_fs::ParquetLeafValues::Int32(values) = &batch.columns[0].values
+                else {
+                    panic!("expected integers")
+                };
+                values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| (batch.first_row + i as u64, *v))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let rows = if missing {
+            vec![0, 1, 2, 3, 8, 9, 10, 11]
+        } else {
+            vec![3, 8]
+        };
+        assert_eq!(
+            actual,
+            rows.into_iter()
+                .map(|r| (r, B[r as usize]))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn dictionary_and_bloom_distinguish_gaps_inside_min_max_without_eliminating_nulls() {
+    use novarocks_fs::ParquetLeafPredicate;
+    for dictionary in [false, true] {
+        let batch = RecordBatch::try_from_iter([(
+            "n",
+            Arc::new(Int32Array::from(vec![Some(1), None, Some(9)])) as ArrayRef,
+        )])
+        .unwrap();
+        let props = properties()
+            .set_dictionary_enabled(dictionary)
+            .set_bloom_filter_enabled(!dictionary)
+            .build();
+        let file = write_groups(&[batch], props);
+        let (fixture, _) = stored(&file);
+        let gap = ParquetLeafPredicate::new(
+            0,
+            Domain::new(Domain::single_value(int(5)).unwrap().values().clone(), true),
+        );
+        for (pred, bloom, read) in [
+            (equal(0, 5), true, false),
+            (equal(0, 5), false, !dictionary),
+            (equal(0, 9), true, true),
+            (gap, true, true),
+        ] {
+            let mut options = leaf_options();
+            options.use_bloom_filter = bloom;
+            let (batches, metrics) = raw_leaves(
+                &fixture,
+                request(&fixture, &[pred], false),
+                options,
+                vec![0],
+            )
+            .unwrap();
+            assert_eq!(
+                !batches.is_empty(),
+                read,
+                "dictionary={dictionary}, bloom={bloom}"
+            );
+            assert_eq!(metrics.row_groups_pruned, u64::from(!read));
+        }
+    }
+}
+
+#[test]
+fn leaf_footer_and_uncompressed_page_limits_fail_before_delivery() {
+    let file = staggered_pages();
+    let (fixture, _) = stored(&file);
+    for index in [false, true] {
+        let read = |options| {
+            raw_leaves(
+                &fixture,
+                request(&fixture, &[equal(0, 1)], index),
+                options,
+                vec![0],
+            )
+        };
+        let mut options = leaf_options();
+        options.max_footer_read_size = 8;
+        assert!(
+            read(options)
+                .unwrap_err()
+                .to_string()
+                .contains("max-footer-read-size")
+        );
+        let mut options = leaf_options();
+        options.max_page_read_size = 8;
+        assert!(
+            read(options)
+                .unwrap_err()
+                .to_string()
+                .contains("max-page-read-size")
+        );
+    }
+}

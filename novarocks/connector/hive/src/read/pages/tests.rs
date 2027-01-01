@@ -424,7 +424,7 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
             let mut reader = Reader::open(
                 file.clone(),
                 FileReadRange::bounded(start, len).unwrap(),
-                FileReaderOptions::default(),
+                ParquetSettings::parse(&Default::default()).unwrap(),
                 cx.clone(),
                 input,
                 TupleDomain::all(),
@@ -567,7 +567,7 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
         let mut reader = Reader::open(
             file.clone(),
             FileReadRange::WholeFile,
-            FileReaderOptions::default(),
+            ParquetSettings::parse(&Default::default()).unwrap(),
             cx.clone(),
             input,
             selected,
@@ -596,7 +596,7 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
         Reader::open(
             file,
             FileReadRange::WholeFile,
-            FileReaderOptions::default(),
+            ParquetSettings::parse(&Default::default()).unwrap(),
             cx,
             requested(&[]),
             TupleDomain::all(),
@@ -696,5 +696,55 @@ fn nested_names_are_rebound_per_footer_even_with_positional_roots() {
         let mut all = vec![id, city, region];
         all.sort_unstable();
         assert_eq!(selected(&[field(vec![])]), all);
+    }
+}
+
+#[test]
+fn static_file_domains_preserve_edges_and_nulls_across_transport_and_dynamic_intersection() {
+    use crate::read::predicate::FileDomains;
+    let ty = ConnectorValueType::BigInt;
+    let range = Range::try_new(
+        ty,
+        Bound::Exclusive(ConnectorValue::BigInt(5)),
+        Bound::Inclusive(ConnectorValue::BigInt(9)),
+    )
+    .unwrap();
+    let allowed = Domain::new(ValueSet::of_ranges(ty, vec![range]).unwrap(), true);
+    let summary = TupleDomain::with_column_domains(BTreeMap::from([
+        ("amount".to_owned(), allowed.clone()),
+        (
+            "short".to_owned(),
+            Domain::only_null(ConnectorValueType::Varchar),
+        ),
+    ]))
+    .unwrap();
+    let field = |ordinal, name: &str, scalar| FieldRead {
+        ordinal,
+        name: name.into(),
+        paths: vec![],
+        ty: PhysicalType::File(HiveType::Scalar(scalar)),
+    };
+    let columns = [
+        field(3, "short", Scalar::Varchar(4)),
+        field(8, "amount", Scalar::Bigint),
+    ];
+    let projected = FileDomains::project(&columns, &summary);
+    let delivered: FileDomains =
+        serde_json::from_slice(&serde_json::to_vec(&projected).unwrap()).unwrap();
+    let combine = |domain| {
+        delivered
+            .intersect([1; 16], domains([(8, domain)]))
+            .unwrap()
+    };
+    assert_eq!(
+        delivered.intersect([1; 16], TupleDomain::all()).unwrap(),
+        domains([(8, allowed)])
+    );
+    assert!(combine(Domain::single_value(ConnectorValue::BigInt(5)).unwrap()).is_none());
+    for keep in [
+        Domain::single_value(ConnectorValue::BigInt(9)).unwrap(),
+        Domain::only_null(ty),
+    ] {
+        assert_eq!(combine(keep.clone()), domains([(8, keep)]));
     }
 }

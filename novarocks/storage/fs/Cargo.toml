@@ -36,6 +36,7 @@ novarocks-resource-api.workspace = true
 anyhow.workspace = true
 arrow.workspace = true
 bytes.workspace = true
+thrift = "=0.25.0"
 chrono-tz.workspace = true
 crc32c.workspace = true
 futures.workspace = true

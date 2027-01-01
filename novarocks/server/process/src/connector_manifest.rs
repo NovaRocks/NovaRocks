@@ -829,7 +829,7 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
         novarocks_query::sql::session::registry::SessionPropertyError,
     > {
         use novarocks_connector_api::connector::ConnectorSessionDefaultValue::{
-            Boolean, DataSize, DoubleBits, Duration, SchemaNames,
+            Boolean, DataSize, DoubleBits, Duration, Integer, SchemaNames,
         };
         use novarocks_connector_api::connector::{
             ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
@@ -887,6 +887,27 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
                 detail: "Missing Hive split settings",
             });
         };
+        use novarocks_hive::properties::parquet as pq;
+        let (
+            Some(Public(Boolean(ignore_statistics))),
+            Some(Public(Boolean(index))),
+            Some(Public(Boolean(bloom))),
+            Some(Public(DataSize(block))),
+            Some(Public(Integer(rows))),
+            Some(Public(DataSize(small))),
+        ) = (
+            defaults.get(pq::SESSION_IGNORE),
+            defaults.get(pq::SESSION_INDEX),
+            defaults.get(pq::SESSION_BLOOM),
+            defaults.get(pq::SESSION_BLOCK),
+            defaults.get(pq::SESSION_ROWS),
+            defaults.get(pq::SESSION_SMALL),
+        )
+        else {
+            return Err(SessionPropertyError::InvalidDeclaration {
+                detail: "Missing Hive Parquet settings",
+            });
+        };
         let size = |name, bytes: u64, description| {
             PropertyDeclaration::catalog(
                 name,
@@ -901,6 +922,12 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             )
         };
         Ok(vec![
+            PropertyDeclaration::catalog(pq::SESSION_IGNORE,T::Boolean,Some(V::Boolean(*ignore_statistics)),"Ignore Parquet statistics when pruning files",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::IGNORE)),
+            PropertyDeclaration::catalog(pq::SESSION_INDEX,T::Boolean,Some(V::Boolean(*index)),"Use Parquet page indexes to skip rows",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::INDEX)),
+            PropertyDeclaration::catalog(pq::SESSION_BLOOM,T::Boolean,Some(V::Boolean(*bloom)),"Use Parquet Bloom filters to skip row groups",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::BLOOM)),
+            PropertyDeclaration::catalog(pq::SESSION_BLOCK,T::Varchar,Some(V::Varchar(format!("{block}B"))),"Target maximum size of a decoded Parquet batch",false,|v| match v {V::Varchar(value) if pq::size(pq::BLOCK,value).is_some()=>Ok(()), _=>Err("Invalid Parquet data size".into())})?.with_default_source(Source::Deployment(pq::BLOCK)),
+            PropertyDeclaration::catalog(pq::SESSION_ROWS,T::Integer,Some(V::Integer(*rows)),"Maximum number of rows in a Parquet batch",false,|v| match v {V::Integer(n) if pq::row_count(*n).is_some()=>Ok(()), _=>Err("Expected 128 to 65536 rows".into())})?.with_default_source(Source::Deployment(pq::ROWS)),
+            PropertyDeclaration::catalog(pq::SESSION_SMALL,T::Varchar,Some(V::Varchar(format!("{small}B"))),"Read small Parquet files in a single request",false,|v| match v {V::Varchar(value) if pq::size(pq::SMALL,value).is_some()=>Ok(()), _=>Err("Invalid Parquet data size".into())})?.with_default_source(Source::Deployment(pq::SMALL)),
             PropertyDeclaration::catalog(
                 SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT,
                 T::Varchar,

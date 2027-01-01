@@ -229,7 +229,7 @@ fn skip_policy_survives_async_and_prepared_footer_open() {
 
 #[test]
 fn original_int96_stays_aligned_with_required_and_repeated_neighbors() {
-    use novarocks_fs::{ParquetLeafValues as Values, read_parquet_footer_async};
+    use novarocks_fs::{ParquetLeafOptions, ParquetLeafValues as Values};
     use parquet::data_type::{Int32Type, Int96, Int96Type};
     use parquet::file::writer::SerializedFileWriter;
     use parquet::schema::parser::parse_message_type;
@@ -277,8 +277,20 @@ fn original_int96_stays_aligned_with_required_and_repeated_neighbors() {
         1024 * 1024,
     );
     fixture.io.handle().block_on(async {
-        let footer = read_parquet_footer_async(request).await.unwrap();
-        let mut reader = footer.open_leaves(vec![1, 2, 0]).unwrap();
+        let footer = ParquetLeafOptions {
+            small_file_threshold: 0,
+            footer_read_size: 8,
+            max_footer_read_size: 1024 * 1024,
+            max_page_read_size: 1024 * 1024,
+            use_bloom_filter: true,
+        }
+        .read_footer(request)
+        .await
+        .unwrap();
+        let mut reader = footer
+            .open_leaves(vec![1, 2, 0], std::sync::Arc::new([]))
+            .await
+            .unwrap();
         for row in 0..4 {
             let batch = reader.next_batch().await.unwrap().unwrap();
             assert_eq!((batch.first_row, batch.rows), (row, 1));

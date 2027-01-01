@@ -258,3 +258,45 @@ fn file_status_sharing_is_opt_in_with_explicit_exclusions() {
     assert_eq!((disabled.shared_bytes, disabled.query_bytes), (3072, 0));
     assert!(disabled.ttl.is_zero());
 }
+
+#[test]
+fn parquet_read_settings_validate_units_and_both_row_limits() {
+    use super::parquet::*;
+    let defaults = Settings::parse(&BTreeMap::new()).unwrap();
+    assert!(!defaults.ignore_statistics);
+    assert!(defaults.io.enable_parquet_reader_page_index && defaults.leaf.use_bloom_filter);
+    assert_eq!(defaults.sizing.max_read_rows.get(), 8192);
+    assert_eq!(defaults.sizing.max_read_bytes, 16 << 20);
+    assert_eq!(defaults.leaf.small_file_threshold, 3 << 20);
+    assert_eq!(defaults.leaf.footer_read_size, 48 << 10);
+    assert_eq!(defaults.leaf.max_footer_read_size, 15 << 20);
+    assert_eq!(defaults.leaf.max_page_read_size, 500 << 20);
+    assert_eq!(defaults.io.coalesce_max_gap, 1 << 20);
+    assert_eq!(defaults.io.coalesce_max_bytes, 8 << 20);
+    for (key, raw, valid) in [
+        (ROWS, "127", false),
+        (ROWS, "128", true),
+        (ROWS, "65536", true),
+        (ROWS, "65537", false),
+        (SMALL, "0B", true),
+        (SMALL, "15MB", true),
+        (SMALL, "16MB", false),
+        (FOOTER, "7B", false),
+        (FOOTER, "8B", true),
+        (FOOTER, "128MB", true),
+        (FOOTER, "129MB", false),
+        (BUFFER, "1023kB", false),
+        (BUFFER, "1MB", true),
+        (GAP, "0B", true),
+        (MAX_PAGE, "3MB", false),
+        (MAX_PAGE, "4MB", true),
+        (BLOCK, "bad", false),
+        (BLOOM, "invalid", false),
+    ] {
+        assert_eq!(
+            Settings::parse(&BTreeMap::from([(key.into(), raw.into())])).is_ok(),
+            valid,
+            "{key}={raw}"
+        );
+    }
+}

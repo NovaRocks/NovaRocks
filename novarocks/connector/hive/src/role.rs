@@ -127,7 +127,11 @@ impl ConnectorExecutionRoleBindingFactory for Factory {
                     adapter.clone(),
                     Arc::new(pages::Factory {
                         zone: config.zone,
-                        options: self.reader_options,
+                        options: {
+                            let mut options = config.parquet;
+                            options.io.coalesce_reads = self.reader_options.coalesce_reads;
+                            options
+                        },
                         storage: storage.clone(),
                         service,
                     }),

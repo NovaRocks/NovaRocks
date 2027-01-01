@@ -5,19 +5,19 @@
 // Design: ADR-0503 (docs/adr/ADR-0503-reuse-scan-membership-at-file-open.md)
 mod dynamic;
 use super::*;
+use crate::properties::parquet::{self as settings, Settings as ParquetSettings};
 use arrow_array::{ArrayRef, FixedSizeBinaryArray, Int32Array};
 use futures::{Stream, StreamExt, stream::BoxStream};
 use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorResourceClass};
 use novarocks_connector_types::{ConnectorValue, TupleDomain};
 use novarocks_fs::{
     FileCancellation, FileFormat, FileIdentity, FileProjection, FileRangeService, FileReadRange,
-    FileReadRequest, FileReaderOptions, ParquetInterpretationPolicy, ParquetLeafBatch,
-    ParquetLeafReader, ReaderSizing, read_parquet_footer_async,
+    FileReadRequest, ParquetInterpretationPolicy, ParquetLeafBatch, ParquetLeafReader,
+    ReaderSizing,
 };
 use novarocks_scalar_types::{TemporalCarrier, TemporalMicros, TemporalValue, TimeZoneKey};
 use parquet::schema::types::SchemaDescriptor;
 use std::{
-    num::NonZeroUsize,
     pin::Pin,
     sync::Mutex,
     task::{Context, Poll},
@@ -26,13 +26,13 @@ use temporal::Zone;
 
 pub(crate) struct Factory {
     pub(crate) zone: Zone,
-    pub(crate) options: FileReaderOptions,
+    pub(crate) options: ParquetSettings,
     pub(crate) storage: Arc<RoleStorage>,
     pub(crate) service: Arc<FileRangeService>,
 }
 struct Provider {
     zone: Zone,
-    options: FileReaderOptions,
+    options: ParquetSettings,
     storage: Arc<RoleStorage>,
     service: Arc<FileRangeService>,
     request: ConnectorRequestContext,
@@ -224,7 +224,7 @@ impl Reader {
     async fn open(
         file: novarocks_fs::BoundFile,
         range: FileReadRange,
-        options: FileReaderOptions,
+        options: ParquetSettings,
         context: novarocks_fs::FileReadContext,
         requested: Requested<'_>,
         domains: TupleDomain<Key>,
@@ -232,33 +232,33 @@ impl Reader {
     ) -> Result<Self, Error> {
         resources.checkpoint()?;
         let size = file.identity().file_size();
-        let small = (1..=novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES).contains(&size);
+        let small = (1..=options.leaf.small_file_threshold).contains(&size);
         let reserve = |bytes| resources.try_reserve(ConnectorResourceClass::ReaderState, bytes);
         let retained = small.then(|| reserve(size)).transpose()?;
-        // Trino 484 ParquetReaderOptions defaults.
-        let sizing = ReaderSizing {
-            max_read_rows: NonZeroUsize::new(8192).unwrap(),
-            max_read_bytes: 16 * 1024 * 1024,
-        };
-        let footer = read_parquet_footer_async(FileReadRequest {
-            file,
-            format: FileFormat::Parquet(ParquetInterpretationPolicy::DerivedByteRepresentation {
-                preserve_top_level_dictionary: false,
-            }),
-            range,
-            projection: FileProjection::All,
-            sizing,
-            predicates: Arc::new([]),
-            row_groups: None,
-            options,
-            prepared_input: None,
-            context,
-        })
-        .await?;
+        let sizing = options.sizing;
+        let footer = options
+            .leaf
+            .read_footer(FileReadRequest {
+                file,
+                format: FileFormat::Parquet(
+                    ParquetInterpretationPolicy::DerivedByteRepresentation {
+                        preserve_top_level_dictionary: false,
+                    },
+                ),
+                range,
+                projection: FileProjection::All,
+                sizing,
+                predicates: Arc::new([]),
+                row_groups: None,
+                options: options.io,
+                prepared_input: None,
+                context,
+            })
+            .await?;
         // Range readers retain no whole-file probe. The metadata is
         // their first allocation, followed by each selected row group.
         let metadata = footer.metadata().memory_size() as u64;
-        let memory = match retained {
+        let mut memory = match retained {
             Some(mut memory) => {
                 memory.try_grow(metadata)?;
                 memory
@@ -269,8 +269,17 @@ impl Reader {
         let id = requested.split.id;
         let projection =
             Projection::bind(footer.metadata().file_metadata().schema_descr(), requested)?;
-        let predicates = projection.leaf_predicates(id, columns, &domains);
-        let inner = footer.open_leaves_with_predicates(projection.leaves.clone(), predicates)?;
+        let predicates: Arc<[_]> = if options.ignore_statistics {
+            Arc::new([])
+        } else {
+            projection.leaf_predicates(id, columns, &domains)
+        };
+        let inner = footer
+            .open_leaves(projection.leaves.clone(), predicates)
+            .await?;
+        if inner.metadata_bytes() > metadata {
+            memory.try_grow(inner.metadata_bytes() - metadata)?;
+        }
         Ok(Self {
             base_bytes: memory.bytes(),
             small,
@@ -289,7 +298,7 @@ impl Reader {
         if !self.small {
             let wanted = self
                 .base_bytes
-                .saturating_add(self.inner.next_group_bytes());
+                .saturating_add(self.inner.next_group_bytes()?);
             if wanted > self.memory.bytes() {
                 self.memory.try_grow(wanted - self.memory.bytes())?
             } else if wanted < self.memory.bytes() {
@@ -325,10 +334,40 @@ struct Pages {
     cancellation: FileCancellation,
 }
 
+impl ParquetSettings {
+    fn resolve(mut self, session: &ConnectorSession) -> Result<Self, Error> {
+        use settings::*;
+        let flag = |name, default| match session.property(name) {
+            Some(ConnectorValue::Boolean(v)) => Ok(*v),
+            None => Ok(default),
+            _ => Err(invalid()),
+        };
+        let bytes = |name, key, default| match session.property(name) {
+            Some(ConnectorValue::Varchar(v)) => size(key, v).ok_or_else(invalid),
+            None => Ok(default),
+            _ => Err(invalid()),
+        };
+        self.ignore_statistics = flag(SESSION_IGNORE, self.ignore_statistics)?;
+        self.io.enable_parquet_reader_page_index =
+            flag(SESSION_INDEX, self.io.enable_parquet_reader_page_index)?;
+        self.leaf.use_bloom_filter = flag(SESSION_BLOOM, self.leaf.use_bloom_filter)?;
+        self.leaf.small_file_threshold =
+            bytes(SESSION_SMALL, SMALL, self.leaf.small_file_threshold)?;
+        self.sizing.max_read_bytes = bytes(SESSION_BLOCK, BLOCK, self.sizing.max_read_bytes)?;
+        if let Some(value) = session.property(SESSION_ROWS) {
+            let ConnectorValue::Integer(n) = value else {
+                return Err(invalid());
+            };
+            self.sizing.max_read_rows = row_count(*n).ok_or_else(invalid)?;
+        }
+        Ok(self)
+    }
+}
+
 impl TypedConnectorPageSourceProvider<Runtime> for Provider {
     fn create_page_stream(
         &self,
-        _: &ConnectorSession,
+        session: &ConnectorSession,
         table: &Table,
         _: Option<&()>,
         split: &Split,
@@ -353,7 +392,7 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
         let zone = self.zone;
         let resources = self.resources.clone();
         let request = self.request.clone();
-        let options = self.options;
+        let options = self.options.resolve(session)?;
         let storage = self.storage.clone();
         let turn = turn.clone();
         let context = storage.scan_context(
