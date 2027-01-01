@@ -16,33 +16,39 @@
 -- under the License.
 
 -- query 1
+-- @skip_trino=The reference cluster has no Paimon catalog.
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_paimon_${suite_uuid0}.cross_${uuid0};
+CREATE SCHEMA ice_rest.cross_${uuid0};
 
 -- query 2
+-- @skip_trino=The reference cluster has no Paimon catalog.
 -- @skip_result_check=true
-CREATE TABLE iceberg_paimon_${suite_uuid0}.cross_${uuid0}.dim_${uuid0} (
+CREATE TABLE ice_rest.cross_${uuid0}.dim_${uuid0} (
     id BIGINT,
     label VARCHAR
 );
 
 -- query 3
+-- @skip_trino=The reference cluster has no Paimon catalog.
 -- @skip_result_check=true
-INSERT INTO iceberg_paimon_${suite_uuid0}.cross_${uuid0}.dim_${uuid0}
+INSERT INTO ice_rest.cross_${uuid0}.dim_${uuid0}
 VALUES (1, 'ice-a'), (4, 'ice-d'), (9, 'ice-x');
 
 -- query 4
+-- @skip_trino=The reference cluster has no Paimon catalog.
 -- @order_sensitive=true
-SELECT p.id, p.note, i.label
-FROM paimon_${suite_uuid0}.fixture.pk_default p
-JOIN iceberg_paimon_${suite_uuid0}.cross_${uuid0}.dim_${uuid0} i
+SELECT p.id, p.amount, i.label
+FROM paimon.fixture.orders p
+JOIN ice_rest.cross_${uuid0}.dim_${uuid0} i
   ON p.id = i.id
 ORDER BY p.id;
 
 -- query 5
+-- @skip_trino=The reference cluster has no Paimon catalog.
 -- @skip_result_check=true
-DROP TABLE iceberg_paimon_${suite_uuid0}.cross_${uuid0}.dim_${uuid0} ;
+DROP TABLE ice_rest.cross_${uuid0}.dim_${uuid0} ;
 
 -- query 6
+-- @skip_trino=The reference cluster has no Paimon catalog.
 -- @skip_result_check=true
-DROP SCHEMA iceberg_paimon_${suite_uuid0}.cross_${uuid0};
+DROP SCHEMA ice_rest.cross_${uuid0};
