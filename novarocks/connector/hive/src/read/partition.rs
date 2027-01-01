@@ -92,6 +92,7 @@ impl Plan {
                         .ok_or_else(|| bad_metadata("Missing Hive partition type"))?,
                 )?;
                 Ok(FieldRead {
+                    paths: Vec::new(),
                     name: field
                         .name
                         .as_ref()

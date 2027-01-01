@@ -238,7 +238,13 @@ fn sealed_fe_catalog_registry_keeps_connector_properties_separate() {
                 &config.session_defaults(),
             )
             .unwrap();
-        assert_eq!(hive.declarations().count(), 10);
+        assert_eq!(hive.declarations().count(), 11);
+        let projection = hive.lookup("projection_pushdown_enabled").unwrap();
+        assert!(!projection.hidden());
+        assert_eq!(
+            hive_inventory["sessions"]["projection_pushdown_enabled"]["description"],
+            projection.description()
+        );
         let names = hive.lookup("parquet_use_column_names").unwrap();
         assert!(!names.hidden());
         assert_eq!(

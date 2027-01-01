@@ -20,6 +20,7 @@ fn only_referenced_columns_use_the_selected_mapping() {
         field("label", "timestamp"),
     ];
     let target = |name: &str, ordinal, ty| FieldRead {
+        paths: Vec::new(),
         name: name.into(),
         ordinal,
         ty: PhysicalType::File(ty),

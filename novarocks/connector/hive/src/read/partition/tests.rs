@@ -12,6 +12,7 @@ pub(super) fn plan(ty: KeyType) -> Plan {
         table: "orders".into(),
         partition_names: true,
         keys: vec![FieldRead {
+            paths: Vec::new(),
             name: "p".into(),
             ordinal: 0,
             ty: PhysicalType::Partition(ty),

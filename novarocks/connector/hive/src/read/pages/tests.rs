@@ -20,11 +20,13 @@ fn projected_roots_are_unique_and_output_order_is_preserved() {
         .unwrap(),
     ));
     let note = FieldRead {
+        paths: Vec::new(),
         name: "note".into(),
         ordinal: 0,
         ty: PhysicalType::File(Scalar::String),
     };
     let amount = FieldRead {
+        paths: Vec::new(),
         name: "amount".into(),
         ordinal: 1,
         ty: PhysicalType::File(Scalar::Bigint),
@@ -42,6 +44,7 @@ fn projected_roots_are_unique_and_output_order_is_preserved() {
             .is_empty()
     );
     let wrong = FieldRead {
+        paths: Vec::new(),
         ty: PhysicalType::File(Scalar::Boolean),
         ..amount
     };
@@ -159,11 +162,13 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
         retained: retained.clone(),
     }));
     let amount = FieldRead {
+        paths: Vec::new(),
         name: "amount".into(),
         ordinal: 0,
         ty: PhysicalType::File(Scalar::Bigint),
     };
     let note = FieldRead {
+        paths: Vec::new(),
         name: "note".into(),
         ordinal: 1,
         ty: PhysicalType::File(Scalar::String),
@@ -261,11 +266,13 @@ fn exact_name_wins_and_missing_columns_retain_the_target_layout() {
     ).unwrap()));
     let columns = [
         FieldRead {
+            paths: Vec::new(),
             name: "amount".into(),
             ordinal: 1,
             ty: PhysicalType::File(Scalar::Bigint),
         },
         FieldRead {
+            paths: Vec::new(),
             name: "added".into(),
             ordinal: 3,
             ty: PhysicalType::File(Scalar::Decimal(8, 2)),

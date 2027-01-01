@@ -30,6 +30,7 @@ pub const MAX_PROJECTION_ASSIGNMENTS: usize = 4096;
 /// The binding between one plan variable and one connector column.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Assignment<C> {
+    row_paths: Vec<Vec<usize>>,
     variable: Arc<str>,
     column: C,
     value_type: ConnectorValueType,
@@ -50,9 +51,22 @@ impl<C> Assignment<C> {
         }
         Ok(Self {
             variable: Arc::from(variable),
+            row_paths: Vec::new(),
             column,
             value_type,
         })
+    }
+
+    /// A connector may prune siblings outside the observed paths. The
+    /// assignment still has its original type and position. No paths means
+    /// the complete column is observed.
+    pub fn with_row_paths(mut self, paths: &[Vec<usize>]) -> Self {
+        self.row_paths = paths.to_vec();
+        self
+    }
+
+    pub fn row_paths(&self) -> &[Vec<usize>] {
+        &self.row_paths
     }
 
     pub fn variable(&self) -> &str {

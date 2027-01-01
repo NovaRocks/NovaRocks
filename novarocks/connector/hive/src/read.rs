@@ -65,6 +65,8 @@ enum PhysicalType {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FieldRead {
+    /// Ordinals relative to this root. An empty set requests the complete value.
+    paths: Vec<Vec<usize>>,
     name: String,
     ordinal: usize,
     ty: PhysicalType,
@@ -170,6 +172,7 @@ impl Table {
             .iter()
             .filter(|c| c.ordinal < width)
             .map(|c| FieldRead {
+                paths: Vec::new(),
                 name: c.name.clone(),
                 ordinal: c.ordinal,
                 ty: PhysicalType::File(c.ty),
@@ -207,7 +210,7 @@ impl Table {
             row_count: source.row_count.to_string(),
         })
     }
-    fn project(&self, keys: &[Assignment<Key>]) -> Result<Self, Error> {
+    fn project(&self, keys: &[Assignment<Key>], prune: bool) -> Result<Self, Error> {
         let mut out = self.clone();
         out.columns.clear();
         if keys.len() == 1 && keys[0].column() == &Key(self.id, None) {
@@ -228,8 +231,13 @@ impl Table {
             if id != &self.id {
                 return Err(invalid());
             }
-            out.columns
-                .push((*by_ordinal.get(ordinal).ok_or_else(invalid)?).clone());
+            let mut column = (*by_ordinal.get(ordinal).ok_or_else(invalid)?).clone();
+            column.paths = if prune {
+                k.row_paths().to_vec()
+            } else {
+                Vec::new()
+            };
+            out.columns.push(column);
         }
         Ok(out)
     }
@@ -482,11 +490,16 @@ impl TypedConnectorReadMetadata for Runtime {
     }
     fn apply_projection(
         &self,
-        _: &ConnectorSession,
+        session: &ConnectorSession,
         t: &Table,
         keys: &[Assignment<Key>],
     ) -> Result<Option<Table>, Error> {
-        Ok(Some(t.project(keys)?))
+        let prune = match session.property(crate::properties::SESSION_ROW_PROJECTION) {
+            Some(novarocks_connector_types::ConnectorValue::Boolean(v)) => *v,
+            None => self.catalog.as_ref().ok_or_else(invalid)?.row_projection,
+            _ => return Err(invalid()),
+        };
+        Ok(Some(t.project(keys, prune)?))
     }
     fn get_system_table_plan(
         &self,

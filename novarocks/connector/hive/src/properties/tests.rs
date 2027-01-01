@@ -21,6 +21,10 @@ fn partition_defaults_and_positive_integer_limits_are_catalog_local() {
         (64, 1000)
     );
     assert_eq!(default.loaders.rate, None);
+    assert!(default.row_projection);
+    values.insert(ROW_PROJECTION.into(), "false".into());
+    assert!(!Config::parse(&values, true).unwrap().row_projection);
+    values.remove(ROW_PROJECTION);
     assert!(default.by_name);
     values.insert(NAMES.into(), "false".into());
     assert!(!Config::parse(&values, true).unwrap().by_name);

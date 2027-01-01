@@ -66,6 +66,8 @@ const EAGER: &str = "hive.max-partitions-for-eager-load";
 const COMPACT: &str = "hive.domain-compaction-threshold";
 const CANONICAL: &str = "hive.metastore.thrift.assume-canonical-partition-keys";
 const ZONE: &str = "hive.parquet.time-zone";
+pub const ROW_PROJECTION: &str = "hive.projection-pushdown-enabled";
+pub const SESSION_ROW_PROJECTION: &str = "projection_pushdown_enabled";
 pub const NAMES: &str = "hive.parquet.use-column-names";
 pub const SESSION_NAMES: &str = "parquet_use_column_names";
 pub const PRECISION: &str = "hive.timestamp-precision";
@@ -460,6 +462,12 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
             "Time zone for legacy INT96 and UTC-adjusted Parquet timestamps",
         ),
         property(
+            ROW_PROJECTION,
+            Trino("true"),
+            false,
+            "Read only required fields from a row type",
+        ),
+        property(
             NAMES,
             Trino("true"),
             false,
@@ -536,6 +544,7 @@ pub(crate) struct LoaderSettings {
 #[derive(Clone)]
 pub struct Config {
     pub(crate) zone: crate::read::temporal::Zone,
+    pub(crate) row_projection: bool,
     pub(crate) by_name: bool,
     pub(crate) loaders: LoaderSettings,
     pub(crate) files: FileSettings,
@@ -569,6 +578,7 @@ impl Config {
                 SESSION_MIN_WEIGHT,
                 Public(DoubleBits(self.loaders.splits.minimum.to_bits())),
             ),
+            (SESSION_ROW_PROJECTION, Public(Boolean(self.row_projection))),
             (SESSION_NAMES, Public(Boolean(self.by_name))),
             (SESSION_PRECISION, Public(Enum(self.precision))),
             (
@@ -687,6 +697,7 @@ impl Config {
                 catalog_concurrency: positive(ITERATORS, "1000")?,
             },
             zone: crate::read::temporal::Zone::parse(get(ZONE))?,
+            row_projection: flag(ROW_PROJECTION, "true")?,
             by_name: flag(NAMES, "true")?,
             files: FileSettings {
                 recursive: flag(RECURSIVE, "false")?,

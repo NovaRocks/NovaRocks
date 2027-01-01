@@ -12,6 +12,7 @@ fn bind(
         .iter()
         .enumerate()
         .map(|(ordinal, (name, ty))| FieldRead {
+            paths: Vec::new(),
             name: (*name).into(),
             ordinal,
             ty: PhysicalType::Partition(*ty),

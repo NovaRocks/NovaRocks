@@ -846,6 +846,7 @@ impl<P: TypedConnectorReadRuntime> ReadRuntimeAdapter<P> {
                     self.column(assignment.column())?.clone(),
                     assignment.value_type(),
                 )
+                .map(|a| a.with_row_paths(assignment.row_paths()))
             })
             .collect()
     }

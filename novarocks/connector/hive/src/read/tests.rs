@@ -14,6 +14,7 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
         blocked: false,
         splittable: true,
         columns: vec![FieldRead {
+            paths: Vec::new(),
             name: "amount".into(),
             ordinal: 0,
             ty: PhysicalType::File(Scalar::Bigint),
@@ -91,6 +92,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
             .into_iter()
             .enumerate()
             .map(|(ordinal, name)| FieldRead {
+                paths: Vec::new(),
                 ordinal,
                 name: name.into(),
                 ty: PhysicalType::File(Scalar::Bigint),
@@ -101,8 +103,9 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
     let column =
         |index| Assignment::try_new("slot", Key(id, index), ConnectorValueType::BigInt).unwrap();
     for selected in [
-        t.project(&[column(Some(1)), column(Some(0))]).unwrap(),
-        t.project(&[column(None)]).unwrap(),
+        t.project(&[column(Some(1)), column(Some(0))], true)
+            .unwrap(),
+        t.project(&[column(None)], true).unwrap(),
     ] {
         let keys = selected.keys();
         let relation = ConnectorReadRelation::new(
