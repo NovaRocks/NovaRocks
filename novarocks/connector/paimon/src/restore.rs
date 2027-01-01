@@ -1,0 +1,69 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Restore an SDK reader under the worker's own range and memory grants.
+use crate::{
+    access::Installation,domain::{PaimonReadView,PaimonSplit},file_io::sdk_error,recipe::invalid,
+    resources::ReaderBudget,
+};
+use arrow::record_batch::RecordBatch;
+use futures::{StreamExt,stream::BoxStream};
+use novarocks_connector_api::connector::{ConnectorOperationControl,ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorError as Error,ConnectorErrorKind as Kind};
+use novarocks_fs::FileRangeBinding;
+use std::sync::Arc;
+
+pub type Batches=BoxStream<'static,Result<RecordBatch,Error>>;
+
+fn check(view:&PaimonReadView,split:&PaimonSplit,installation:&Installation)->Result<(),Error>{
+    let recipe=&view.recipe;
+    if view.id!=split.id || view.snapshot_id()!=Some(split.snapshot_id())
+        || split.unit.partition().arity() as usize != recipe.schema.partition_keys().len()
+        || !recipe.matches(installation.handle()) {
+        return Err(invalid());
+    }
+    let confined=|path:&str|->Result<(),Error>{
+        installation.warehouse().relative(path)?;
+        if !path.strip_prefix(&recipe.location).is_some_and(|tail|tail.starts_with('/')) {
+            return Err(Error::new(Kind::PermissionDenied,"Paimon path is outside the selected table"));
+        }
+        Ok(())
+    };
+    confined(split.unit.bucket_path())?;
+    for f in split.unit.data_files(){
+        if f.schema_id>view.schema_id(){return Err(invalid());}
+        for path in f.collect_files(split.unit.bucket_path()) {confined(&path)?;}
+    }
+    for d in split.unit.data_deletion_files().unwrap_or_default().iter().flatten() {
+        confined(d.path())?;
+    }
+    Ok(())
+}
+
+pub fn open(
+    installation:&Arc<Installation>,request:ConnectorRequestContext,ranges:FileRangeBinding,
+    budget:&ReaderBudget,view:&PaimonReadView,split:&PaimonSplit,
+)->Result<Batches,Error>{
+    request.original_operation_control().check_active()?;
+    check(view,split,installation)?;
+    let io=installation.open(request,Some(ranges))?;
+    let table=view.table(installation,&io)?;
+    let builder=view.builder(&table)?;
+    let reader=builder.new_read().map_err(sdk_error)?.with_resources(budget.context().clone());
+    let batches=reader.to_arrow(std::slice::from_ref(split.unit.as_ref())).map_err(sdk_error)?;
+    Ok(batches.map(|result|result.map_err(sdk_error)).boxed())
+}

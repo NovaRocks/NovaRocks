@@ -26,6 +26,7 @@ mod file_io;
 pub mod options;
 mod recipe;
 pub mod resources;
+pub mod restore;
 pub mod role_binding;
 pub mod schema;
 pub mod split_source;
