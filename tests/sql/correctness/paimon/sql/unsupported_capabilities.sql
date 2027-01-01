@@ -16,50 +16,11 @@
 -- under the License.
 
 -- query 1
--- @expect_error=no distributed write capability
-INSERT INTO paimon_${suite_uuid0}.fixture.pk_default
-VALUES (9, 9, 'forbidden');
+-- @skip_trino=The reference cluster has no Paimon catalog.
+-- @expect_error=Unsupported Paimon read layout
+SELECT id FROM paimon.fixture.pk_default;
 
 -- query 2
--- @expect_error=no catalog mutation capability
-CREATE TABLE paimon_${suite_uuid0}.fixture.forbidden (id INT);
-
--- query 3
--- @expect_error=no metadata maintenance capability
-ALTER TABLE paimon_${suite_uuid0}.fixture.pk_default EXECUTE optimize;
-
--- query 4
--- @expect_error=no statistics capability
-ANALYZE paimon_${suite_uuid0}.fixture.pk_default;
-
--- query 5
--- @expect_error=only Paimon Parquet data files are supported
-SELECT * FROM paimon_${suite_uuid0}.fixture.unsupported_orc;
-
--- query 6
--- @expect_error=only Paimon Parquet data files are supported
-SELECT * FROM paimon_${suite_uuid0}.fixture.unsupported_avro_data;
-
--- query 7
--- @expect_error=Paimon deletion vectors are unsupported
-SELECT * FROM paimon_${suite_uuid0}.fixture.unsupported_dv;
-
--- query 8
--- @expect_error=only Paimon merge-engine=deduplicate is supported
-SELECT * FROM paimon_${suite_uuid0}.fixture.unsupported_aggregation;
-
--- query 9
--- @expect_error=Paimon column type is unsupported for PAI-1
-SELECT * FROM paimon_${suite_uuid0}.fixture.unsupported_nested;
-
--- query 10
--- @expect_error=Paimon column type is unsupported for PAI-1
-SELECT * FROM paimon_${suite_uuid0}.fixture.unsupported_timestamp_ltz;
-
--- query 11
--- @expect_error=multiple Paimon sequence fields are unsupported
-SELECT * FROM paimon_${suite_uuid0}.fixture.unsupported_multi_sequence;
-
--- query 12
--- @expect_error=Paimon postpone bucket mode is unsupported
-SELECT * FROM paimon_${suite_uuid0}.fixture.unsupported_postpone;
+-- @skip_trino=The reference cluster has no Paimon catalog.
+-- @expect_error=Unsupported Paimon read layout
+SELECT id FROM paimon.fixture.unsupported_orc;

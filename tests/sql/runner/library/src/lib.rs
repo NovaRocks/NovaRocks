@@ -6219,6 +6219,7 @@ fn launch_profile_name(profile: novarocks_cluster_harness::LaunchProfile) -> &'s
 }
 
 struct CheckedRunInputs {
+    paimon_input: Option<preconfigured_catalogs::Publication>,
     bindings: run_inputs::Bindings,
     variants: BTreeMap<String, BTreeMap<String, Vec<run_variant::RunVariant>>>,
     storage_kind: Option<config::FixtureStorageKind>,
@@ -6540,6 +6541,7 @@ fn check_selected_run_inputs(
     let exclusive_catalogs = catalog_access(&exclusive);
     let mut prepared_paths = BTreeMap::new();
     let mut references = BTreeMap::new();
+    let mut paimon_input = None;
     let mut hive_input = None;
     let hive_target = members.iter().any(|(suite, case, _, req)| {
         req.conditions.hive_prepared_input == Some(true) && on_target(suite, case)
@@ -6610,6 +6612,21 @@ fn check_selected_run_inputs(
             record(Err(anyhow::anyhow!("{error:#}")), "catalog credentials");
         }
         let bound = bindings.entry(format!("{suite}/{case}")).or_default();
+        if req.catalogs().contains(&CatalogPurpose::Paimon) {
+            record(
+                (|| {
+                    if paimon_input.is_none() {
+                        paimon_input = Some(preconfigured_catalogs::Publication::load(root)?);
+                    }
+                    bound.insert(
+                        "paimon-manifest".into(),
+                        paimon_input.as_ref().expect("checked").digest.clone(),
+                    );
+                    Ok(())
+                })(),
+                "Paimon publication",
+            );
+        }
         if req.requires_mysql() {
             record(mysql_inputs.shop(root, bound), "shop.sql");
             for line in instances.iter().filter_map(|v| v.fixture.mysql) {
@@ -6852,6 +6869,7 @@ fn check_selected_run_inputs(
         shared,
         exclusive,
         ready_bindings,
+        paimon_input,
         hive_input: hive_input.transpose()?,
         hms_input: hms_input.map(|input| input.expect("validated HMS prepared input").0),
         comparison_image: comparison_image.transpose()?,
@@ -7050,6 +7068,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         shared,
         exclusive,
         ready_bindings,
+        paimon_input,
         hive_input,
         hms_input,
         references,
@@ -7507,7 +7526,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 let target_hive = batch_hive.filter(|_| needs_target);
                 let fixture_catalogs = (fixture_endpoints.is_some()
                     || target_mysql.is_some()
-                    || target_hive.is_some())
+                    || target_hive.is_some()
+                    || batch
+                        .catalogs
+                        .contains(&preconfigured_catalogs::CatalogPurpose::Paimon))
                 .then(|| {
                     preconfigured_catalogs::FixtureCatalogs::prepare(
                         batch
@@ -7520,6 +7542,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             endpoints: fixture_endpoints,
                             mysql: target_mysql.as_ref(),
                             hive: target_hive,
+                            paimon: paimon_input.as_ref(),
                         },
                         &runner_config,
                         &namespace_catalogs,
