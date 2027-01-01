@@ -1,0 +1,4 @@
+# Preserve empty fields in the upstream dependency report and literal spaces
+# in the embedded Avro fixtures when comparing the exact Apache RC2 sources.
+paimon-0.6.0/DEPENDENCIES.rust.tsv whitespace=-blank-at-eol
+paimon-0.6.0/src/spec/index_manifest.rs whitespace=-blank-at-eol

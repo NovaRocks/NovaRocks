@@ -256,6 +256,9 @@ impl AnnounceDestination {
         resolver: Arc<TrackedResolver>,
     ) -> Result<Self, String> {
         let builder = Client::builder()
+            .use_rustls_tls()
+            .no_gzip()
+            .no_deflate()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .pool_max_idle_per_host(0)

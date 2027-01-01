@@ -269,6 +269,9 @@ code-anchors:
 
 ### provider-spi
 
+- [ADR-0484](ADR-0484-route-paimon-reads-through-host-storage.md) — Paimon 如何在角色本地授权仓库读取、控制范围请求和复用有代际证明的磁盘页（active）
+- [ADR-0483](ADR-0483-bound-paimon-reader-dependency-patches.md) — Paimon 如何限定两个 Rust 依赖补丁、保持宿主传输策略并按包退出（active，部分替代 ADR-0204 和 ADR-0170，保留授权与分布式验收要求）
+
 - [ADR-0477](ADR-0477-keep-column-statistics-through-schema-changes.md) — 表结构改动后 ANALYZE 按哪份定义选列，旧摘要怎样继续使用（active，部分替代 ADR-0388）
 - [ADR-0463](ADR-0463-authorize-catalog-routines-before-remote-preparation.md) — 如何在远端预备前检查目录表函数权限，并在原语句记录过程效果（active）
 - [ADR-0468](ADR-0468-scope-mysql-login-overrides-to-one-statement.md) — MySQL 查询凭据如何按目录交给读写节点并随原语句释放（active）
@@ -350,7 +353,7 @@ code-anchors:
 - [ADR-0216](ADR-0216-hms-uses-upstream-catalog-with-read-fallbacks.md) — HMS 只读入口为何直接依赖未修改的上游 catalog crate，并接受缺表报为不可用、metadata 读取不计入请求、列表含库中全部名称三项回退（active；部分替代 ADR-0174 的 HMS H3/H4 保留行与 ADR-0215 的 HMS 继续 vendor；固定列举额度由 ADR-0227 部分替代，只读及三项读取回退保留）
 - [ADR-0214](ADR-0214-iceberg-schema-depth-by-decoder-owner.md) — Iceberg schema 为何按解码作者区分逻辑深度、文法物理深度与 SDK manifest 能力边界，并在 DDL 发布前和实际 manifest 解码前准确拒绝（active；部分替代 ADR-0213 的经验深度推导，运行验证状态独立核对）
 - [ADR-0213](ADR-0213-iceberg-read-interpretation-and-current-write-authority.md) — Iceberg 读取为何先选 Parquet 解释政策、分开原始与解释缓存，并把历史只读事实与当前写权限分离（active，经验物理深度推导由 ADR-0214 部分替代，supplied schema 边界由 ADR-0247 部分替代，缓存隔离与 Current/Historical 权威保留）。ADR-0336 替代共享缓存条款，保留扫描内解释和表示要求。
-- [ADR-0204](ADR-0204-upstream-iceberg-backports-and-provider-suspension.md) — Iceberg 为何仅允许有界的原样上游依赖移植，实验性 Provider 为何保留注册并明确暂停能力（active；ORC 来源与恢复前提由 ADR-0445 替代，部分替代 ADR-0138/0139/0170/0174，授权读取、唯一 manifest、禁止计量 fork 与同源基线责任保留）
+- [ADR-0204](ADR-0204-upstream-iceberg-backports-and-provider-suspension.md) — Iceberg 为何仅允许有界的原样上游依赖移植，实验性 Provider 为何保留注册并明确暂停能力（active；ORC 来源与恢复前提由 ADR-0445 替代，Paimon 来源和正式版前提由 ADR-0483 替代，部分替代 ADR-0138/0139/0170/0174，授权读取、唯一 manifest、禁止计量 fork 与同源基线责任保留）
 - [ADR-0207](ADR-0207-single-prepared-change-window-and-frozen-source-endpoints.md) — 增量刷新为何每 attempt 只准备一次 typed 窗口、允许源越过冻结 To，并在执行期重新观察对象与端点（active。准备投影与空 Delta 词汇由 ADR-0271 部分替代。混合窗口错误顺序与已准备 Delta 的重复发现由 ADR-0423 替代。单次准备、冻结端点及真实执行观察继续有效）
 - [ADR-0198](ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) — 各分布式意图为何共用逻辑执行 owner，分离计算就绪、累计效果、publication 与真实收敛，并复用唯一实际资源预算和可取消背压（active，自动恢复与轮次切换由 ADR-0329 部分替代；部分替代 lake publication ADR-0110、后端自注册 ADR-0111、ADR-0133/0161/0171；不承诺永久阻塞隔离；架构已实施，验证范围、失败处置与验收资格独立核对；FE 发起的 BE attempt 的决定 owner 由 ADR-0230 部分替代；异步逻辑 actor 与分散授权的妥协由 ADR-0237 部分替代；显式孤儿扫描与自有 ref 回收由 [ADR-0243](ADR-0243-statement-authorized-iceberg-metadata-maintenance.md) 部分替代，原 publication 与实际退出规则保留。无表锚 CTAS 扫描由 [ADR-0262](ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md) 退役）（ADR-0335 部分替代，保留单一执行作者与发布职责）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，失败结算不再等待已分离工作，保留就绪与累计效果）
 - [ADR-0192](ADR-0192-provider-work-units-share-one-runtime-split-path.md) — Provider 工作单元为何统一走 runtime split，单例提示为何只影响放置，分布聚合与恢复为何各守原 owner（active）
@@ -1063,7 +1066,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 - [ADR-0162](ADR-0162-in-memory-query-execution-boundary.md) — 查询中间计算状态为何保持内存内，保留内存执行与回收边界（active，交换容量规则见 ADR-0365，全局排序的分摊见 ADR-0472）
 - ADR-0156 — Connector FE 操作控制为何不授予容量，以及 BE 为何只接受准入后的真实资源（active；不改变 ADR-0148 的 BE 容量权威）（读取载荷尺寸由 ADR-0347 更新，操作控制和准入后绑定保留）（部分由 ADR-0380 更新）
 - ADR-0163 — 进程为何由构建期选定的 jemalloc 分配，并从本进程的 cgroup 路径得知内存上限与用量（active；物理 allocator/cgroup 合同保留，外层归属由 ADR-0167 部分替换，Linux 前缀和 Worker 采样方式由 ADR-0345 更新，保留 cgroup 边界及物理诊断）
-- ADR-0170 — 为何只用公开配置、库外准入与测量约束第三方库内部，而不为资源计量 vendor/fork 第三方 crate（active；patch allowlist 与 Iceberg vendor 基线/锚点由 ADR-0174 部分替代，Paimon 暂停期间的 allowlist 由 ADR-0204 部分替代，其余规则保留；列表页/名字/token固定界与OpenDAL列表16MiB拒绝由 ADR-0227 部分替代，公开API与真实退出规则保留）（ADR-0335 部分替代，保留第三方库公开配置边界，第 8 条的私有尺寸计价由 ADR-0366 替代）
+- ADR-0170 — 为何只用公开配置、库外准入与测量约束第三方库内部，而不为资源计量 vendor/fork 第三方 crate（active；patch allowlist 与 Iceberg vendor 基线/锚点由 ADR-0174 部分替代，Paimon 暂停期间的 allowlist 由 ADR-0204 部分替代，ADR-0483 增加 Paimon 与 Mosaic 两包兼容例外，其余规则保留；列表页/名字/token固定界与OpenDAL列表16MiB拒绝由 ADR-0227 部分替代，公开API与真实退出规则保留）（ADR-0335 部分替代，保留第三方库公开配置边界，第 8 条的私有尺寸计价由 ADR-0366 替代）
 
 #### 历史
 
@@ -1071,6 +1074,8 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 - ADR-0160 — Arrow 留存谱系与 Reservation 共享叶子（superseded → ADR-0166）
 
 ### crate-boundary
+
+- [ADR-0483](ADR-0483-bound-paimon-reader-dependency-patches.md) — Paimon 如何限定两个 Rust 依赖补丁、保持宿主传输策略并按包退出（active，部分替代 ADR-0204 和 ADR-0170，保留授权与分布式验收要求）
 
 - [ADR-0445](ADR-0445-align-orc-reader-dependencies.md) — ORC 读者为何暂用只调整依赖声明的发行源码，何时回到正式包（active，部分替代 ADR-0204 的 ORC 恢复条件）
 
@@ -1091,7 +1096,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 领域哲学：crate 结构表达依赖事实，编译器拒绝未声明的 crate 使用；哪些边可以新增、optional/feature/target 与传递能力是否符合 owner 边界，由 review 判断。CI 保留供应链与通用 lint，不增加依赖边界、源码形状或产品前提检查。迁移期临时检查随迁移完成一并删除。
 
 - [ADR-0240](ADR-0240-advisory-discovery-is-a-manual-local-check.md) — 公告发现为何只由维护者在本地检查、不进入 PR、准入或任何验证层（active）
-- [ADR-0204](ADR-0204-upstream-iceberg-backports-and-provider-suspension.md) — Iceberg 为何仅允许有界的原样上游依赖移植，实验性 Provider 为何保留注册并明确暂停能力（active；ORC 来源与恢复前提由 ADR-0445 替代，部分替代 ADR-0138/0139/0170/0174，授权读取、唯一 manifest、禁止计量 fork 与同源基线责任保留）
+- [ADR-0204](ADR-0204-upstream-iceberg-backports-and-provider-suspension.md) — Iceberg 为何仅允许有界的原样上游依赖移植，实验性 Provider 为何保留注册并明确暂停能力（active；ORC 来源与恢复前提由 ADR-0445 替代，Paimon 来源和正式版前提由 ADR-0483 替代，部分替代 ADR-0138/0139/0170/0174，授权读取、唯一 manifest、禁止计量 fork 与同源基线责任保留）
 - [ADR-0190](ADR-0190-dependency-direction-by-structure-and-review.md) — 依赖方向为何由 crate 结构与 review 维持、CI 为何保留通用检查，第三方资源预留为何按准入估计理解（active；部分替代 ADR-0140/0150/0168/0179 的具名检查与验收门规则；全局 Clippy 策略由 ADR-0194 替代，资源模型的精确编译器检查由 ADR-0342 替代，依赖治理、库来源检查和准入估计仍有效，暂留的资源构建检查由 ADR-0366 替代）
 - [ADR-0194](ADR-0194-strict-clippy-ci-baseline.md) — Clippy 为何只在 CI 阶段严格阻止警告、哪些放宽项与局部例外构成最小基线（active；仅替代 ADR-0190 的全局 Clippy warning-only 现状）
 - [ADR-0342](ADR-0342-base-resource-limits-on-public-inputs.md) — 资源限额为何使用公开条目与载荷，实际分配怎样归属原作用域（active，仅替代 ADR-0190 中保留精确编译器检查的决定，编译期依赖来源断言由 ADR-0366 替代）（缓冲容量规则见 ADR-0365）
@@ -1110,7 +1115,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 - ADR-0142 — NovaRocks 自有 packages 为何共享一个 Cargo workspace、resolver 与 lock authority（active）
 - ADR-0150 — 概率结构为何精确锁定 registry DataSketches 正式版、并以版本无关的升级门管辖后续变化（active；版本/checksum 字面值规则由 ADR-0168 替换；永久图/lockfile 守卫与第 5 道结构性 benchmark 验收门由 ADR-0190 部分替代；精确正式版锁定、最小 feature 由 review 维持，格式所有权与第 1–4 道门保留；第 5 道门按当前阶段政策不作为验收门，恢复性能工作时重评）
 - ADR-0168 — CI 依赖守卫为何从 Cargo 权威派生版本与 checksum、同时保护来源身份和封闭依赖面（active；部分替代 ADR-0150；身份与测试权威守卫规则由 ADR-0190 部分替代，版本仅由根 manifest 与 Cargo.lock 表达的规则保留）
-- ADR-0170 — 为何只用公开配置、库外准入与测量约束第三方库内部，而不为资源计量 vendor/fork 第三方 crate（active；patch allowlist 与 Iceberg vendor 基线/锚点由 ADR-0174 部分替代，Paimon 暂停期间的 allowlist 由 ADR-0204 部分替代，其余规则保留；列表页/名字/token固定界与OpenDAL列表16MiB拒绝由 ADR-0227 部分替代，公开API与真实退出规则保留）（ADR-0335 部分替代，保留第三方库公开配置边界，第 8 条的私有尺寸计价由 ADR-0366 替代）
+- ADR-0170 — 为何只用公开配置、库外准入与测量约束第三方库内部，而不为资源计量 vendor/fork 第三方 crate（active；patch allowlist 与 Iceberg vendor 基线/锚点由 ADR-0174 部分替代，Paimon 暂停期间的 allowlist 由 ADR-0204 部分替代，ADR-0483 增加 Paimon 与 Mosaic 两包兼容例外，其余规则保留；列表页/名字/token固定界与OpenDAL列表16MiB拒绝由 ADR-0227 部分替代，公开API与真实退出规则保留）（ADR-0335 部分替代，保留第三方库公开配置边界，第 8 条的私有尺寸计价由 ADR-0366 替代）
 - [ADR-0174](ADR-0174-vendored-iceberg-baseline-and-patch-policy.md) — vendored Iceberg 的基线为何可重建、协议补丁为何由消费 owner 负责退出（active；部分替代 ADR-0170；REST crate 补丁清单、裁决 4 的临时结果收窄与 SDK 认证妥协由 ADR-0175 部分替代，core U2/P8/View API 保留项由 ADR-0176 部分替代，U8 与 Variant 读取暂缓由 ADR-0178 部分替代，P2 退出和 U4 交接由 ADR-0179 部分替代，仅协议分歧限制由 ADR-0204 部分替代以允许有界上游依赖移植，基线可重建与其余 core 补丁的消费方退出仍有效）；正式发布来源、macro 保留与四 path 妥协由 ADR-0215 部分替代；HMS H3/H4 保留行及其删除条件由 ADR-0216 部分替代
 - [ADR-0175](ADR-0175-iceberg-rest-session-authority-and-mutation-evidence.md) — Iceberg REST 为何每个 generation 只有一份会话、认证头只由角色本地 owner 写、BE 按冻结路由上下文取得，并把 NovaRocks 发出的每个变更请求归为可归属的证据（active；部分替代 ADR-0151 的取得路径含义与 ADR-0174 的 REST 补丁清单、临时结果收窄和 SDK 认证妥协；「core 中只为 REST 服务的补丁仍在」这一妥协由 ADR-0176 部分替代，会话建立、SDK facade、派发后期限与 FE stage 结果投影由 ADR-0179 替代；请求属性保留量与确定拒绝集由 ADR-0224 部分替代，认证、路由、其余状态码与脱敏规则仍有效）
 - [ADR-0176](ADR-0176-iceberg-rest-request-vocabulary-and-supported-server-floor.md) — Iceberg REST 请求词汇为何归连接器、`add-schema` 为何不带 `last-column-id`（支持下限为 Iceberg Java 1.9 语义），view 替换为何总是新增带操作身份的版本并以 `-1` 选择、语义校验为何在派发之前（active；部分替代 ADR-0174 的 core U2/P8/View API 保留项与 ADR-0175 的 core REST 补丁妥协）

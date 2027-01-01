@@ -19,9 +19,12 @@
 
 pub const CONNECTOR_NAME: &str = "paimon";
 
+pub mod access;
 pub mod domain;
+mod file_io;
 pub mod options;
 pub mod resources;
 pub mod role_binding;
 pub mod schema;
+mod sdk;
 pub mod wire;

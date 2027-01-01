@@ -39,14 +39,76 @@ const COMPONENT: Component = Component {
     issue: None,
 };
 const SUSPENSION_RECOVERY: Recovery = Recovery(
-    "Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204)",
+    "Resume Paimon reads after verifying authorized paimon-rust I/O and distributed reads (ADR-0483)",
 );
 
-/// These properties describe the retained filesystem catalog projection.
+const fn storage_property(
+    key: &'static str,
+    description: &'static str,
+    sensitive: bool,
+    syntax: ValueSyntax,
+) -> CatalogPropertyDeclaration {
+    CatalogPropertyDeclaration {
+        key,
+        catalog_kinds: &[PAIMON_FILESYSTEM_BINDING],
+        policy: Policy::Supported(syntax),
+        default: match syntax {
+            ValueSyntax::Boolean => DefaultPolicy::Fixed("false"),
+            _ => DefaultPolicy::Unavailable,
+        },
+        sensitive,
+        owner: COMPONENT,
+        recovery: None,
+        description,
+    }
+}
+
 pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: CONNECTOR_NAME,
     owner: COMPONENT,
     properties: &[
+        storage_property(
+            "fs.s3.enabled",
+            "Enable role-local S3 reads",
+            false,
+            ValueSyntax::Boolean,
+        ),
+        storage_property(
+            "s3.endpoint",
+            "Object store endpoint",
+            false,
+            ValueSyntax::NonEmptyText,
+        ),
+        storage_property(
+            "s3.region",
+            "S3 signing region",
+            false,
+            ValueSyntax::NonEmptyText,
+        ),
+        storage_property(
+            "s3.path-style-access",
+            "Use path-style addressing",
+            false,
+            ValueSyntax::Boolean,
+        ),
+        storage_property(
+            "s3.aws-access-key",
+            "Local S3 key",
+            true,
+            ValueSyntax::NonEmptyText,
+        ),
+        storage_property(
+            "s3.aws-secret-key",
+            "Local S3 secret",
+            true,
+            ValueSyntax::NonEmptyText,
+        ),
+        storage_property(
+            "fs.cache.enabled",
+            "Use the installed alluxio page store",
+            false,
+            ValueSyntax::Boolean,
+        ),
         CatalogPropertyDeclaration {
             key: PAIMON_CATALOG_TYPE_KEY,
             catalog_kinds: &[PAIMON_FILESYSTEM_BINDING],
@@ -71,11 +133,11 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
 };
 
 /// Shared refusal for catalog operations and BE execution binding.
-// Design: ADR-0200 (docs/adr/ADR-0200-upstream-iceberg-backports-and-provider-suspension.md)
+// Design: ADR-0483 (docs/adr/ADR-0483-bound-paimon-reader-dependency-patches.md)
 pub fn suspended() -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::Unsupported,
-        "Paimon connector is suspended while upgrading Arrow/Parquet to 60; restore it after paimon-rust and its readers release Arrow 60 and zstd 0.14 support",
+        "Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads",
     )
 }
 struct PaimonGenericControl {
@@ -390,9 +452,38 @@ fn validate_properties(
 #[derive(Clone)]
 pub struct PausedPaimonDeployment {
     warehouse: String,
+    storage: Option<Arc<crate::access::Storage>>,
+    installed: Option<Arc<crate::access::Installation>>,
 }
 
 impl PausedPaimonDeployment {
+    pub fn with_storage(mut self, storage: crate::access::Storage) -> Self {
+        self.warehouse = storage.warehouse().to_owned();
+        self.storage = Some(Arc::new(storage));
+        self
+    }
+
+    pub fn install(
+        &mut self,
+        handle: &CatalogHandle,
+        filesystem: &novarocks_fs::FsAccessResources,
+        ranges: Option<Arc<novarocks_fs::FileRangeService>>,
+    ) -> Result<(), ConnectorError> {
+        self.installed = self
+            .storage
+            .as_ref()
+            .map(|config| {
+                crate::access::Installation::new(handle, config.clone(), filesystem.clone(), ranges)
+                    .map(Arc::new)
+            })
+            .transpose()?;
+        Ok(())
+    }
+
+    pub fn installation(&self) -> Option<&Arc<crate::access::Installation>> {
+        self.installed.as_ref()
+    }
+
     pub fn warehouse(&self) -> &str {
         &self.warehouse
     }
@@ -410,6 +501,8 @@ pub fn prepare_paused_paimon_deployment(
     )
     .map(|warehouse| PausedPaimonDeployment {
         warehouse: warehouse.to_owned(),
+        storage: None,
+        installed: None,
     })
 }
 
@@ -521,8 +614,8 @@ mod suspension_tests {
         assert_eq!(error.message(), suspended().message());
         assert!(error.message().contains("suspended"));
         assert!(error.message().contains("paimon-rust"));
-        assert!(error.message().contains("Arrow 60"));
-        assert!(error.message().contains("zstd 0.14"));
+        assert!(error.message().contains("authorized"));
+        assert!(error.message().contains("distributed reads"));
         assert!(error.message().len() <= 512);
     }
 

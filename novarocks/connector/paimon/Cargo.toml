@@ -20,7 +20,7 @@ name = "novarocks-paimon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-# SDK integration tests remain suspended until the connector supports Arrow 60 and zstd 0.14.
+# Keep retired wire fixtures out of the read path until the SDK protocol is integrated.
 autotests = false
 
 [lints]
@@ -31,6 +31,13 @@ test = true
 doctest = false
 
 [dependencies]
+arrow.workspace = true
+async-trait.workspace = true
+novarocks-fs.workspace = true
+opendal.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
+paimon.workspace = true
 novarocks-access-control-rules.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-config-declaration.workspace = true
@@ -43,7 +50,7 @@ novarocks-connector-api.workspace = true
 novarocks-scalar-types.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "time", "net", "io-util"] }
 
 [build-dependencies]
 prost-build.workspace = true

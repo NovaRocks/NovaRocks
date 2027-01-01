@@ -343,7 +343,7 @@ enum FrozenCatalog {
         Vec<CatalogPropertyReport>,
     ),
     Iceberg(PreparedIcebergDeclaration),
-    PausedPaimon(PreparedRoleCatalog, Vec<CatalogPropertyReport>),
+    Paimon(BTreeMap<String, String>, Vec<CatalogPropertyReport>),
 }
 
 fn prepare_static_catalogs(
@@ -384,7 +384,11 @@ fn prepare_static_catalogs(
                 files.properties(),
             )
             .with_context(|| origin(name, files))?,
-            FrozenCatalog::PausedPaimon(entry, rows) => (entry, rows),
+            FrozenCatalog::Paimon(values, rows) => {
+                let entry = prepare_paimon(name.clone(), values, has_disk, namespaces, lookup)
+                    .with_context(|| origin(name, files))?;
+                (entry, rows)
+            }
             FrozenCatalog::Hive(values, rows) => {
                 let entry = prepare_hive(registry, name, role, values, namespaces, lookup)
                     .with_context(|| origin(name, files))?;
@@ -468,8 +472,8 @@ fn freeze_catalog(
         "iceberg" => prepare_iceberg_catalog_file(registry, name, files, properties)
             .map(FrozenCatalog::Iceberg),
         "paimon" if matches!(files, CatalogFiles::NovaRocks { .. }) => {
-            prepare_paused_paimon(registry, name, properties, files.properties())
-                .map(|(entry, rows)| FrozenCatalog::PausedPaimon(entry, rows))
+            freeze_paimon(registry, name, properties, files.properties())
+                .map(|(entry, rows)| FrozenCatalog::Paimon(entry, rows))
         }
         "paimon" => bail!("Paimon requires a NovaRocks catalog file"),
         _ => bail!("connector.name is not a supported catalog connector"),
@@ -745,32 +749,32 @@ fn prepare_mysql(
     })
 }
 
-fn prepare_paused_paimon(
+fn freeze_paimon(
     registry: &DeclarationRegistry,
     name: CatalogName,
     mut properties: BTreeMap<String, RawProperty>,
     file: &Path,
-) -> Result<(PreparedRoleCatalog, Vec<CatalogPropertyReport>)> {
+) -> Result<(BTreeMap<String, String>, Vec<CatalogPropertyReport>)> {
     properties.remove("connector.name");
     let mut reports = Vec::new();
-    let mut fact = CanonicalFactWriter::new("novarocks.catalog.static.paimon", 1);
-    fact.sequence(properties.len());
+    let mut values = BTreeMap::new();
     for (key, property) in &properties {
         let value = std::str::from_utf8(&property.value)
             .map_err(|_| anyhow!("Paimon property {key} requires valid text"))?;
         if registry.catalog_declaration("paimon", key).is_none() {
-            bail!("Unsupported paused Paimon property {key}");
+            bail!("Unsupported Paimon property {key}");
         }
-        fact.text(key);
-        // The paused connector retains its declaration for projection. It does
-        // not resolve local warehouse references or obtain data credentials.
+        if value.trim().is_empty() {
+            bail!("Paimon property {key} must not be empty");
+        }
+        values.insert(key.clone(), value.to_owned());
         let references = References::scan(value);
         let shape = match references.shape() {
             super::references::ReferenceShape::Literal => ReferenceUse::Literal,
             super::references::ReferenceShape::Whole => ReferenceUse::Whole,
             super::references::ReferenceShape::Mixed => ReferenceUse::Mixed,
         };
-        let sensitive = shape != ReferenceUse::Literal;
+        let sensitive = shape != ReferenceUse::Literal || is_paimon_secret(key);
         reports.push(catalog_property_report(
             registry,
             CatalogObservation {
@@ -792,42 +796,123 @@ fn prepare_paused_paimon(
                 sensitive,
             },
         ));
-        let segments = references.segments().collect::<Vec<_>>();
-        fact.sequence(segments.len());
-        for segment in segments {
-            match segment {
-                ReferenceSegment::Literal(text) => {
-                    fact.u32(0);
-                    fact.text(text);
-                }
-                ReferenceSegment::Reference { namespace, key } => {
-                    fact.u32(1);
-                    fact.text(&namespace.to_ascii_lowercase());
-                    fact.text(key);
-                }
+    }
+    prepare_paused_paimon_deployment(
+        values.get("paimon.catalog.type").map(String::as_str),
+        values.get("warehouse").map(String::as_str),
+    )?;
+    if !projection_only(&values) {
+        for key in [
+            "fs.s3.enabled",
+            "s3.endpoint",
+            "s3.region",
+            "s3.aws-access-key",
+            "s3.aws-secret-key",
+        ] {
+            if !values.contains_key(key) {
+                bail!("Missing Paimon property {key}");
             }
         }
+        for key in ["fs.s3.enabled", "fs.cache.enabled", "s3.path-style-access"] {
+            if let Some(text) = values.get(key)
+                && matches!(
+                    References::scan(text).shape(),
+                    super::references::ReferenceShape::Literal
+                )
+            {
+                paimon_flag(&values, key)?;
+            }
+        }
+    }
+    Ok((values, reports))
+}
+
+fn projection_only(values: &BTreeMap<String, String>) -> bool {
+    values.len() == 2
+        && values.get("warehouse").is_some_and(|value| {
+            value.starts_with("file:")
+                || matches!(
+                    References::scan(value).shape(),
+                    super::references::ReferenceShape::Whole
+                )
+        })
+}
+
+fn is_paimon_secret(key: &str) -> bool {
+    matches!(key, "s3.aws-access-key" | "s3.aws-secret-key")
+}
+
+fn paimon_flag(values: &BTreeMap<String, String>, key: &str) -> Result<bool> {
+    match values.get(key).map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("true") => Ok(true),
+        Some("false") | None if key != "fs.s3.enabled" => Ok(false),
+        _ => bail!("Invalid or disabled Paimon property {key}"),
+    }
+}
+
+fn prepare_paimon(
+    name: CatalogName,
+    mut values: BTreeMap<String, String>,
+    has_disk: bool,
+    namespaces: &EnvNamespaces,
+    lookup: &mut impl FnMut(&str) -> Option<OsString>,
+) -> Result<PreparedRoleCatalog> {
+    let mut configuration = prepare_paused_paimon_deployment(
+        values.get("paimon.catalog.type").map(String::as_str),
+        values.get("warehouse").map(String::as_str),
+    )?;
+    let mut fact = CanonicalFactWriter::new("novarocks.catalog.static.paimon", 2);
+    fact.text("filesystem");
+    if projection_only(&values) {
+        fact.text("projection");
+        fact.text(configuration.warehouse());
+    } else {
+        for (key, value) in &mut values {
+            if !is_paimon_secret(key) {
+                *value = References::scan(value)
+                    .resolve(namespaces, lookup)
+                    .map_err(|_| anyhow!("Cannot resolve Paimon property {key}"))?
+                    .into_owned();
+            }
+        }
+        paimon_flag(&values, "fs.s3.enabled")?;
+        let cache = paimon_flag(&values, "fs.cache.enabled")?;
+        let path_style = paimon_flag(&values, "s3.path-style-access")?;
+        if cache && !has_disk {
+            bail!("Paimon fs.cache.enabled requires an alluxio manager");
+        }
+        let mut secret = |key: &str| -> Result<novarocks_fs::SecretValue> {
+            let text = References::scan(&values[key])
+                .resolve(namespaces, lookup)
+                .map_err(|_| anyhow!("Cannot resolve Paimon property {key}"))?;
+            Ok(novarocks_fs::SecretValue::new(text.into_owned()))
+        };
+        let storage = novarocks_paimon::access::Storage::new(
+            &values["warehouse"],
+            &values["s3.endpoint"],
+            &values["s3.region"],
+            path_style,
+            secret("s3.aws-access-key")?,
+            secret("s3.aws-secret-key")?,
+            cache,
+        )
+        .map_err(|_| anyhow!("Invalid Paimon S3 warehouse, endpoint, region or credential pair"))?;
+        fact.text("s3");
+        fact.text(storage.warehouse());
+        fact.text(storage.endpoint());
+        fact.text(&values["s3.region"]);
+        fact.u32(u32::from(path_style));
+        fact.u32(u32::from(cache));
+        configuration = configuration.with_storage(storage);
     }
     let handle = CatalogHandle::new(
         name,
         CatalogVersion::from_bytes(Sha256::digest(fact.finish()).into()),
     );
-    let text = |key| {
-        properties
-            .get(key)
-            .and_then(|item| std::str::from_utf8(&item.value).ok())
-    };
-    let configuration = prepare_paused_paimon_deployment(
-        text(novarocks_paimon::role_binding::PAIMON_CATALOG_TYPE_KEY),
-        text(novarocks_paimon::role_binding::PAIMON_WAREHOUSE_KEY),
-    )?;
-    Ok((
-        PreparedRoleCatalog::PausedPaimon {
-            handle,
-            configuration,
-        },
-        reports,
-    ))
+    Ok(PreparedRoleCatalog::PausedPaimon {
+        handle,
+        configuration,
+    })
 }
 
 #[cfg(test)]
