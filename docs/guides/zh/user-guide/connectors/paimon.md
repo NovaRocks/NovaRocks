@@ -55,9 +55,9 @@ FE 只接受已识别的 Paimon 输入与输出格式组合，从登记的存储
 在表名后使用以下选择器。示例中的快照号和标签需要由外部写入端保留。
 
 ```sql
-SELECT * FROM paimon.fixture.orders FOR VERSION AS OF 17;
-SELECT * FROM paimon.fixture.orders FOR VERSION AS OF 'release_1';
-SELECT * FROM paimon.fixture.orders FOR TIMESTAMP AS OF TIMESTAMP '2026-12-31 12:00:00.123 UTC';
+SELECT * FROM paimon_prod.fixture.orders FOR VERSION AS OF 17;
+SELECT * FROM paimon_prod.fixture.orders FOR VERSION AS OF 'release_1';
+SELECT * FROM paimon_prod.fixture.orders FOR TIMESTAMP AS OF TIMESTAMP '2026-12-31 12:00:00.123 UTC';
 ```
 
 整数表示正快照号，带引号的数字仍表示标签。时间向下取整到毫秒。只接受主分支上与分支名无冲突的普通标签。历史查询使用对应快照的字段名。改名后即使快照号未变，历史字段也可能与当前定义不同。找不到历史版本会报错。暂不支持切换分支、物化视图专用准备路径中的历史查询或 `$schemas`、`$snapshots`、`$partitions`、`$files` 系统表。实际外部数据的历史查询验证为 NOT_RUN。
@@ -87,3 +87,17 @@ ORDER BY id LIMIT 2;
 ## 验证范围
 
 `paimon` SQL 套件和 Paimon System 场景需要显式选择及独立发布的参考数据。默认 CI 不准备 Spark 样本。真实集群上的缓存命中、跨快照读取和故障恢复需另行验收。
+
+### 首次查询与排查
+
+以下示例假定已将目录指向独立发布的参考仓库。预期只有一行 `(10, 'snappy')`。该结果来自夹具定义，实际外部查询为 NOT_RUN。
+
+```sql
+SELECT id, value FROM paimon_prod.fixture.append_snappy ORDER BY id;
+```
+
+找不到表时，先核对目录类型、库名和仓库前缀。访问失败时分别检查 FE 和每个 BE 的端点、区域及读取授权。历史版本缺失时检查写入端的保留策略。遇到不支持的类型或表选项，需按当前 SDK 的读取能力选择数据，服务不会自动切换到 Java 读者。
+
+FE 先由 SDK 生成完整分片计划，再分批交付。RPC 批次大小不能限定完整计划的峰值。大清单、宽列及长主键合并流的容量上限尚未实测。生产部署前请独立验证并发负载、缓存冷读与重读、取消后内存回落和故障恢复。
+
+临时源码的差异与退出条件见仓库中的 `vendor/paimon-0.6.0/PATCH.md` 和 `vendor/paimon-mosaic-core-0.3.0/PATCH.md`。升级时按 `tests/system-test-runner/README.md` 的读取专项复验，并对照 `tests/sql/correctness/paimon` 中的八项参考答案。

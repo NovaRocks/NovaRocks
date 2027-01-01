@@ -138,7 +138,7 @@ impl Scenario for Metastore {
             ("hms_named", Some("eu")),
             ("hms_unknown", Some("not_registered")),
         ] {
-            let mut catalog = dormant_paimon_catalog(
+            let mut catalog = static_paimon_catalog(
                 name,
                 &input.warehouse,
                 &input.endpoint,
@@ -159,7 +159,7 @@ impl Scenario for Metastore {
             }
             catalogs.push(catalog);
         }
-        catalogs.push(dormant_paimon_catalog(
+        catalogs.push(static_paimon_catalog(
             "file_control",
             &format!("{}/imports", input.warehouse),
             &input.endpoint,
