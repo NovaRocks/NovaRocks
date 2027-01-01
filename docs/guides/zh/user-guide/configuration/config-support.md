@@ -199,6 +199,8 @@
 | `hive.parquet.max-read-block-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.parquet.max-split-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum size of a splittable Hive Parquet range |
 | `hive.parquet.optimized-writer.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
+| `hive.parquet.time-zone` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Time zone for legacy INT96 and UTC-adjusted Parquet timestamps |
+| `hive.parquet.use-column-names` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Match Parquet columns by name. When disabled, top-level columns use file order |
 | `hive.parquet.writer.block-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.parquet.writer.page-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.partition-projection-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Enable AWS Athena partition projection |

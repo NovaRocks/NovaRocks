@@ -1,5 +1,5 @@
 ---
-id: ADR-0495
+id: ADR-0496
 title: "Read Hive scalars before partition coercion"
 domain: [provider-spi]
 status: active

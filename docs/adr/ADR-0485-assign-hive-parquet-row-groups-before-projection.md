@@ -42,7 +42,7 @@ code-anchors:
 
 ## 接受的妥协（诚实记录）
 
-同一文件的多个范围可能各读一次 Footer。普通目录的列举与读取之间没有表级快照，文件替换可能导致读取失败或观察到不同版本。标量类型演进、文件缺列和时间解释见 [ADR-0495](ADR-0495-read-hive-scalars-before-partition-coercion.md)。
+同一文件的多个范围可能各读一次 Footer。普通目录的列举与读取之间没有表级快照，文件替换可能导致读取失败或观察到不同版本。标量类型演进、文件缺列和时间解释见 [ADR-0496](ADR-0496-read-hive-scalars-before-partition-coercion.md)。
 
 ## 何时重新评估
 
