@@ -24,6 +24,7 @@ fn a_merge_source_order_follows_the_statement_setting() {
         let settings = super::super::async_preparation::change_stream_settings(
             &novarocks_sql::compiler::SessionOptimizerSettings {
                 skip_redundant_sort: Some(skip),
+                optimize_top_n_ranking: Some(!skip),
                 rewrite_filtering_semi_join_to_inner_join: Some(!skip),
                 join_max_broadcast_table_size_bytes: Some(4096),
                 enable_global_runtime_filter: Some(true),
@@ -31,6 +32,7 @@ fn a_merge_source_order_follows_the_statement_setting() {
             },
         );
         assert_eq!(settings.skip_redundant_sort, Some(skip));
+        assert_eq!(settings.optimize_top_n_ranking, Some(!skip));
         assert_eq!(
             settings.rewrite_filtering_semi_join_to_inner_join,
             Some(!skip)

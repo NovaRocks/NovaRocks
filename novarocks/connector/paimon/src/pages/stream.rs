@@ -101,7 +101,7 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
                         .unwrap_or(usize::MAX),
                 );
         let state = self.resources.reserve_reader_state(bytes as u64)?;
-        let columns = t.columns()?;
+        let columns = t.inputs()?;
         let output = t.keys()?;
         if output.iter().ne(keys.iter().map(Assignment::column)) {
             return Err(invalid());

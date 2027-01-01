@@ -23,7 +23,6 @@ use crate::{
     schema::PaimonDataType as Type,
 };
 use novarocks_connector_types::{ConnectorError as Error, ConnectorErrorKind};
-use paimon::spec::DataType;
 
 pub(crate) fn unsupported() -> Error {
     Error::new(
@@ -33,20 +32,12 @@ pub(crate) fn unsupported() -> Error {
 }
 
 pub(crate) fn admit_split(unit: &paimon::DataSplit) -> Result<(), Error> {
+    // Keep SDK order and all positional metadata, including null DV slots.
     if unit.is_streaming()
-        || unit.row_ranges().is_some()
-        || unit.scores().is_some()
         || unit
-            .data_deletion_files()
-            .unwrap_or_default()
+            .data_files()
             .iter()
-            .any(Option::is_some)
-        || unit.data_files().iter().any(|file| {
-            !file.file_name.ends_with(".parquet")
-                || file.delete_row_count.unwrap_or(0) != 0
-                || file.write_cols.is_some()
-                || file.external_path.is_some()
-        })
+            .any(|file| file.external_path.is_some())
     {
         return Err(unsupported());
     }
@@ -61,16 +52,6 @@ pub(crate) fn count() -> Result<Key, Error> {
 impl Table {
     pub(crate) fn columns(&self) -> Result<Vec<Key>, Error> {
         let s = &self.recipe.schema;
-        if !s.primary_keys().is_empty()
-            || s.core_options().file_format() != "parquet"
-            || s.options().iter().any(|(name, value)| match name.as_str() {
-                "deletion-vectors.enabled" => !value.eq_ignore_ascii_case("false"),
-                "primary-key" | "merge-engine" | "sequence.field" | "changelog-producer" => true,
-                _ => name.ends_with(".aggregate-function"),
-            })
-        {
-            return Err(unsupported());
-        }
         s.fields()
             .iter()
             .enumerate()
@@ -78,13 +59,7 @@ impl Table {
                 if f.id() == i32::MAX || f.name().eq_ignore_ascii_case(COUNT) {
                     return Err(unsupported());
                 }
-                let ty = match f.data_type() {
-                    DataType::Int(_) => Type::Int32,
-                    DataType::BigInt(_) => Type::Int64,
-                    DataType::VarChar(_) => Type::Utf8,
-                    DataType::Date(_) => Type::Date32,
-                    _ => return Err(unsupported()),
-                };
+                let ty = Type::from_sdk(f.data_type())?;
                 Key::try_new(
                     f.id(),
                     f.name(),

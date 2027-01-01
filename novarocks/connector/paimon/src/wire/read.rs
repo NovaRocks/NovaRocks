@@ -169,7 +169,7 @@ impl ConnectorPrivateDecoder<PaimonColumn> for PaimonReadWireCodec {
 // patchset in ADR-0483. A change to SDK serde, features or patches requires
 // a representation review and new replay fixtures before rollout.
 const SDK: &str =
-    "paimon/4d3cabb89e9c1a2c67ead080b6ba1c1e708d5c6b/no-default/arrow60/adr0483-v1/json1";
+    "paimon/4d3cabb89e9c1a2c67ead080b6ba1c1e708d5c6b/no-default/arrow60/adr0483-v1/json2";
 const VIEW: u32 = 1;
 const SPLIT: u32 = 2;
 static PORTABLE: StrictSchema = StrictSchema {
@@ -182,7 +182,7 @@ static PORTABLE: StrictSchema = StrictSchema {
 fn pack(kind: u32, id: [u8; 32], body: &[u8]) -> Bytes {
     dto::PaimonSdkPayload {
         kind,
-        revision: 2,
+        revision: 3,
         representation: SDK.into(),
         recipe_id: id.to_vec(),
         body: body.to_owned(),
@@ -198,7 +198,7 @@ fn unpack(
 ) -> Result<([u8; 32], Bytes), ConnectorCodecError> {
     let name = PORTABLE.name;
     let raw = decode_strict_root::<dto::PaimonSdkPayload>(payload, context, &PORTABLE)?;
-    if raw.kind != kind || raw.revision != 2 || raw.representation != SDK || raw.body.is_empty() {
+    if raw.kind != kind || raw.revision != 3 || raw.representation != SDK || raw.body.is_empty() {
         return Err(invalid(name, "incompatible Paimon SDK representation"));
     }
     let id = fixed_32(&raw.recipe_id, name)?;

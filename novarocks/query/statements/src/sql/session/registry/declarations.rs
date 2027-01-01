@@ -364,6 +364,16 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
+        "optimize_top_n_ranking",
+        Boolean,
+        Some(V::Boolean(baseline.optimize_top_n_ranking)),
+        "Use top N ranking optimization",
+        Any,
+        |state, value| {
+            state.optimizer_settings.optimize_top_n_ranking = Some(*value);
+        }
+    );
+    declaration!(
         "rewrite_filtering_semi_join_to_inner_join",
         Boolean,
         Some(V::Boolean(baseline.rewrite_filtering_semi_join)),
@@ -598,6 +608,10 @@ pub(super) fn system_declarations(
             "skip_redundant_sort" => {
                 property.default_visibility = baseline.skip_redundant_sort_visibility;
                 property.default_source = Source::Deployment("optimizer.skip-redundant-sort");
+            }
+            "optimize_top_n_ranking" => {
+                property.default_visibility = baseline.optimize_top_n_ranking_visibility;
+                property.default_source = Source::Deployment("optimizer.optimize-top-n-ranking");
             }
             "enable_dynamic_filtering" => {
                 property.default_visibility = baseline.enable_dynamic_filtering_visibility;

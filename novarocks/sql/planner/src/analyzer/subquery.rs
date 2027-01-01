@@ -146,11 +146,18 @@ impl AnalyzerContext<'_> {
         scope: &AnalyzerScope,
         kind: SubqueryKind,
         operand: Option<(&ast::Expr, TypedExpr)>,
+        subquery_span: Span,
         origin: Span,
     ) -> Result<TypedExpr, AnalyzeError> {
         let child = self.nested_context(Some(std::rc::Rc::new(scope.clone())));
         let reads_before = child.cte_registry.borrow().correlated_reads.len();
         let mut inner = child.analyze_query(query)?;
+        let definition_reads = child
+            .cte_registry
+            .borrow()
+            .new_definition_reads(&self.cte_registry.borrow())
+            .filter(|id| scope.contains_column_id(*id))
+            .collect();
         let mut outer_columns = child.enclosing_reads(&inner);
         {
             // A WITH query is planned where this subquery reads it, so its
@@ -254,6 +261,8 @@ impl AnalyzerContext<'_> {
         };
         self.collected_subqueries.borrow_mut().push(SubqueryInfo {
             id,
+            subquery_span,
+            definition_reads,
             subquery: ast::AstBox::new(query.clone()),
             in_expr,
             bound: Box::new(BoundSubquery {
@@ -576,7 +585,7 @@ fn conditional(condition: TypedExpr, value: TypedExpr, otherwise: TypedExpr) -> 
     }
 }
 
-fn connective(op: BooleanOp, left: TypedExpr, right: TypedExpr) -> TypedExpr {
+pub(super) fn connective(op: BooleanOp, left: TypedExpr, right: TypedExpr) -> TypedExpr {
     TypedExpr {
         value_type: FunctionValueType::new(
             DataType::Boolean,

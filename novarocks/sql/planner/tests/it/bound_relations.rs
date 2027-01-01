@@ -127,7 +127,7 @@ fn bind(
     session.current_catalog = Some("ice".into());
     session.optimizer_settings = optimizer_settings;
     let request = crate::fixtures::plan_request(
-        installed![Value, Collection],
+        installed![Value, Collection, Window],
         SqlStatementInput::parsed_query(parse_query(sql)),
         SqlCompileIntent::Query,
         session,
@@ -528,5 +528,48 @@ fn a_row_pattern_reports_every_column_it_reads() {
         let orders = relations.iter().find_map(|read| read.relation()).unwrap();
         assert_eq!(orders.columns.contains("x"), reads, "{sql}");
         let _ = plan(compilation);
+    }
+}
+
+#[test]
+fn nearest_discovers_the_candidate_and_each_predicate_in_its_cte_scope() {
+    for (sql, ordinary) in [
+        (
+            "SELECT 1 FROM (VALUES 1) t(k) CROSS JOIN NEAREST (FROM orders q MATCH q.x <= t.k)",
+            true,
+        ),
+        (
+            "SELECT 1 FROM (VALUES 1) t(k) CROSS JOIN NEAREST (FROM (VALUES 2) q(x) WHERE q.x = (SELECT x FROM orders) MATCH q.x <= t.k)",
+            true,
+        ),
+        (
+            "SELECT 1 FROM (VALUES 1) t(k) CROSS JOIN NEAREST (FROM (VALUES 2) q(x) MATCH q.x <= (SELECT x FROM orders))",
+            true,
+        ),
+        (
+            "WITH orders(x) AS (VALUES 1) SELECT best.y FROM (VALUES 1) t(k) LEFT JOIN NEAREST (FROM orders q WHERE q.x = (SELECT x FROM orders) MATCH q.x <= t.k) best(y) ON (TRUE)",
+            false,
+        ),
+        (
+            "WITH orders(x) AS (VALUES 1) SELECT best.y FROM (VALUES 1) t(k) LEFT JOIN NEAREST (FROM orders q MATCH q.x <= (SELECT x FROM ice.db.orders)) best(y) ON TRUE",
+            true,
+        ),
+    ] {
+        let compilation =
+            bind(sql, Default::default()).unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+        assert_eq!(
+            compilation.bound_query().unwrap().reads_ordinary_table(),
+            ordinary,
+            "{sql}"
+        );
+        let SqlNeedBatch::RelationAccess { relations, .. } = compilation.needs() else {
+            panic!("expected access checks before planning {sql}");
+        };
+        let reads_orders = relations.iter().any(|record| {
+            record
+                .relation()
+                .is_some_and(|r| r.relation.table == "orders" && r.columns.contains("x"))
+        });
+        assert_eq!(reads_orders, ordinary, "{sql}");
     }
 }
