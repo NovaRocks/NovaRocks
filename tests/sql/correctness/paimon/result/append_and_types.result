@@ -19,11 +19,16 @@ west	3	w3
 
 -- query 3
 -- legacy
-id	c_decimal	c_binary_hex	c_date	c_timestamp
-1	12345678901234567890123456789.123456789	00FF10	2024-02-29	2024-02-29 12:34:56.123456
-2	NULL	NULL	NULL	NULL
+id	name
+1	before-a
+2	before-b
 
 -- query 4
 -- legacy
 row_count
 0
+
+-- query 5
+-- legacy
+rows_seen	non_null
+4	3
