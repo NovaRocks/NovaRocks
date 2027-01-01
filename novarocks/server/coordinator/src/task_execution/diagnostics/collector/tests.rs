@@ -275,6 +275,7 @@ impl Running {
             snapshot,
             rollup,
             split: split_source,
+            scans: None,
         });
         Self {
             origin,

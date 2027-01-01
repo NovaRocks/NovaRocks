@@ -108,6 +108,68 @@ async fn a_filter_that_arrives_later_prunes_files_only() {
 }
 
 #[tokio::test]
+async fn the_first_filter_also_tests_the_partition_of_each_file() {
+    use crate::iceberg::spec::{Datum, Literal, PrimitiveLiteral, Struct, Transform};
+    let transform = Transform::Bucket(8);
+    let function = crate::iceberg::transform::create_transform_function(&transform).unwrap();
+    let bucket = |region: &str| {
+        let value = function
+            .transform_literal(&Datum::string(region))
+            .unwrap()
+            .unwrap();
+        let PrimitiveLiteral::Int(bucket) = value.literal() else {
+            panic!("a bucket is an int")
+        };
+        *bucket
+    };
+    let other = ('b'..='z')
+        .map(String::from)
+        .find(|other| bucket(other) != bucket("a"))
+        .unwrap();
+    // One manifest covers both buckets, so only the files differ.
+    let files = ["a", other.as_str()]
+        .map(|region| {
+            let partition = Struct::from_iter([Some(Literal::int(bucket(region)))]);
+            let file = file(region, DataContentType::Data, partition).build();
+            (file.unwrap(), 5)
+        })
+        .to_vec();
+    let schema = regions(&["a"])
+        .await
+        .0
+        .metadata()
+        .current_schema()
+        .as_ref()
+        .clone();
+    let table = crate::read_snapshot::tests::table_with_schema_and_delete_spec(
+        vec![files],
+        None,
+        true,
+        false,
+        schema,
+        transform,
+    )
+    .await;
+    let jobs = jobs(2);
+    let stop = StopSource::new();
+    let filter = Filter::new(region_is(&table, &["a"]), true);
+
+    let mut source = filtered(&table, &jobs).open(&table, &request(&stop));
+    assert_eq!(drain(&mut source, &filter).await, ["a"]);
+    let profile = source.profile_snapshot();
+    assert_eq!((profile.files_considered, profile.files_pruned), (2, 1));
+    close(&mut source).await;
+
+    // Files carry no region statistics that a later filter could use.
+    let mut source = filtered(&table, &jobs).open(&table, &request(&stop));
+    assert!(poll(&mut source, &Filter::all_complete()).is_pending());
+    let mut expected = vec!["a".to_owned(), other.clone()];
+    expected.sort();
+    assert_eq!(drain(&mut source, &filter).await, expected);
+    close(&mut source).await;
+}
+
+#[tokio::test]
 async fn the_static_predicate_skips_manifests_only_where_the_read_allows_it() {
     let jobs = jobs(3);
     for (prunes_statically, read, pruned) in [(true, 1, 2), (false, 3, 0)] {

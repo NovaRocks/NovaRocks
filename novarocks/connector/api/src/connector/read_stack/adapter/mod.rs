@@ -60,8 +60,8 @@ use super::runtime::{
 use super::{
     Assignment, BoundsMatch, ColumnHandle, ColumnValueBounds, ConnectorMvTargetPartitionSelection,
     ConnectorReadPublicSchema, ConnectorSession, ConnectorSplit, ConnectorSplitBatch,
-    DynamicFilter, DynamicFilterSnapshot, PageSourceMetrics, SchemaTableName, SourcePage,
-    SystemTableUnitHint,
+    DynamicFilter, DynamicFilterSnapshot, DynamicFilterTargets, PageSourceMetrics, SchemaTableName,
+    SourcePage, SystemTableUnitHint,
 };
 use crate::connector::{
     ConnectorError, ConnectorExecutionResources, ConnectorPinnedFileSet, ConnectorRequestContext,
@@ -511,12 +511,9 @@ pub trait TypedConnectorSplitSource<P: TypedConnectorReadRuntime>: Send {
         super::SplitSourceProfile::default()
     }
 
-    fn initial_dynamic_filter_wait_request(&self) -> std::time::Duration {
-        std::time::Duration::ZERO
-    }
-    /// Applied only when the coordinator has no explicit override.
-    fn default_initial_wait_cap(&self) -> Option<std::time::Duration> {
-        Some(std::time::Duration::from_secs(1))
+    /// See [`super::runtime::ConnectorSplitSource::dynamic_filter_targets`].
+    fn dynamic_filter_targets(&self) -> DynamicFilterTargets<P::Column> {
+        DynamicFilterTargets::none()
     }
 
     fn next_batch(
@@ -850,16 +847,6 @@ impl<P: TypedConnectorReadRuntime> ReadRuntimeAdapter<P> {
                     assignment.value_type(),
                 )
             })
-            .collect()
-    }
-
-    fn typed_columns(
-        &self,
-        columns: &BTreeSet<ConnectorReadColumnHandle>,
-    ) -> Result<BTreeSet<P::Column>, ConnectorError> {
-        columns
-            .iter()
-            .map(|column| self.column(column).cloned())
             .collect()
     }
 
@@ -1486,25 +1473,40 @@ impl<P: TypedConnectorSplitManager> ConnectorSplitManager for ReadRuntimeAdapter
             adapter.table(&table)?;
             let table =
                 super::runtime::shared_table_value::<P::Table>(&table).ok_or_else(type_error)?;
+            let typed_filter_columns = dynamic_filter_columns
+                .into_iter()
+                .map(|column| Ok((adapter.column(&column)?.clone(), column)))
+                .collect::<Result<Vec<_>, ConnectorError>>()?;
             let request = TypedConnectorSplitOpenRequest::<P> {
                 session,
                 table,
                 columns: adapter.typed_assignments(&columns)?,
-                dynamic_filter_columns: adapter.typed_columns(&dynamic_filter_columns)?,
+                dynamic_filter_columns: typed_filter_columns
+                    .iter()
+                    .map(|(typed, _)| typed.clone())
+                    .collect(),
                 constraint: adapter.typed_constraint(&constraint)?,
                 preparation,
             };
-            Arc::clone(&adapter.connector).begin_get_splits(request, original_owner)
+            let source =
+                Arc::clone(&adapter.connector).begin_get_splits(request, original_owner)?;
+            Ok((source, typed_filter_columns))
         })();
         Box::pin(async move {
-            let source = opening?.await?;
-            Ok(Box::new(AdapterSplitSource { source, adapter }) as Box<dyn ConnectorSplitSource>)
+            let (source, dynamic_filter_columns) = opening?;
+            Ok(Box::new(AdapterSplitSource {
+                source: source.await?,
+                dynamic_filter_columns,
+                adapter,
+            }) as Box<dyn ConnectorSplitSource>)
         })
     }
 }
 
 struct AdapterSplitSource<P: TypedConnectorReadRuntime> {
     source: Box<dyn TypedConnectorSplitSource<P>>,
+    /// The columns this source was opened with, next to their handles.
+    dynamic_filter_columns: Vec<(P::Column, ConnectorReadColumnHandle)>,
     adapter: ReadRuntimeAdapter<P>,
 }
 
@@ -1528,11 +1530,17 @@ impl<P: TypedConnectorReadRuntime> ConnectorSplitSource for AdapterSplitSource<P
         self.source.profile_snapshot()
     }
 
-    fn initial_dynamic_filter_wait_request(&self) -> std::time::Duration {
-        self.source.initial_dynamic_filter_wait_request()
-    }
-    fn default_initial_wait_cap(&self) -> Option<std::time::Duration> {
-        self.source.default_initial_wait_cap()
+    fn dynamic_filter_targets(&self) -> DynamicFilterTargets<ConnectorReadColumnHandle> {
+        let DynamicFilterTargets { columns, wait } = self.source.dynamic_filter_targets();
+        DynamicFilterTargets {
+            columns: self
+                .dynamic_filter_columns
+                .iter()
+                .filter(|(typed, _)| columns.contains(typed))
+                .map(|(_, column)| column.clone())
+                .collect(),
+            wait,
+        }
     }
 
     fn next_batch(

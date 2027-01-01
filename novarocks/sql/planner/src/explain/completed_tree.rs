@@ -641,12 +641,11 @@ impl<'a> TreeContext<'a> {
             ))?;
             for consumer in filter.consumers.iter() {
                 out.push(format_args!(
-                    "    consumer binding {}, fragment = {}, node = {}, expr = ({}), activation = {}",
+                    "    consumer binding {}, fragment = {}, node = {}, expr = ({})",
                     filter.id.get(),
                     self.numbers[consumer.endpoint.fragment],
                     self.display_id(consumer.endpoint.fragment, consumer.endpoint.node),
-                    self.endpoint_text(&consumer.endpoint),
-                    activation_text(&consumer.activation)
+                    self.endpoint_text(&consumer.endpoint)
                 ))?;
             }
         }
@@ -1835,27 +1834,6 @@ impl TreeContext<'_> {
         }
         Ok(())
     }
-}
-
-/// When a consumer starts reading through a filter.
-fn activation_text(
-    activation: &novarocks_physical_plan::RuntimeFilterConsumerActivation,
-) -> impl Display + '_ {
-    use novarocks_physical_plan::{LateApplyGranularity, RuntimeFilterConsumerActivation};
-    text(move |f| match activation {
-        RuntimeFilterConsumerActivation::BlockingSnapshot => f.write_str("BlockingSnapshot"),
-        RuntimeFilterConsumerActivation::NonBlockingLive { late_apply }
-        | RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete { late_apply } => {
-            let granularity = match late_apply {
-                LateApplyGranularity::Row => "Row",
-                LateApplyGranularity::Batch => "Batch",
-                LateApplyGranularity::RowGroup => "RowGroup",
-                LateApplyGranularity::Split => "Split",
-                LateApplyGranularity::File => "File",
-            };
-            write!(f, "NonBlockingLive({granularity})")
-        }
-    })
 }
 
 fn join_kind_text(kind: novarocks_physical_plan::JoinKind, membership: bool) -> &'static str {

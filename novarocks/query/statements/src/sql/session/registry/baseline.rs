@@ -16,7 +16,7 @@
 // under the License.
 
 //! The FE's typed deployment input for new sessions and RESET.
-use super::super::ClusterMemoryLimits;
+use super::super::{ClusterMemoryLimits, ExecutionPolicy};
 use super::*;
 use crate::statement_workers::WorkerWaitPolicy;
 use novarocks_sql::compiler::{
@@ -42,6 +42,8 @@ pub struct SessionPropertyBaseline {
     pub(super) hide_inaccessible_columns_visibility: SessionPropertyDefaultVisibility,
     pub(super) max_recursion_depth: i32,
     pub(super) enable_dynamic_filtering: bool,
+    pub(super) execution_policy: Arc<str>,
+    pub(super) execution_policy_visibility: SessionPropertyDefaultVisibility,
     pub(super) distributed_sort: bool,
     pub(super) distributed_sort_visibility: SessionPropertyDefaultVisibility,
     pub(super) skip_redundant_sort: bool,
@@ -107,6 +109,8 @@ impl SessionPropertyBaseline {
             hide_inaccessible_columns_visibility: SessionPropertyDefaultVisibility::Public,
             max_recursion_depth,
             enable_dynamic_filtering,
+            execution_policy: ExecutionPolicy::DEFAULT_NAME.into(),
+            execution_policy_visibility: SessionPropertyDefaultVisibility::Public,
             distributed_sort: true,
             distributed_sort_visibility: SessionPropertyDefaultVisibility::Public,
             skip_redundant_sort: true,
@@ -137,6 +141,16 @@ impl SessionPropertyBaseline {
     ) -> Self {
         self.hide_inaccessible_columns = value;
         self.hide_inaccessible_columns_visibility = visibility;
+        self
+    }
+
+    pub fn with_execution_policy(
+        mut self,
+        name: &str,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Self {
+        self.execution_policy = name.into();
+        self.execution_policy_visibility = visibility;
         self
     }
 
@@ -285,6 +299,7 @@ impl SessionPropertyBaseline {
 
     pub(in crate::sql::session) fn project_into(&self, state: &mut SessionSqlState) {
         state.execution_settings.coordinator_task_concurrency = self.task_concurrency;
+        state.execution_settings.execution_policy = Some(Arc::clone(&self.execution_policy));
         state.execution_settings.cluster_memory = self.cluster_memory;
         state
             .execution_settings

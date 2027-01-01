@@ -21,9 +21,10 @@
 //! Each endpoint carries its plan-global binding identity. A site's
 //! channel identity is the physical filter ID a frozen dynamic filter names.
 //!
-//! Complete-once membership sites reuse existing hash-join build/probe keys
-//! and blocking or downgraded Batch live consumers. The first monotonic ordered route reuses an
-//! original Partial Aggregate group key and its direct Scan's live Batch key.
+//! Complete-once membership producers reuse existing hash-join build keys, and
+//! their consumers are scans that apply the set from the next batch once it is
+//! complete. The first monotonic ordered route reuses an original Partial
+//! Aggregate group key and its direct Scan's live Batch key.
 //! Every endpoint retains its one original binding requirement. Shapes outside
 //! these installed declarations are refused by name before expressions lower.
 
@@ -33,16 +34,15 @@ use crate::{
     lowering::FragmentCompileError,
 };
 use novarocks_local_program::{
-    BindingRequirement, FilterConsumerActivation, FilterConsumerAtExpr, FilterLateApplyGranularity,
-    FilterMembershipSchema, FilterMembershipSchemaError, FilterNullSemantics,
-    ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId, ProgramRootRef,
-    StaticFilterConsumer, StaticFilterContract, StaticFilterProducer,
+    BindingRequirement, FilterConsumerAtExpr, FilterMembershipSchema, FilterMembershipSchemaError,
+    FilterNullSemantics, ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId,
+    ProgramRootRef, StaticFilterConsumer, StaticFilterContract, StaticFilterProducer,
 };
 use novarocks_physical_plan::{
     FragmentPackage, FragmentRuntimeFilter, FragmentRuntimeFilterConsumer,
-    FragmentRuntimeFilterProducer, LateApplyGranularity, NodeId, NodeKind, RuntimeFilterApplyPoint,
-    RuntimeFilterArtifactCapability, RuntimeFilterConsumerActivation, RuntimeFilterConsumerTarget,
-    RuntimeFilterDomain, RuntimeFilterNullSemantics, RuntimeFilterProducerTarget, ValueType,
+    FragmentRuntimeFilterProducer, NodeId, NodeKind, RuntimeFilterApplyPoint,
+    RuntimeFilterArtifactCapability, RuntimeFilterConsumerTarget, RuntimeFilterDomain,
+    RuntimeFilterNullSemantics, RuntimeFilterProducerTarget, ValueType,
 };
 use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
 use novarocks_scalar_types::{
@@ -85,14 +85,6 @@ fn has_ordered_consumer(
     Ok(false)
 }
 
-struct PlannedJoinConsumer {
-    requirement: NonZeroU32,
-    key_ordinal: usize,
-    key: novarocks_expression_types::RootOrdinal,
-    value: novarocks_physical_plan::ValueId,
-    consumer: StaticFilterConsumer,
-}
-
 /// Every local runtime-filter endpoint of one fragment, admitted and keyed by
 /// its physical node, each node's sites in endpoint order. Lowering takes
 /// each node's sites exactly once.
@@ -102,7 +94,6 @@ pub(crate) struct PlannedRuntimeFilters {
     join_build_presence: BTreeMap<NodeId, (NonZeroU32, StaticFilterProducer)>,
     content_producers: BTreeMap<NodeId, Vec<PlannedProducer>>,
     aggregate_producers: BTreeMap<NodeId, Vec<ordered::PlannedAggregateProducer>>,
-    join_consumers: BTreeMap<NodeId, Vec<PlannedJoinConsumer>>,
     consumers: BTreeMap<NodeId, Vec<PlannedConsumer>>,
 }
 
@@ -118,7 +109,6 @@ pub(crate) struct ScanFilterSites {
 pub(crate) struct JoinFilterSites {
     pub producers: Vec<(usize, StaticFilterProducer)>,
     pub build_presence: Option<StaticFilterProducer>,
-    pub consumers: Vec<(usize, ProgramRootRef, StaticFilterConsumer)>,
     pub requirements: Vec<BindingRequirement>,
 }
 
@@ -155,7 +145,6 @@ impl<H> From<LayoutResourceError> for MembershipCreationFailure<H> {
     }
 }
 
-/// The membership domain admitted by both its contract and activation authors.
 fn membership_domain(
     filter: &FragmentRuntimeFilter,
     node: NodeId,
@@ -168,35 +157,6 @@ fn membership_domain(
         RuntimeFilterNullSemantics::NullSafeEqual => FilterNullSemantics::NullSafeEqual,
     };
     Ok((ty, semantics))
-}
-
-fn membership_activation(
-    filter: &FragmentRuntimeFilter,
-    node: NodeId,
-    activation: RuntimeFilterConsumerActivation,
-    start_unfiltered_feature: &'static str,
-    live_feature: &'static str,
-) -> Result<FilterConsumerActivation, FragmentCompileError> {
-    membership_domain(filter, node)?;
-    match activation {
-        RuntimeFilterConsumerActivation::BlockingSnapshot => {
-            Ok(FilterConsumerActivation::BlockingSnapshot)
-        }
-        RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-            late_apply: LateApplyGranularity::Batch,
-        } => Ok(FilterConsumerActivation::NonBlockingLive {
-            late_apply: FilterLateApplyGranularity::Batch,
-        }),
-        RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-            late_apply: LateApplyGranularity::Row,
-        } => Err(unsupported(node, start_unfiltered_feature)),
-        RuntimeFilterConsumerActivation::NonBlockingLive {
-            late_apply: LateApplyGranularity::Row | LateApplyGranularity::Batch,
-        } => Err(unsupported(node, live_feature)),
-        _ => Err(FragmentCompileError::Invalid(
-            "membership late application requires Row or Batch granularity",
-        )),
-    }
 }
 
 fn membership_capabilities(
@@ -514,9 +474,6 @@ pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
         }
         RuntimeFilterConsumerTarget::ScanField | RuntimeFilterConsumerTarget::ContentDemandScan => {
         }
-        RuntimeFilterConsumerTarget::JoinProbeKey => {
-            return plan_join_consumer(package, filter, bound, planned, factory, work);
-        }
         RuntimeFilterConsumerTarget::AggregateTopNScan => {
             return ordered::plan_consumer(
                 package,
@@ -536,13 +493,6 @@ pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
         )
         .into());
     }
-    let activation = membership_activation(
-        filter,
-        node,
-        consumer.activation,
-        "start-unfiltered runtime-filter consumer activation",
-        "non-blocking live runtime-filter consumer activation",
-    )?;
     membership_capabilities(
         node,
         &consumer.capabilities,
@@ -592,9 +542,8 @@ pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
         .into());
     }
     let requirement = binding_id;
-    let consumer =
-        StaticFilterConsumer::try_new(binding_id.get(), filter.id.get(), activation, contract)
-            .map_err(static_filter)?;
+    let consumer = StaticFilterConsumer::try_new(binding_id.get(), filter.id.get(), contract)
+        .map_err(static_filter)?;
     planned
         .consumers
         .entry(node)
@@ -603,146 +552,6 @@ pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
             requirement,
             ordinal,
             ty,
-            consumer,
-        });
-    work.step()?;
-    Ok(())
-}
-
-fn plan_join_consumer<H, F: ValueSchemaCreationFactory<H>>(
-    package: &FragmentPackage,
-    filter: &FragmentRuntimeFilter,
-    bound: &FragmentRuntimeFilterConsumer,
-    planned: &mut PlannedRuntimeFilters,
-    factory: Option<&F>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), FragmentCreationError<H>> {
-    let fragment = package.fragment();
-    let consumer = &bound.consumer;
-    let binding_id = bound.binding_id;
-    let node = consumer.endpoint.node;
-    // The probe side compares the key its own join builds the filter from.
-    let key_ordinal = match &filter.producer {
-        Some(producer) if producer.endpoint.node == node => match producer.target {
-            RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal } => key_ordinal,
-            _ => {
-                return Err(FragmentCompileError::Invalid(
-                    "join probe consumer has no join build-key producer",
-                )
-                .into());
-            }
-        },
-        _ => {
-            return Err(FragmentCompileError::Invalid(
-                "join probe consumer is not on its producer's join",
-            )
-            .into());
-        }
-    };
-    let join = fragment
-        .nodes()
-        .get(&node)
-        .ok_or(FragmentCompileError::Invalid(
-            "join probe consumer has no join",
-        ))?;
-    let NodeKind::HashJoin {
-        condition,
-        build_side,
-        ..
-    } = &join.kind
-    else {
-        return Err(FragmentCompileError::Invalid(
-            "runtime-filter probe consumer outside a hash join",
-        )
-        .into());
-    };
-    if consumer.apply_point
-        != (RuntimeFilterApplyPoint::NodeInput {
-            input_ordinal: build_side.opposite().input_ordinal(),
-        })
-    {
-        return Err(FragmentCompileError::Invalid(
-            "runtime-filter probe consumer apply point differs from its probe input",
-        )
-        .into());
-    }
-    let activation = membership_activation(
-        filter,
-        node,
-        consumer.activation,
-        "non-blocking join probe-key runtime-filter consumer activation",
-        "non-blocking join probe-key runtime-filter consumer activation",
-    )?;
-    membership_capabilities(
-        node,
-        &consumer.capabilities,
-        "runtime-filter probe consumer capabilities other than membership and empty domain",
-    )?;
-    let (contract, null_semantics) = membership_contract(filter, node, factory, work)?;
-    let key_ordinal =
-        usize::try_from(key_ordinal).map_err(|_| CompileControlError::ResourceExhausted)?;
-    let pair = condition
-        .keys()
-        .get(key_ordinal)
-        .ok_or(FragmentCompileError::Invalid(
-            "join probe consumer names an absent key",
-        ))?;
-    let key = match build_side {
-        novarocks_physical_plan::JoinSide::Left => pair.right,
-        novarocks_physical_plan::JoinSide::Right => pair.left,
-    };
-    let definition = crate::expressions::bound_root(package, node, key)?;
-    // The checked Physical endpoint author requires this exact direct Value.
-    // No expression is inferred from a matching datatype or from SQL text.
-    let Some(value) = definition.kind.input_value() else {
-        return Err(FragmentCompileError::Invalid(
-            "join probe endpoint is not its checked direct value key",
-        )
-        .into());
-    };
-    if consumer.endpoint.values.as_ref() != [value] {
-        return Err(FragmentCompileError::Invalid(
-            "join probe endpoint differs from its equality key",
-        )
-        .into());
-    }
-    if !definition
-        .ty
-        .same_physical_binding_ignoring_root_nullability_observed(
-            contract_type(&contract)?,
-            || work.step(),
-        )?
-    {
-        return Err(FragmentCompileError::Invalid(
-            "runtime-filter probe key type differs from its membership type",
-        )
-        .into());
-    }
-    if null_semantics
-        != if pair.null_safe {
-            FilterNullSemantics::NullSafeEqual
-        } else {
-            FilterNullSemantics::NeverMatches
-        }
-    {
-        return Err(FragmentCompileError::Invalid(
-            "runtime-filter NULL semantics differ from the join probe equality",
-        )
-        .into());
-    }
-    let requirement = binding_id;
-    let consumer =
-        StaticFilterConsumer::try_new(binding_id.get(), filter.id.get(), activation, contract)
-            .map_err(static_filter)?;
-    planned
-        .join_consumers
-        .entry(node)
-        .or_default()
-        .push(PlannedJoinConsumer {
-            requirement,
-            key_ordinal,
-            key,
-            value,
             consumer,
         });
     work.step()?;
@@ -907,16 +716,12 @@ impl PlannedRuntimeFilters {
     pub(crate) fn take_join(
         &mut self,
         join: NodeId,
-        package: &FragmentPackage,
-        planned_join: &crate::join::PlannedJoin,
-        definitions: &crate::expressions::RootMap,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<JoinFilterSites, FragmentCompileError> {
         let planned = self.producers.remove(&join).unwrap_or_default();
         let mut sites = JoinFilterSites {
             producers: Vec::new(),
             build_presence: None,
-            consumers: Vec::new(),
             requirements: Vec::new(),
         };
         if let Some((binding_id, producer)) = self.join_build_presence.remove(&join) {
@@ -938,33 +743,6 @@ impl PlannedRuntimeFilters {
                 .push((producer.key_ordinal, producer.producer));
             work.step()?;
         }
-        let consumers = self.join_consumers.remove(&join).unwrap_or_default();
-        crate::assert_rows::reserve_vec(&mut sites.consumers, consumers.len(), work)?;
-        crate::assert_rows::reserve_vec(&mut sites.requirements, consumers.len(), work)?;
-        let probe = &package.fragment().nodes()[&planned_join.probe];
-        for consumer in consumers {
-            let definition =
-                *definitions
-                    .get(&consumer.key)
-                    .ok_or(FragmentCompileError::Invalid(
-                        "missing lowered probe consumer key",
-                    ))?;
-            let _ordinal = probe
-                .output
-                .columns
-                .iter()
-                .position(|v| *v == consumer.value)
-                .ok_or(FragmentCompileError::Invalid(
-                    "probe consumer value is absent from its probe input",
-                ))?;
-            sites.requirements.push(BindingRequirement::RuntimeFilter {
-                binding_id: consumer.requirement,
-            });
-            sites
-                .consumers
-                .push((consumer.key_ordinal, definition, consumer.consumer));
-            work.step()?;
-        }
         Ok(sites)
     }
 
@@ -975,7 +753,6 @@ impl PlannedRuntimeFilters {
             || !self.join_build_presence.is_empty()
             || !self.producers.is_empty()
             || !self.consumers.is_empty()
-            || !self.join_consumers.is_empty()
         {
             return Err(FragmentCompileError::Invalid(
                 "runtime-filter endpoint has no lowered site",

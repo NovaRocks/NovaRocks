@@ -318,7 +318,6 @@ pub fn test_write_scan_runtime(
         }),
         queues,
         session,
-        Arc::new(|| Ok(None)),
         Arc::new(crate::read_attempt::TaskReadBindingRegistry::new()),
         Arc::new(NoVendedStorage),
         crate::execution_test_support::test_scan_stream_host(),

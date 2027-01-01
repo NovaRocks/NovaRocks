@@ -29,7 +29,7 @@ from unittest.mock import Mock, patch
 
 from aliyun_ci import dev_cloud as cloud, dev_disk, dev_image_binding as binding
 from aliyun_ci.config import validate_config
-from aliyun_ci.dev_task import resume_dev, close_dev, status_dev
+from aliyun_ci.dev_task import resume_dev, close_dev, resize_dev, status_dev
 from aliyun_ci.ports import APIError
 from .test_dev_task import ECS, NOW, Store, config
 
@@ -78,6 +78,14 @@ class Compute(ECS):
                 if self.disk and self.disk['InstanceId'] == params['InstanceId']:
                     self.disk.update(InstanceId='', Status='Available')
                 return reply
+            if action == 'ResizeDisk':
+                self.calls.append((action, params))
+                assert params['Type'] == 'online' and params['DiskId'] == self.disk['DiskId']
+                self.disk['Size'] = params['NewSize']
+                if action in self.lost:
+                    self.lost.remove(action)
+                    raise TimeoutError()
+                return {}
             if action == 'ModifyDiskAttribute':
                 self.calls.append((action, params))
                 assert set(params) == {'DiskId', 'DiskName'} and params['DiskId'] == self.disk['DiskId']
@@ -149,6 +157,73 @@ class DiskTests(unittest.TestCase):
         root = cloud.attempt_root(self.cfg, opening)
         self.assertEqual(cloud.optional(self.oss, root + '/disk.json')['disk_id'], 'd-retained')
         self.assertEqual(cloud.optional(self.oss, root + '/running-disks.json')['disk_id'], 'd-retained')
+
+    def test_resize_retries_only_filesystem_after_lost_response(self):
+        self.allocate('original')
+        opening = self.opening()
+        layout = self.layout(opening)
+        guest = Mock(storage=dict(layout=layout, storage_sha='f' * 40))
+
+        def grow(size=300, disk_id='d-retained'):
+            return resize_dev(self.cfg, self.ecs, self.oss, disk_id=disk_id, size_gib=size,
+                              guest_factory=Mock(return_value=guest), **self.opts)
+
+        with self.assertRaisesRegex(ValueError, 'initialized'):
+            grow()
+        volume = {k: v for k, v in layout.items() if k != 'format_state'}
+        self.oss.put(dev_disk.root(self.cfg, opening) + '/volume.json', cloud.encode(volume), write_once=True)
+        for params in (dict(size=80), dict(disk_id='d-system'), dict(disk_id='d-foreign')):
+            with self.subTest(params=params), self.assertRaises(ValueError):
+                grow(**params)
+        self.assertFalse(self.ecs.calls_for('ResizeDisk'))
+        self.ecs.lost.add('ResizeDisk')
+        with self.assertRaises(TimeoutError):
+            grow()
+        layout.update(size_gib=300, filesystem_bytes=150 * 1024**3)
+        with self.assertRaisesRegex(ValueError, 'filesystem growth'):
+            grow()
+        layout['filesystem_bytes'] = 300 * 1024**3
+        self.assertEqual(grow()['filesystem_bytes'], 300 * 1024**3)
+        request, = self.ecs.calls_for('ResizeDisk')
+        self.assertEqual(request['NewSize'], 300)
+        self.assertFalse(self.ecs.calls_for('StopInstance'))
+
+    def test_growth_keeps_creation_facts_and_uses_live_size_across_handoff(self):
+        machine = self.allocate('initial', data_disk_size_gib=200)
+        opening = self.opening()
+        key = cloud.attempt_root(self.cfg, opening) + '/running-disks.json'
+        original = self.oss.get(key)
+        self.ecs.disk['Size'] = 300
+        self.assertEqual(self.allocate('reconnect'), machine)
+        self.assertEqual(self.allocate('current', data_disk_size_gib=300), machine)
+        self.assertEqual(self.oss.get(key), original)
+        self.assertEqual(self.opening()['work_disk']['Size'], 200)
+        status = status_dev(self.cfg, self.ecs, self.oss, **self.opts)
+        self.assertEqual(status['data_disk_size_gib'], 300)
+        self.assertEqual(status['disk']['size_gib'], 300)
+        with patch.dict(self.ecs.disk, Device='/dev/xvdc'), self.assertRaisesRegex(ValueError, 'attachment'):
+            self.allocate('moved')
+        self.assertEqual(self.finish(opening)['disk']['size_gib'], 300)
+        inherited = self.adopt()
+        self.assertEqual(inherited['work_disk']['Size'], 300)
+        self.assertEqual(inherited['original_volume']['size_gib'], 200)
+        self.launch(inherited)
+        self.assertEqual(len(self.ecs.calls_for('CreateDisk')), 1)
+
+    def test_existing_task_uses_trusted_storage_revision_without_changing_preparation(self):
+        from aliyun_ci import dev_storage
+        with self.assertRaisesRegex(ValueError, 'storage_sha'):
+            validate_config(dict(self.value, storage_sha='HEAD'))
+        identifier = self.allocate('worker')['InstanceId']
+        opening = dict(self.opening(), original_disk_id='d-retained', volume=None)
+        for revision in (None, 'f' * 40):
+            config = validate_config(dict(self.value, storage_sha=revision)) if revision else self.cfg
+            with patch.object(dev_storage.subprocess, 'check_output', return_value=b'# storage') as show:
+                result = dev_storage.prepare_guest(config, self.ecs, opening, identifier, Mock(return_value='{}'))
+            expected = revision or opening['preparation_sha']
+            self.assertEqual(result['storage_sha'], expected)
+            self.assertEqual(show.call_args.args[0][-1], expected + ':tools/ci/aliyun_ci/image/dev-storage.py')
+        self.assertEqual(self.opening()['preparation_sha'], self.cfg['preparation_sha'])
 
     def test_on_demand_is_explicit_scoped_and_checked_against_the_actual_instance(self):
         self.value['launch_overrides']['spot_strategy'] = 'NoSpot'
@@ -315,7 +390,7 @@ class DiskTests(unittest.TestCase):
         first = self.opening()
         self.launch(first)
         self.finish(first)
-        for changes in (dict(ZoneId='cn-beijing-h'), dict(DeleteWithInstance=True), dict(Size=42),
+        for changes in (dict(ZoneId='cn-beijing-h'), dict(DeleteWithInstance=True), dict(Category='cloud_ssd'),
                         dict(Attachments={'Attachment': [{}]}), dict(Tags={}), dict(SourceSnapshotId='s-wrong')):
             with self.subTest(changes=changes), patch.dict(self.ecs.disk, changes), self.assertRaises(ValueError):
                 self.adopt()
@@ -387,8 +462,9 @@ class DiskTests(unittest.TestCase):
         self.ecs = Compute(self.cfg)
         self.allocate('worker', data_disk_size_gib=80)
         self.assertEqual(self.ecs.disk['Size'], 80)
-        with self.assertRaisesRegex(ValueError, 'original attempt'):
-            self.opening(data_disk_size_gib=90)
+        self.allocate('reconnect', data_disk_size_gib=90)
+        self.assertEqual(self.ecs.disk['Size'], 80)
+        self.assertFalse(self.ecs.calls_for('ResizeDisk'))
 
     def test_config_and_template_fail_before_creating_any_resource(self):
         for field, value in [('size_gib', True), ('zone_id', 'cn-other-f'), ('category', 'unknown')]:
@@ -406,7 +482,7 @@ class DiskTests(unittest.TestCase):
     def test_foreign_or_missing_disk_never_causes_replacement(self):
         self.allocate('first')
         original = self.ecs.disk
-        for change in [dict(Size=1), dict(DeleteWithInstance=True), dict(ZoneId='elsewhere'),
+        for change in [dict(PerformanceLevel='PL1'), dict(DeleteWithInstance=True), dict(ZoneId='elsewhere'),
                        dict(InstanceId='i-other'), dict(SourceSnapshotId='s-other'), dict(Tags={}), None]:
             self.ecs.disk = dict(original, **change) if change else None
             with self.subTest(change=change), self.assertRaises(ValueError):
@@ -442,7 +518,9 @@ class DiskTests(unittest.TestCase):
         self.assertEqual(closed['disk']['state'], 'retained')
         with self.assertRaisesRegex(ValueError, 'dev-resume'):
             self.opening()
+        layout['size_gib'] = self.ecs.disk['Size'] = 300
         current = recover()
+        self.assertEqual(current['disk']['size_gib'], 300)
         self.assertEqual(current['previous_instance_id'], first['InstanceId'])
         self.assertNotEqual(first['InstanceId'], current['instance_id'])
         self.assertEqual(current['git_status'], [' M src/main.rs', '?? notes'])

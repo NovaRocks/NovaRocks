@@ -90,11 +90,11 @@ def inventory(ecs, opening, disk_id=None):
             or (disk_id and disk['DiskId'] != disk_id)
             or any(actual.get(k) != v for k, v in desired['tags'].items())
             or disk.get('RegionId') != opening['region'] or disk.get('Type') != 'data'
-            or any(disk.get(k) != desired[k] for k in ('ZoneId', 'Category', 'PerformanceLevel', 'Size'))
+            or any(disk.get(k) != desired[k] for k in ('ZoneId', 'Category', 'PerformanceLevel'))
             or disk.get('DeleteWithInstance') is not False
             or disk.get('SourceSnapshotId')
             or disk.get('SourceDiskId') or disk.get('ImageId')):
-        raise ValueError('work disk identity, source, capacity or retention mismatch')
+        raise ValueError('work disk identity, source or retention mismatch')
     return disk
 
 
@@ -174,12 +174,12 @@ def previous_user(config, ecs, oss, opening, disk_id):
                    or r['archive'] not in ('verified', 'not_run') for r in closed['rounds'])):
         raise ValueError('previous task must finish and close cleanly before disk handoff')
     cloud.confirm_released(config, ecs, previous, closed)
-    if not available(inventory(ecs, previous, disk_id)):
+    detached = inventory(ecs, previous, disk_id)
+    if not available(detached):
         raise ValueError('work disk is no longer detached')
     volume = cloud.optional(oss, root(config, previous) + '/volume.json')
     request = previous['work_disk']
     if (not volume or volume['disk_id'] != disk_id or volume['uuid'] != request['uuid']
-            or volume['size_gib'] != request['Size']
             or any(volume[k] != opening['ssh'][k] for k in ('user', 'home'))):
         raise ValueError('original volume or development account cannot be confirmed')
     if unmounted := closed.get('unmount'):
@@ -197,8 +197,8 @@ def previous_user(config, ecs, oss, opening, disk_id):
             raise ValueError('previous task must finish and close cleanly before disk handoff')
     # Preserve the creator tags as provenance. An existing disk has no creation token here.
     opening.update(handoff_from=dict(task=task, attempt=previous['attempt']), original_volume=volume)
-    return dict(DiskId=disk_id, **{k: request[k] for k in
-                                  ('ZoneId', 'Category', 'PerformanceLevel', 'Size', 'tags', 'uuid')})
+    fields = ('ZoneId', 'Category', 'PerformanceLevel', 'tags', 'uuid')
+    return dict(DiskId=disk_id, Size=detached['Size'], **{k: request[k] for k in fields})
 
 
 def accept_handoff(config, oss, opening):
@@ -309,9 +309,17 @@ def verify_attached(opening, disks, disk_id):
     if (len(disks) != 2 or len(data) != 1 or data[0]['DiskId'] != disk_id
             or data[0]['DeleteWithInstance'] is not False or data[0].get('SourceDiskId') or data[0].get('ImageId')
             or data[0].get('SourceSnapshotId')
-            or any(data[0][k] != desired[k] for k in ('Size', 'Category', 'PerformanceLevel'))):
+            or any(data[0][k] != desired[k] for k in ('Category', 'PerformanceLevel'))):
         raise ValueError('attached volume is not the requested retained work disk')
     return data[0]
+
+
+def attachment_identity(receipt):
+    # Keep the initial observation immutable across online growth. Only the
+    # independent work disk can change size, never the template system disk.
+    work = receipt['disk_id']
+    disks = [dict(row, Size=None) if work and row['DiskId'] == work else row for row in receipt['disks']]
+    return dict(receipt, disks=disks)
 
 
 def name_verified(config, ecs, oss, opening, request, source):
@@ -376,12 +384,12 @@ def disposition(config, ecs, oss, opening):
     if following := successor(config, oss, opening):
         return dict(state='superseded', successor=following, disk_id=saved['disk_id'])
     disk = inventory(ecs, opening, saved['disk_id'])
-    facts = {'disk_id': saved['disk_id'], 'zone_id': opening['work_disk']['ZoneId'], 'size_gib': opening['work_disk']['Size']}
+    facts = {'disk_id': saved['disk_id'], 'zone_id': opening['work_disk']['ZoneId']}
     if not disk:
         return {**facts, 'state': 'missing'}
     state = ('retained' if available(disk) else 'attached'
              if disk.get('InstanceId') and disk['Status'] == 'In_use' else 'unconfirmed')
-    return {**facts, 'state': state, 'delete_with_instance': disk['DeleteWithInstance'],
+    return {**facts, 'size_gib': disk['Size'], 'state': state, 'delete_with_instance': disk['DeleteWithInstance'],
             'status': disk['Status'], 'instance_id': disk.get('InstanceId') or None}
 
 
@@ -436,7 +444,7 @@ def release_compute(config, ecs, oss, opening, identifier, instance, timeline, n
                 break
             if current['Status'] == 'Stopped':
                 before = disposition(config, ecs, oss, opening)
-                if before != disk:
+                if dict(before, size_gib=None) != dict(disk, size_gib=None):
                     raise ValueError('work disk changed before instance release')
                 delete_exact(config, ecs, identifier, opening['tags'], now=now, sleep=sleep, force=False)
                 break

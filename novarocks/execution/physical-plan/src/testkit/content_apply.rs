@@ -296,7 +296,6 @@ pub fn runtime_filter_content_apply_fixture() -> (Fragment, RuntimeFilter) {
                 values: spec.target_content.clone(),
             },
             apply_point: RuntimeFilterApplyPoint::ScanSource,
-            activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
             capabilities: Box::new([
                 RuntimeFilterArtifactCapability::Membership,
                 RuntimeFilterArtifactCapability::EmptyDomain,

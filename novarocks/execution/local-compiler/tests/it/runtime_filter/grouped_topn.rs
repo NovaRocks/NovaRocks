@@ -321,9 +321,7 @@ pub(crate) fn ordered_scan_package(
 
 #[test]
 fn ordered_topn_compiler_installs_exact_existing_roots_bindings_and_complete_types() {
-    use novarocks_local_program::{
-        FilterLateApplyGranularity, FilterNullOrder, FilterSortDirection,
-    };
+    use novarocks_local_program::{FilterNullOrder, FilterSortDirection};
     for nullable in [false, true] {
         for direction in [SortDirection::Ascending, SortDirection::Descending] {
             for null_ordering in [NullOrdering::First, NullOrdering::Last] {
@@ -370,12 +368,6 @@ fn ordered_topn_compiler_installs_exact_existing_roots_bindings_and_complete_typ
                 assert_eq!(scan.len(), 1);
                 let consumer = &scan[0];
                 assert_eq!(consumer.consumer.contract(), filter.producer.contract());
-                assert_eq!(
-                    consumer.consumer.activation(),
-                    FilterConsumerActivation::NonBlockingLive {
-                        late_apply: FilterLateApplyGranularity::Batch
-                    }
-                );
                 assert_eq!(consumer.consumer.channel_id(), FILTER.get());
                 let original = &package.cuts().runtime_filters[0];
                 assert_eq!(

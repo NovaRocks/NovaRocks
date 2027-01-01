@@ -254,7 +254,6 @@ struct CoordinatorExecutionRuntimeOwner {
 #[derive(Clone, Copy)]
 struct CoordinatorQueryRuntimeConfig {
     task_update_retry_policy: TaskUpdateRetryPolicy,
-    split_initial_wait_cap: Option<Duration>,
     split_affinity: novarocks_coordination::split::SplitAffinityPolicy,
 }
 
@@ -750,10 +749,7 @@ pub struct CoordinatorExecutionConfig {
     task_update_retry_policy: TaskUpdateRetryPolicy,
     /// RPC message limits validated and frozen at coordinator startup.
     transport_budget: CoordinatorTaskTransportBudget,
-    /// Connector split enumeration's bounded, server-owned initial feedback
-    /// wait. This is frozen at startup and deliberately has no SQL override.
     split_affinity: novarocks_coordination::split::SplitAffinityPolicy,
-    connector_split_initial_dynamic_filter_wait_cap: Option<Duration>,
     catalog_materialization: CatalogMaterializationConfig,
     catalog_prune: CatalogPruneConfig,
     /// The deployment's catalog desired-state authority, selected and validated
@@ -808,7 +804,6 @@ impl CoordinatorExecutionConfig {
             transport_budget: CoordinatorTaskTransportBudget::DEFAULT,
             logical_runtime,
             split_affinity: Default::default(),
-            connector_split_initial_dynamic_filter_wait_cap: None,
             catalog_materialization: CatalogMaterializationConfig::default(),
             catalog_prune: CatalogPruneConfig::try_new(
                 Duration::from_secs(30),
@@ -922,14 +917,6 @@ impl CoordinatorExecutionConfig {
         policy: novarocks_coordination::split::SplitAffinityPolicy,
     ) -> Self {
         self.split_affinity = policy;
-        self
-    }
-
-    pub fn with_connector_split_initial_dynamic_filter_wait_cap(
-        mut self,
-        cap: Option<Duration>,
-    ) -> Self {
-        self.connector_split_initial_dynamic_filter_wait_cap = cap;
         self
     }
 
@@ -1184,7 +1171,6 @@ impl CoordinatorApplicationHost {
             query_runtime: CoordinatorQueryRuntimeConfig {
                 task_update_retry_policy: execution.task_update_retry_policy,
                 split_affinity: execution.split_affinity,
-                split_initial_wait_cap: execution.connector_split_initial_dynamic_filter_wait_cap,
             },
             execution_runtime_owner,
             execution_role,
@@ -1801,7 +1787,6 @@ impl CoordinatorApplicationHost {
             self.execution_process(),
             self.dispatch_executor(),
             config.task_update_retry_policy,
-            config.split_initial_wait_cap,
             config.split_affinity,
             self.execution_runtime_owner.lifecycle_diagnostics(),
             Arc::clone(&self.execution_runtime_owner.clock),

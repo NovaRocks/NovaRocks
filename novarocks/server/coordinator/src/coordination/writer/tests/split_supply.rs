@@ -27,7 +27,6 @@ use crate::{
     rpc::data_runtime::CoordinatorDataRuntime,
     task_execution::blocking_io::tests::admitted,
 };
-use std::time::Duration;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_attempt_without_scans_starts_no_job() {
@@ -69,7 +68,7 @@ async fn cancelling_during_a_fetch_joins_it_and_then_closes_the_source_once() {
         Vec::new(),
         Some(work),
     );
-    let plan = layout.plan(vec![source], Duration::ZERO, &data);
+    let plan = layout.plan(vec![source], &data);
     let mut bench = Bench::new(layout, data, plan);
     bench.install_all();
     bench.until(|_| fetch.entered()).await;

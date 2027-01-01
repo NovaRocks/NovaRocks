@@ -21,7 +21,7 @@
 -- Golden derivation: append_exchange retains the probe p.k and build b.k
 -- names. Assert both hash sinks instead of the old ambiguous k substring.
 -- Keep producer fragment 1/node 4 and consumer fragment 2/node 7, including
--- BlockingSnapshot, the two hash exchanges, and the four-row result.
+-- the two hash exchanges and the four-row result.
 
 CREATE TABLE ${case_db}.pir8_rf_probe (k INT, v INT);
 CREATE TABLE ${case_db}.pir8_rf_build (k INT, v INT);

@@ -19,8 +19,8 @@ use crate::fixtures::Control;
 use novarocks_physical_plan::testkit::plan::{dop, version};
 use novarocks_physical_plan::testkit::runtime_filter_wait::{
     EdgeEndpoints, acyclic_cross_fragment_fixture, add_edge, add_edge_with_kind,
-    append_broadcast_join, append_cte_exchange, append_exchange, append_single_copy_literal,
-    blocking_consumer, broadcast, filter, producer,
+    append_broadcast_join, append_cte_exchange, append_exchange, append_key_scan,
+    append_single_copy_literal, broadcast, filter, producer, scan_consumer,
 };
 use novarocks_physical_plan::testkit::unit_fixture::DefinitionFixture;
 use novarocks_physical_plan::wait_graph::{WaitGraph, WaitGraphError};
@@ -30,7 +30,7 @@ use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use std::collections::BTreeMap;
 
 #[test]
-fn content_demand_waits_only_on_the_weighted_input() {
+fn a_content_demand_consumer_delays_neither_apply_input() {
     let mut constants = novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     let (apply, mut filter) =
         novarocks_physical_plan::testkit::content_apply::runtime_filter_content_apply_fixture();
@@ -84,7 +84,7 @@ fn content_demand_waits_only_on_the_weighted_input() {
         fragments.insert(source.id(), source);
     }
     fragments.insert(apply.id(), apply);
-    for (index, (fragment, node)) in sources.into_iter().enumerate() {
+    for (fragment, node) in sources {
         filter.consumers[0].endpoint.fragment = fragment;
         filter.consumers[0].endpoint.node = node;
         let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
@@ -97,23 +97,21 @@ fn content_demand_waits_only_on_the_weighted_input() {
             .finish_result(resolution, WaitGraphError::Control)
             .unwrap();
         assert!(resolution.is_acyclic());
-        assert_eq!(
-            resolution.filter_downgrades.len(),
-            if index == 0 { 1 } else { 0 }
-        );
     }
 }
 
 #[test]
-fn blocking_runtime_filter_rejects_multicast_backpressure_cycle() {
+fn a_scan_filter_adds_no_wait_to_the_multicast_data_cycle() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     let source_fragment_id = FragmentId::new(420);
     let build_fragment_id = FragmentId::new(421);
     let probe_fragment_id = FragmentId::new(422);
+    let scan_fragment_id = FragmentId::new(423);
     let build_branch = EdgeId::new(420);
     let probe_branch = EdgeId::new(421);
     let join_build_edge = EdgeId::new(422);
+    let scan_edge = EdgeId::new(423);
     let filter_id = RuntimeFilterId::new(420);
 
     let mut source_builder = FragmentBuilder::new(source_fragment_id);
@@ -148,6 +146,20 @@ fn blocking_runtime_filter_rejects_multicast_backpressure_cycle() {
         )
         .unwrap();
 
+    // The scan's rows are the build side of a join inside the probe input. The
+    // probe branch cannot drain before the scan ends.
+    let mut scan_builder = FragmentBuilder::new(scan_fragment_id);
+    let scan = append_key_scan(&mut scan_builder, 0);
+    scan_builder.attach_runtime_filter(filter_id).unwrap();
+    let scan_fragment = scan_builder
+        .finish_fixture_definition(
+            scan.0,
+            FragmentSink::Stream { edge: scan_edge },
+            dop(),
+            novarocks_physical_plan::StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+
     let mut probe_builder = FragmentBuilder::new(probe_fragment_id);
     let probe = append_cte_exchange(
         &mut probe_builder,
@@ -161,7 +173,9 @@ fn blocking_runtime_filter_rejects_multicast_backpressure_cycle() {
         build_value,
         broadcast(),
     );
-    let join = append_broadcast_join(&mut probe_builder, probe, build);
+    let scanned = append_exchange(&mut probe_builder, scan_edge, scan.1, broadcast());
+    let inner_join = append_broadcast_join(&mut probe_builder, probe, scanned);
+    let join = append_broadcast_join(&mut probe_builder, (inner_join, probe.1), build);
     probe_builder.attach_runtime_filter(filter_id).unwrap();
     let probe_fragment = probe_builder
         .finish_fixture_definition(
@@ -175,7 +189,7 @@ fn blocking_runtime_filter_rejects_multicast_backpressure_cycle() {
     let filter = filter(
         filter_id,
         producer(probe_fragment_id, join, build.1),
-        Box::from([blocking_consumer(probe_fragment_id, join, probe.1)]),
+        Box::from([scan_consumer(scan_fragment_id, scan)]),
     );
 
     let finish = |filter: RuntimeFilter, retained: Option<EdgeId>| {
@@ -184,6 +198,7 @@ fn blocking_runtime_filter_rejects_multicast_backpressure_cycle() {
             source_fragment.clone(),
             build_fragment.clone(),
             probe_fragment.clone(),
+            scan_fragment.clone(),
         ] {
             plan.add_fragment(fragment).unwrap();
         }
@@ -221,19 +236,26 @@ fn blocking_runtime_filter_rejects_multicast_backpressure_cycle() {
             },
             true,
         );
+        add_edge(
+            &mut plan,
+            scan_edge,
+            EdgeEndpoints {
+                source_fragment: scan_fragment_id,
+                source_value: scan.1,
+                destination_fragment: probe_fragment_id,
+                destination_node: scanned.0,
+                destination_value: scanned.1,
+            },
+            true,
+        );
         plan.add_runtime_filter(filter).unwrap();
         novarocks_physical_plan::testkit::constant_fixture::publish_plan(plan, &fixture_constants)
     };
 
-    let mut non_blocking = filter.clone();
-    non_blocking.consumers[0].activation =
-        RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-            late_apply: LateApplyGranularity::Batch,
-        };
-    // Both direct branches still feed opposite ordered join inputs. Removing
-    // the optional RF wait cannot remove that mandatory shared-data cycle.
+    // Both direct branches feed opposite ordered join inputs. That shared-data
+    // cycle exists with or without the scan filter.
     for retained in [None, Some(build_branch)] {
-        let data_cycle = finish(non_blocking.clone(), retained)
+        let data_cycle = finish(filter.clone(), retained)
             .expect_err("the coupled probe still prevents the shared producer from finishing");
         assert!(
             data_cycle
@@ -242,12 +264,9 @@ fn blocking_runtime_filter_rejects_multicast_backpressure_cycle() {
                 .any(|error| error.path() == "fragments.wait_graph")
         );
     }
-    finish(non_blocking, Some(probe_branch)).unwrap();
-
-    let error = finish(filter, None).unwrap_err().to_string();
-    assert!(error.contains(
-        "blocking runtime-filter waits form a cycle with physical execution dependencies"
-    ));
+    // The scan feeds the probe input the filter's own build precedes. Retaining
+    // the probe branch is enough because the scan never waits for that build.
+    finish(filter, Some(probe_branch)).unwrap();
 }
 
 #[derive(Clone, Copy)]
@@ -255,7 +274,7 @@ struct NestedJoinFacts {
     filter: u32,
     fragment: FragmentId,
     join: NodeId,
-    probe: ValueId,
+    probe: (NodeId, ValueId),
     build: ValueId,
 }
 
@@ -282,12 +301,12 @@ fn nested_unicast_plan(
         .unwrap();
 
     let mut inner_builder = FragmentBuilder::new(inner_fragment_id);
-    let inner_probe = append_single_copy_literal(&mut inner_builder, fixture_constants);
+    let inner_probe = append_key_scan(&mut inner_builder, 0);
     let inner_build = append_exchange(&mut inner_builder, build_edge, build_value, broadcast());
     let inner_join = append_broadcast_join(&mut inner_builder, inner_probe, inner_build);
 
     let mut outer_builder = FragmentBuilder::new(outer_fragment_id);
-    let outer_probe = append_single_copy_literal(&mut outer_builder, fixture_constants);
+    let outer_probe = append_key_scan(&mut outer_builder, 1);
     let outer_build = append_exchange(
         &mut outer_builder,
         nested_build_edge,
@@ -300,14 +319,14 @@ fn nested_unicast_plan(
             filter: 400,
             fragment: inner_fragment_id,
             join: inner_join,
-            probe: inner_probe.1,
+            probe: inner_probe,
             build: inner_build.1,
         },
         NestedJoinFacts {
             filter: 401,
             fragment: outer_fragment_id,
             join: outer_join,
-            probe: outer_probe.1,
+            probe: outer_probe,
             build: outer_build.1,
         },
     );
@@ -380,111 +399,48 @@ fn nested_unicast_plan(
 }
 
 #[test]
-fn nested_runtime_filter_consumer_cannot_borrow_another_joins_producer() {
+fn nested_unicast_joins_keep_their_own_runtime_filter_endpoints() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let error = nested_unicast_plan(
+    let plan = nested_unicast_plan(
         |inner, outer| {
-            let mut filter = filter(
-                RuntimeFilterId::new(400),
-                producer(outer.fragment, outer.join, outer.build),
-                Box::from([blocking_consumer(inner.fragment, inner.join, inner.probe)]),
-            );
-            // This is a same-key contract negative, not an executable RF cycle.
-            // Disable the optional wait so no dependency diagnostic can mask it.
-            filter.consumers[0].activation =
-                RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-                    late_apply: LateApplyGranularity::Batch,
-                };
-            vec![filter]
+            [inner, outer]
+                .into_iter()
+                .map(|join| {
+                    filter(
+                        RuntimeFilterId::new(join.filter),
+                        producer(join.fragment, join.join, join.build),
+                        Box::from([scan_consumer(join.fragment, join.probe)]),
+                    )
+                })
+                .collect()
         },
         &mut fixture_constants,
     )
-    .expect_err("an outer producer cannot authorize an inner join's consumer equality");
-    assert_eq!(error.errors().len(), 1, "{error:?}");
-    let diagnostic = &error.errors()[0];
-    assert_eq!(
-        diagnostic.category(),
-        ValidationErrorCategory::StructuralInvariant
-    );
-    assert_eq!(diagnostic.path(), "runtime_filters[400]");
-    assert_eq!(
-        diagnostic.message(),
-        "runtime filter consumer does not match its producer's join key"
-    );
-}
-
-#[test]
-fn nested_unicast_joins_keep_their_own_blocking_or_late_runtime_filter_contracts() {
-    let make = |activation| {
-        let mut fixture_constants =
-            novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-        nested_unicast_plan(
-            |inner, outer| {
-                [inner, outer]
-                    .into_iter()
-                    .map(|join| {
-                        let mut filter = filter(
-                            RuntimeFilterId::new(join.filter),
-                            producer(join.fragment, join.join, join.build),
-                            Box::from([blocking_consumer(join.fragment, join.join, join.probe)]),
-                        );
-                        filter.consumers[0].activation = activation;
-                        filter
-                    })
-                    .collect()
-            },
-            &mut fixture_constants,
-        )
-        .expect("each nested join owns one exact producer and consumer")
-    };
-    let blocking = make(RuntimeFilterConsumerActivation::BlockingSnapshot);
-    let late = make(
-        RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-            late_apply: LateApplyGranularity::Batch,
-        },
-    );
-    assert_eq!(blocking.fragments(), late.fragments());
-    assert_eq!(blocking.edges(), late.edges());
-    assert_eq!(blocking.runtime_filters().len(), 2);
-    for plan in [&blocking, &late] {
-        validate_plan(plan).unwrap();
-        for fragment in plan.fragments().values() {
-            let cuts = fragment_cuts(plan, fragment.id()).unwrap();
-            validate_fragment(fragment, &cuts).unwrap();
-        }
-        for filter in plan.runtime_filters().values() {
-            assert_eq!(filter.consumers.len(), 1);
-            let producer = &filter.producer;
-            let consumer = &filter.consumers[0];
-            assert_eq!(producer.endpoint.fragment, consumer.endpoint.fragment);
-            assert_eq!(producer.endpoint.node, consumer.endpoint.node);
-            assert_eq!(
-                producer.target,
-                RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 }
-            );
-            assert_eq!(consumer.target, RuntimeFilterConsumerTarget::JoinProbeKey);
-        }
+    .expect("each nested join owns one exact producer and consumer");
+    assert_eq!(plan.runtime_filters().len(), 2);
+    validate_plan(&plan).unwrap();
+    for fragment in plan.fragments().values() {
+        let cuts = fragment_cuts(&plan, fragment.id()).unwrap();
+        validate_fragment(fragment, &cuts).unwrap();
     }
-    assert!(
-        blocking
-            .runtime_filters()
-            .values()
-            .all(|filter| filter.consumers[0].activation
-                == RuntimeFilterConsumerActivation::BlockingSnapshot)
-    );
-    assert!(
-        late.runtime_filters()
-            .values()
-            .all(|filter| filter.consumers[0].activation
-                == RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-                    late_apply: LateApplyGranularity::Batch,
-                })
-    );
+    for filter in plan.runtime_filters().values() {
+        assert_eq!(filter.consumers.len(), 1);
+        let producer = &filter.producer;
+        let consumer = &filter.consumers[0];
+        assert_eq!(producer.endpoint.fragment, consumer.endpoint.fragment);
+        let join = &plan.fragments()[&producer.endpoint.fragment].nodes()[&producer.endpoint.node];
+        assert_eq!(consumer.endpoint.node, join.inputs[0]);
+        assert_eq!(
+            producer.target,
+            RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 }
+        );
+        assert_eq!(consumer.target, RuntimeFilterConsumerTarget::ScanField);
+    }
 }
 
 #[test]
-fn blocking_runtime_filter_accepts_an_acyclic_recursive_build_dependency() {
+fn a_scan_filter_accepts_a_recursive_build_dependency() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     let fixture = acyclic_cross_fragment_fixture(&mut fixture_constants);
@@ -507,7 +463,7 @@ fn local_validation_rejects_an_unattached_runtime_filter() {
 }
 
 #[test]
-fn observed_complete_plan_validation_retains_acyclic_frozen_blocking_activations() {
+fn complete_plan_validation_observes_the_caller_control() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     use novarocks_scalar_types::{CompileControlError, PureCompileControl};
@@ -524,9 +480,4 @@ fn observed_complete_plan_validation_retains_acyclic_frozen_blocking_activations
     let owner = ObserveWork(AtomicUsize::new(0));
     validate_plan_observed(&fixture.plan, &owner).unwrap();
     assert!(owner.0.load(Ordering::Relaxed) > 1);
-    assert!(fixture.plan.runtime_filters().values().all(|filter| {
-        filter.consumers.iter().all(|consumer| {
-            consumer.activation == RuntimeFilterConsumerActivation::BlockingSnapshot
-        })
-    }));
 }

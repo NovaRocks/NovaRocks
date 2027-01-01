@@ -80,8 +80,7 @@ use crate::*;
 enum ProgramReason {
     FilterEmptyOrderedKeys = 410,
     FilterKindContractMismatch = 411,
-    // 412 is retired and stays unassigned.
-    FilterBlockingOrderedConsumer = 413,
+    // 412 and 413 are retired and stay unassigned.
     AggregateMissing = 420,
     AggregateNonScalarResult = 421,
     AggregateArgumentCount = 422,
@@ -613,10 +612,6 @@ impl FailureProjection for crate::StaticFilterError {
             Self::KindContractMismatch => fact(
                 FailureClass::Invariant,
                 ProgramReason::FilterKindContractMismatch as u16,
-            ),
-            Self::BlockingOrderedConsumer => fact(
-                FailureClass::Invariant,
-                ProgramReason::FilterBlockingOrderedConsumer as u16,
             ),
         }
     }

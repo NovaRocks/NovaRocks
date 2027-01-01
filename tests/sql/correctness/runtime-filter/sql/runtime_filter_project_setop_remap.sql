@@ -16,8 +16,8 @@
 -- under the License.
 
 -- Test Objective:
--- Runtime filters remap probe expressions through projection aliases and keep
--- conservative set-operation plan coverage.
+-- Runtime filters remap probe expressions through projection aliases. A set
+-- operation keeps its own input, so its scans take no filter.
 DROP TABLE IF EXISTS ${case_db}.rf_remap_a;
 DROP TABLE IF EXISTS ${case_db}.rf_remap_b;
 DROP TABLE IF EXISTS ${case_db}.rf_remap_c;
@@ -44,7 +44,7 @@ FROM (
 WHERE EXISTS (SELECT 1 FROM ${case_db}.rf_remap_b b WHERE pa.ak = b.k);
 
 -- @explain_contains=UNION ALL
--- @explain_contains=producer binding
+-- @explain_not_contains=producer binding
 SELECT count(*)
 FROM (
     SELECT k

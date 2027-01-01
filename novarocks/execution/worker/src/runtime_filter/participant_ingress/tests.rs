@@ -31,7 +31,6 @@ use crate::runtime_filter::{
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::runtime_filter::{
     LivePollOutcome, LogicalVersion, RuntimeFilterBindOutcome, RuntimeFilterConsumerContract,
-    RuntimeFilterLateApplyGranularity, RuntimeFilterSubscriptionPin,
     RuntimeFilterSubscriptionRequest,
 };
 use novarocks_execution_types::filter_domain::{MembershipValues, ValueDomainDelta};
@@ -47,13 +46,8 @@ fn remote_membership_checks_memory_before_commit_and_retains_one_broadcast_copy(
     let channel_id = producer.channel_id();
     let binding = RuntimeFilterBindingId::new(70);
     let task = UniqueId::new(201, 202);
-    let contract = RuntimeFilterConsumerContract::membership_live(
-        binding,
-        channel_id,
-        RuntimeFilterLateApplyGranularity::Batch,
-        producer.contract().clone(),
-    )
-    .unwrap();
+    let contract =
+        RuntimeFilterConsumerContract::new(binding, channel_id, producer.contract().clone());
     let profile = ConsumerArtifactProfile::new(
         BTreeSet::from([ArtifactKind::ValueSet, ArtifactKind::EmptyDomain]),
         None,
@@ -151,7 +145,7 @@ fn remote_membership_checks_memory_before_commit_and_retains_one_broadcast_copy(
         let mut prepared = None;
         let result = memory.prepare(|| {
             let candidate = decode_delivery(binding, &session, consumer, &frame())?;
-            let SnapshotAcquireOutcome::Published(snapshot) = &candidate else {
+            let BackendConsumerDelivery::Published(snapshot) = &candidate else {
                 panic!("expected a decoded candidate")
             };
             let RuntimeFilterQuery::Membership(query) = snapshot.query() else {
@@ -175,14 +169,14 @@ fn remote_membership_checks_memory_before_commit_and_retains_one_broadcast_copy(
                 .unwrap()
                 .with_memory_delivery(Some(memory.clone())),
             );
-            let RuntimeFilterBindOutcome::Bound(RuntimeFilterSubscriptionPin::Live(pin)) = session
+            let RuntimeFilterBindOutcome::Bound(subscription) = session
                 .subscribe(
                     task,
                     RuntimeFilterSubscriptionRequest::new(contract.clone()),
                 )
                 .unwrap()
             else {
-                panic!("expected a live consumer")
+                panic!("expected an installed consumer")
             };
             let sessions = BTreeMap::from([(binding, session.clone())]);
             let dedupe = BackendIngressDedupe::new(16);
@@ -206,7 +200,7 @@ fn remote_membership_checks_memory_before_commit_and_retains_one_broadcast_copy(
                 assert_eq!(verdict.rejection_reason(), Some(WORK_PUBLICATION_REJECTION));
                 assert_eq!(dedupe.committed_replay(route, exact), None);
                 assert!(matches!(
-                    pin.poll_after(None),
+                    subscription.poll_after(None),
                     LivePollOutcome::Idle {
                         latest_version: None,
                         terminal: None,
@@ -219,7 +213,7 @@ fn remote_membership_checks_memory_before_commit_and_retains_one_broadcast_copy(
             // Park the first decoded candidate across the other's publication.
             assert_eq!(dedupe.committed_replay(route, exact), None);
             let consumer = &session.channel().consumers()[&binding];
-            let SnapshotAcquireOutcome::Published(loser) =
+            let BackendConsumerDelivery::Published(loser) =
                 decode_delivery(binding, &session, consumer, &frame()).unwrap()
             else {
                 panic!("expected a decoded candidate")
@@ -238,7 +232,7 @@ fn remote_membership_checks_memory_before_commit_and_retains_one_broadcast_copy(
             let LivePollOutcome::Updated {
                 snapshot: original,
                 terminal: Some(LiveTerminal::Completed),
-            } = pin.poll_after(None)
+            } = subscription.poll_after(None)
             else {
                 panic!("expected a committed final snapshot")
             };
@@ -264,7 +258,7 @@ fn remote_membership_checks_memory_before_commit_and_retains_one_broadcast_copy(
             let LivePollOutcome::Updated {
                 snapshot: retained,
                 terminal: Some(LiveTerminal::Completed),
-            } = pin.poll_after(None)
+            } = subscription.poll_after(None)
             else {
                 panic!("a replay must preserve completion")
             };
