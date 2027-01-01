@@ -165,6 +165,51 @@ fn mysql_only_batch_installs_the_host_endpoint_in_both_roles_without_storage() {
 }
 
 #[test]
+fn paimon_only_requires_rest_for_a_mixed_join() {
+    let m = crate::SuiteManifest::parse(
+        r#"
+[case_conditions.scan]
+catalogs=["paimon"]
+[case_conditions.cross]
+catalogs=["paimon","ice_rest"]
+"#,
+    )
+    .unwrap();
+    assert!(
+        !m.requirements(Path::new("suite.toml"), "scan")
+            .requires_rest()
+    );
+    assert!(
+        m.requirements(Path::new("suite.toml"), "cross")
+            .requires_rest()
+    );
+    let p = Publication {
+        digest: "receipt".into(),
+        warehouse: "s3://bucket/warehouse".into(),
+        endpoint: "http://localhost:9000".into(),
+        region: "us-east-1".into(),
+        access: "example-access".into(),
+        secret: "example-secret".into(),
+    };
+    let catalogs = FixtureCatalogs::prepare(
+        BTreeSet::from([CatalogPurpose::Paimon]),
+        CatalogInputs {
+            paimon: Some(&p),
+            ..Default::default()
+        },
+        &RunnerConfig::default(),
+        &CatalogFacts::default(),
+        &BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    let (roles, env) = catalogs.launch_inputs();
+    assert_eq!(roles.catalogs.len(), 2);
+    assert_eq!(env.fe["PAIMON_ACCESS"], env.be["PAIMON_ACCESS"]);
+    assert!(!catalogs.evidence().to_string().contains("example-secret"));
+}
+
+#[test]
 fn hive_roles_bind_host_endpoints_and_keep_credentials_out_of_catalogs() {
     let mut hive = crate::hive_input::tests::prepared();
     hive.target

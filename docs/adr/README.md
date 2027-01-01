@@ -269,6 +269,7 @@ code-anchors:
 
 ### provider-spi
 
+- [ADR-0485](ADR-0485-carry-paimon-splits-with-frozen-read-recipes.md) — Paimon 如何固定读取配方并跨角色传递完整 SDK 分片（active）
 - [ADR-0484](ADR-0484-route-paimon-reads-through-host-storage.md) — Paimon 如何在角色本地授权仓库读取、控制范围请求和复用有代际证明的磁盘页（active）
 - [ADR-0483](ADR-0483-bound-paimon-reader-dependency-patches.md) — Paimon 如何限定两个 Rust 依赖补丁、保持宿主传输策略并按包退出（active，部分替代 ADR-0204 和 ADR-0170，保留授权与分布式验收要求）
 
