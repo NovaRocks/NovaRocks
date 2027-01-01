@@ -244,6 +244,7 @@ Connector metadata planning, admission, and scan preparation
 
 **System secondary**
 
+- `system-scenario:connector/hive-file-discovery` · [definition](../system-test-runner/src/scenarios/hive_file_discovery.rs)
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
 - `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
 
@@ -1660,6 +1661,7 @@ Object-store access and object read, write, and delete behavior
 
 - `system-scenario:connector/access-domain-cache-isolation` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/aws-storage-identity` · [definition](../system-test-runner/src/scenarios/aws_storage.rs)
+- `system-scenario:connector/hive-file-discovery` · [definition](../system-test-runner/src/scenarios/hive_file_discovery.rs)
 - `system-scenario:connector/hive-storage-roles` · [definition](../system-test-runner/src/scenarios/hive_storage_roles.rs)
 - `system-scenario:connector/managed-output-storage-conformance` · [definition](../system-test-runner/src/scenarios/managed_output_storage.rs)
 - `system-scenario:connector/static-credential-generation` · [definition](../system-test-runner/src/scenarios/connector.rs)
@@ -2063,6 +2065,7 @@ Query result layout, delivery, replay, and retention
 
 **System secondary**
 
+- `system-scenario:connector/hive-file-discovery` · [definition](../system-test-runner/src/scenarios/hive_file_discovery.rs)
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
 - `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)

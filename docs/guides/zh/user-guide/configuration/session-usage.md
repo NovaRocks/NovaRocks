@@ -547,6 +547,14 @@ SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
 
 `SET SESSION spooling_enabled = false` · `RESET SESSION spooling_enabled`
 
+### `ignore_absent_partitions`
+
+<!-- doc:session Hive -->
+
+`boolean`，默认取自 [`hive.ignore-absent-partitions`](connector-keys.md#hiveignore-absent-partitions)。设为 `true` 后，普通目录筛选结果为空时跳过额外的目录存在性检查。清单中引用的文件仍须存在。
+
+`SET SESSION shop.ignore_absent_partitions = true` · `RESET SESSION shop.ignore_absent_partitions`
+
 ### `query_partition_filter_required`
 
 <!-- doc:session Iceberg | Hive -->

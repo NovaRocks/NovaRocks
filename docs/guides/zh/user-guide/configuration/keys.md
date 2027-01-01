@@ -19,6 +19,7 @@
 | [`fs.s3.enabled`](../storage/properties.md#fss3enabled) | coordinator, worker | supported |
 | [`hive.domain-compaction-threshold`](connector-keys.md#hivedomain-compaction-threshold) | coordinator, worker | supported |
 | [`hive.iceberg-catalog-name`](connector-keys.md#hiveiceberg-catalog-name) | coordinator, worker | supported |
+| [`hive.ignore-absent-partitions`](connector-keys.md#hiveignore-absent-partitions) | coordinator, worker | supported |
 | [`hive.max-partitions-for-eager-load`](connector-keys.md#hivemax-partitions-for-eager-load) | coordinator, worker | supported |
 | [`hive.max-partitions-per-scan`](connector-keys.md#hivemax-partitions-per-scan) | coordinator, worker | supported |
 | [`hive.metastore`](connector-keys.md#hivemetastore) | coordinator, worker | supported |
@@ -74,6 +75,9 @@
 | [`hive.partition-projection-enabled`](connector-keys.md#hivepartition-projection-enabled) | coordinator, worker | supported |
 | [`hive.query-partition-filter-required`](connector-keys.md#hivequery-partition-filter-required) | coordinator, worker | supported |
 | [`hive.query-partition-filter-required-schemas`](connector-keys.md#hivequery-partition-filter-required-schemas) | coordinator, worker | supported |
+| [`hive.recursive-directories`](connector-keys.md#hiverecursive-directories) | coordinator, worker | supported |
+| [`hive.s3-glacier-filter`](connector-keys.md#hives3-glacier-filter) | coordinator, worker | supported |
+| [`hive.s3.storage-class-filter`](connector-keys.md#hives3storage-class-filter) | coordinator, worker | mapped |
 | [`hive.security`](connector-keys.md#hivesecurity) | coordinator, worker | supported |
 | [`hive.timestamp-precision`](connector-keys.md#hivetimestamp-precision) | coordinator, worker | supported |
 | [`iceberg.add-files-procedure.enabled`](connector-keys.md#icebergadd-files-procedureenabled) | coordinator | supported |
