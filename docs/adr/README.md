@@ -268,6 +268,7 @@ code-anchors:
 
 ### provider-spi
 
+- [ADR-0484](ADR-0484-route-paimon-reads-through-host-storage.md) — Paimon 如何在角色本地授权仓库读取、控制范围请求和复用有代际证明的磁盘页（active）
 - [ADR-0483](ADR-0483-bound-paimon-reader-dependency-patches.md) — Paimon 如何限定两个 Rust 依赖补丁、保持宿主传输策略并按包退出（active，部分替代 ADR-0204 和 ADR-0170，保留授权与分布式验收要求）
 
 - [ADR-0477](ADR-0477-keep-column-statistics-through-schema-changes.md) — 表结构改动后 ANALYZE 按哪份定义选列，旧摘要怎样继续使用（active，部分替代 ADR-0388）

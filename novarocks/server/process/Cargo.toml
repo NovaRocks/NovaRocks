@@ -121,5 +121,9 @@ tempfile.workspace = true
 parquet.workspace = true
 
 [package.metadata.novarocks.test]
+ignored = [
+    { filter = "test(=deployment_config::catalog_batch::tests::paimon_io::paimon_managed_object_store)", class = "heavy", requires = ["fixture:paimon-managed-minio"], reason = "Dedicated MinIO endpoint, mc alias and independent reader credentials" },
+    { filter = "test(=deployment_config::catalog_batch::tests::paimon_io::isolated_role)", class = "helper", reason = "Run one installed Paimon role in a private controller-owned process" },
+]
 runtime-inputs = []
-env-inputs = [{ name = "NOVAROCKS_CONFIG", kind = "file-content" },{ name = "NOVAROCKS_NWT1_ENV_REFERENCE_CONFIG", kind = "file-content" },{ name = "NOVAROCKS_NWT1_ENV_REFERENCE_SCENARIO", kind = "value" },{ name = "NOVAROCKS_NWT1_ACCESS_KEY", kind = "value" },{ name = "NOVAROCKS_NWT1_ACCESS_SECRET", kind = "value" }]
+env-inputs = [{ name = "NOVAROCKS_CONFIG", kind = "file-content" },{ name = "NOVAROCKS_NWT1_ENV_REFERENCE_CONFIG", kind = "file-content" },{ name = "NOVAROCKS_NWT1_ENV_REFERENCE_SCENARIO", kind = "value" },{ name = "NOVAROCKS_NWT1_ACCESS_KEY", kind = "value" },{ name = "NOVAROCKS_NWT1_ACCESS_SECRET", kind = "value" }, { name = "NOVA_PAI2_STORE", kind = "file-content" }]

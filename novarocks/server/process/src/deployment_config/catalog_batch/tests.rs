@@ -1044,3 +1044,5 @@ fn paimon_rejects_invalid_batch_before_lookup_and_requires_cache_manager() {
     assert!(format!("{error:#}").contains("alluxio"));
     assert!(!format!("{error:#}").contains("role-secret"));
 }
+
+mod paimon_io;

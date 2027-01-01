@@ -117,6 +117,16 @@ impl ManagedIo {
         &self.io
     }
 
+    pub async fn list(&self, directory: &str) -> Result<Vec<String>, ConnectorError> {
+        let entries = self.sdk().list_status(directory).await.map_err(sdk_error)?;
+        Ok(entries.into_iter().map(|entry| entry.path).collect())
+    }
+
+    pub async fn size(&self, path: &str) -> Result<u64, ConnectorError> {
+        let input = self.sdk().new_input(path).map_err(sdk_error)?;
+        Ok(input.metadata().await.map_err(sdk_error)?.size)
+    }
+
     /// Return a bounded input through the same SDK path used by table readers.
     pub async fn read_range(
         &self,
