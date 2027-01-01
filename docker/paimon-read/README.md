@@ -114,7 +114,7 @@ docker/paimon-read/cleanup.sh \
   --output-dir "$PAI_REPORT_ROOT/fixture"
 ```
 
-脚本会再次校验 READY、全部本地产物摘要、run ID 和允许的 prefix 形状，再把远端 key、size、ETag 与 manifest 所属 `objects.json` 精确比较。只有完全一致才删除该 prefix，，删除开始前撤下 READY，确认 prefix 已空后写入 `CLEANED`。重复、串错 run 或被外部修改的 prefix 都会失败，不会扩大删除范围。
+脚本会再次校验 READY、全部本地产物摘要、run ID 和允许的 prefix 形状，再把远端 key、size、ETag 与发布清单或失败时固化的库存精确比较。只有完全一致才删除该 prefix。删除开始前撤下 READY，确认 prefix 已空后写入 `CLEANED`。重复、串错 run 或被外部修改的 prefix 都会失败，不会扩大删除范围。
 
 ## 轻量检查
 

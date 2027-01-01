@@ -550,6 +550,54 @@ class FixtureContractTest(unittest.TestCase):
             with self.assertRaises(fixture.FixtureError):
                 fixture.verify_ready(output_dir)
 
+    def test_four_publications_preserve_prior_receipts_and_clean_up(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runtime = self.runtime(root)
+            env = root / "env"
+            env.write_text("NOVA_ENV_ID=test-env\n")
+            runtime.fe_etc_dir.mkdir()
+            (runtime.fe_etc_dir / "config.properties").write_text("coordinator=true\n")
+            runtime.sql_config.write_text('host = "localhost"\n')
+            out = root / "staged"
+            args = Namespace(env_file=str(env), output_dir=str(out), run_id="run",
+                             dry_run=False, stop_after="s1")
+            inventory = []
+
+            def write_stage(_runtime, _versions, _scope, _image, stage):
+                inventory.append({"key": "fixture.db/data/" + stage, "size": 8, "etag": stage})
+                return "ok"
+
+            with (
+                mock.patch.object(fixture, "load_runtime", return_value=runtime),
+                mock.patch.object(fixture, "prepare_writer_image", return_value={"image_id":"image"}) as image,
+                mock.patch.object(fixture, "run_spark_stage", side_effect=write_stage) as writer,
+                mock.patch.object(fixture, "validate_stage_markers"),
+                mock.patch.object(fixture, "validate_layout"),
+                mock.patch.object(fixture, "inspect_object_formats", return_value={"inspected":[]}),
+                mock.patch.object(fixture, "collect_objects",
+                                  side_effect=lambda *_args, **_kw: sorted(inventory, key=lambda x: x["key"])),
+                mock.patch.object(fixture, "cleanup_prefix", side_effect=lambda *_args: inventory.clear()),
+                redirect_stdout(StringIO()),
+            ):
+                fixture.execute_prepare(args)
+                first = (out / "READY").read_bytes()
+                args.stop_after = "schema"
+                fixture.execute_prepare(args)
+                self.assertEqual((out / "history/s1/READY").read_bytes(), first)
+                image.assert_called_once()
+                self.assertEqual(writer.call_count, 4)
+                self.assertEqual(fixture.verify_ready(out)["last_stage"], "schema")
+                self.assertEqual(len(fixture.read_json(out / "stages/s2.json")["publication"]["objects"]), 2)
+                inventory.append({"key":"extra", "size":1, "etag":"changed"})
+                with self.assertRaisesRegex(fixture.FixtureError, "drift"):
+                    fixture.execute_cleanup(args)
+                self.assertTrue((out / "READY").exists())
+                inventory.pop()
+                fixture.execute_cleanup(args)
+                self.assertFalse((out / "READY").exists())
+                self.assertTrue((out / "CLEANED").exists())
+
     def test_prepare_is_idempotent_at_an_exact_ready_stage(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
