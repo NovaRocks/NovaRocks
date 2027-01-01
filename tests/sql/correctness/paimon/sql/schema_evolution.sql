@@ -15,4 +15,9 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- Both role catalogs are static. Each join owns its Iceberg namespace.
+-- query 1
+-- @skip_trino=The reference cluster has no Paimon catalog.
+-- @order_sensitive=true
+SELECT id, name, added
+FROM paimon.fixture.schema_evolution
+ORDER BY id;

@@ -178,8 +178,32 @@ fn reject_unimplemented_query_syntax(query: &Query) -> Result<(), AnalyzeError> 
                 ast::walk_query_period(self, period);
             }
         }
+        #[recursive::recursive]
         fn visit_relation(&mut self, relation: &ast::Relation) {
             if self.0.is_some() {
+                return;
+            }
+            if let ast::Relation::Join(join) = relation
+                && let Some((nearest, alias)) = super::nearest::right_input(&join.right)
+            {
+                if matches!(join.criteria, Some(ast::JoinCriteria::Natural(_))) {
+                    self.0 = Some(super::nearest::natural_join(join));
+                    return;
+                }
+                self.visit_relation(&join.left);
+                if self.0.is_some() {
+                    return;
+                }
+                if let Some(alias) = alias
+                    && let Err(error) = super::resolve_from::RelationAlias::from_node(alias)
+                {
+                    self.0 = Some(error);
+                    return;
+                }
+                self.visit_nearest(nearest);
+                if let Some(criteria) = &join.criteria {
+                    self.visit_join_criteria(criteria);
+                }
                 return;
             }
             match relation {
@@ -197,11 +221,8 @@ fn reject_unimplemented_query_syntax(query: &Query) -> Result<(), AnalyzeError> 
                         node.span,
                     ))
                 }
-                ast::Relation::Nearest(_) => {
-                    self.0 = Some(AnalyzeError::unsupported_expression(
-                        "NEAREST is not supported",
-                        relation.span(),
-                    ))
+                ast::Relation::Nearest(node) => {
+                    self.0 = Some(super::nearest::invalid_position(node))
                 }
                 ast::Relation::TableFunction(node) => {
                     match crate::analyzer::table_expansion::Expansion::lookup(&node.name) {

@@ -116,6 +116,8 @@ pub struct SessionOptimizerSettings {
     pub disabled_rules: Vec<String>,
     /// Trino's hidden switch. An absent override enables partial TopN.
     pub use_partial_topn: Option<bool>,
+    /// Allow a bounded TopN for rankings with a window ORDER BY.
+    pub optimize_top_n_ranking: Option<bool>,
     /// Trino's switch for ordering a complete relation on every producer. An
     /// absent value orders in parallel.
     pub distributed_sort: Option<bool>,
@@ -172,6 +174,7 @@ pub struct SessionOptimizerSettings {
 }
 
 impl SessionOptimizerSettings {
+    pub const DEFAULT_OPTIMIZE_TOP_N_RANKING: bool = true;
     pub const DEFAULT_REWRITE_FILTERING_SEMI_JOIN: bool = true;
     pub const DEFAULT_JOIN_MAX_BROADCAST_TABLE_SIZE_BYTES: u64 = 100 << 20;
     pub const DEFAULT_MAX_REORDERED_JOINS: usize = 8;
@@ -185,6 +188,7 @@ impl SessionOptimizerSettings {
         let empty = Self::default();
         Self {
             use_partial_topn: Some(true),
+            optimize_top_n_ranking: Some(empty.top_n_ranking_enabled()),
             distributed_sort: Some(empty.sort_distributed()),
             skip_redundant_sort: Some(empty.redundant_sort_skipped()),
             enable_common_subexpr_reuse: Some(
@@ -224,6 +228,11 @@ impl SessionOptimizerSettings {
 
     pub fn set_enable_ukfk_opt(&mut self, enabled: bool) {
         self.enable_ukfk_opt = enabled;
+    }
+
+    pub(crate) fn top_n_ranking_enabled(&self) -> bool {
+        self.optimize_top_n_ranking
+            .unwrap_or(Self::DEFAULT_OPTIMIZE_TOP_N_RANKING)
     }
 
     pub(crate) fn sort_distributed(&self) -> bool {

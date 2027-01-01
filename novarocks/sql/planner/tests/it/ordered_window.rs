@@ -59,6 +59,68 @@ fn hash_widths(source: &SqlAuthoredPhysicalPlan) -> Vec<usize> {
 }
 
 #[test]
+fn optimize_top_n_ranking_controls_only_the_ordered_window_limit() {
+    use novarocks_physical_plan::{PartitionTopNType, SortMode};
+
+    for enabled in [false, true] {
+        for order in ["ORDER BY b DESC", ""] {
+            let sql = format!(
+                "SELECT a,b FROM (SELECT a,b,row_number() OVER (PARTITION BY a {order}) AS n
+                 FROM fixture.source) s WHERE n <= 1"
+            );
+            let source = try_sql_source_with_optimizer_in(
+                installed![Window, Aggregate, Numeric, Value, Conversion],
+                &sql,
+                &["a", "b"].map(|name| Field::new(name, DataType::Int64, true)),
+                Default::default(),
+                SessionOptimizerSettings {
+                    optimize_top_n_ranking: Some(enabled),
+                    use_partial_topn: Some(!enabled),
+                    ..fixture_optimizer_settings()
+                },
+            )
+            .unwrap();
+            let mut nodes = source
+                .plan()
+                .fragments()
+                .values()
+                .flat_map(|fragment| fragment.nodes().values());
+            if order.is_empty() {
+                let limit = nodes.find_map(|node| match &node.kind {
+                    NodeKind::RowNumber(row) => row.limit,
+                    _ => None,
+                });
+                assert_eq!(limit, std::num::NonZeroU64::new(1));
+            } else {
+                assert!(
+                    nodes
+                        .clone()
+                        .any(|node| matches!(node.kind, NodeKind::Window(_)))
+                );
+                let mode = nodes
+                    .find_map(|node| match &node.kind {
+                        NodeKind::Sort { mode, .. } => Some(mode),
+                        _ => None,
+                    })
+                    .expect("ranking over an unordered scan needs a sort");
+                if enabled {
+                    assert!(matches!(
+                        mode,
+                        SortMode::PartitionTopN {
+                            kind: PartitionTopNType::RowNumber,
+                            limit: 1,
+                            ..
+                        }
+                    ));
+                } else {
+                    assert!(matches!(mode, SortMode::Analytic { .. }));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn non_adjacent_calls_share_the_input_order_but_keep_their_frames() {
     let source = compile(
         "SELECT sum(k) OVER (PARTITION BY a ORDER BY b),

@@ -21,7 +21,7 @@ use crate::scenarios::statement_usage;
 use anyhow::{Context, Result};
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
 use novarocks_test_functional_catalog::InputKind;
-use std::{collections::BTreeMap, path::Path, sync::Mutex, time::Instant};
+use std::{collections::BTreeSet, path::Path, sync::Mutex, time::Instant};
 
 const SCHEMA: &str = "quota_iceberg.inputs";
 // Each control query can rotate its first split independently. Reserve a
@@ -175,28 +175,24 @@ impl Scenario for ResourceGroupQuotas {
                     )).with_context(|| format!("write {range} to {table}"))?;
                 }
                 await_convergence(context)?;
-                let mut populated = BTreeMap::<String, u64>::new();
+                let mut populated = BTreeSet::new();
                 if quota == Quota::Scan {
-                    let mut cold = None;
+                    // Repeated reads of one file can charge the same Worker
+                    // twice. Totals cannot prove that every rotation is warm.
+                    // Use the reserved reads and verify hits on the holder.
                     for round in 0..CONTROL_READS {
                         let pass = client::warm(
                             context,
                             &actor,
                             self.intent.take(CASES.len() * 2 + round)?,
                         )?;
-                        let file_bytes = *cold.get_or_insert(pass.external);
-                        anyhow::ensure!(file_bytes > 0, "no source read for a new scan table");
-                        for (worker, bytes) in pass.external_by_worker {
-                            *populated.entry(worker).or_default() += bytes;
+                        if round == 0 {
+                            anyhow::ensure!(
+                                pass.external > 0,
+                                "no source read for a new scan table"
+                            );
                         }
-                        // All three files fit one page each. Stop early once
-                        // every possible rotation has had a chance to fill.
-                        // Only the metered holder can prove an actual hit.
-                        if populated.len() == REQUIRED_BACKENDS
-                            && populated.values().all(|n| *n >= file_bytes)
-                        {
-                            break;
-                        }
+                        populated.extend(pass.external_by_worker.into_keys());
                     }
                 }
                 client::exercise(

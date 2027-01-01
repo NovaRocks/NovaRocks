@@ -215,7 +215,7 @@ impl Decorrelator<'_> {
     }
 
     /// The rows of `input` that `limit` keeps for each value of `keys`.
-    fn limit_rows(
+    pub(in crate::planner::logical::build) fn limit_rows(
         &mut self,
         input: LogicalPlanNode,
         keys: &[OutputColumn],

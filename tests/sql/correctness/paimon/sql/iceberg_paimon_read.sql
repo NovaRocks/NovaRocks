@@ -45,10 +45,19 @@ ORDER BY p.id;
 
 -- query 5
 -- @skip_trino=The reference cluster has no Paimon catalog.
+-- @order_sensitive=true
+SELECT p.id, p.note, i.label
+FROM paimon.fixture.pk_default p
+JOIN ice_rest.cross_${uuid0}.dim_${uuid0} i
+  ON p.id = i.id
+ORDER BY p.id;
+
+-- query 6
+-- @skip_trino=The reference cluster has no Paimon catalog.
 -- @skip_result_check=true
 DROP TABLE ice_rest.cross_${uuid0}.dim_${uuid0} ;
 
--- query 6
+-- query 7
 -- @skip_trino=The reference cluster has no Paimon catalog.
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.cross_${uuid0};

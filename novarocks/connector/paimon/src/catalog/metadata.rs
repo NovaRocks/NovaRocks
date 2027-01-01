@@ -32,7 +32,7 @@ use novarocks_connector_types::{
 use novarocks_scalar_types::{
     CompileControlError, FunctionValueType, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
 };
-use paimon::spec::{DataField, DataType as PaimonType};
+use paimon::spec::DataField;
 use std::sync::Arc;
 
 type Created<T> = std::result::Result<T, Compile<Error>>;
@@ -59,23 +59,13 @@ pub(crate) fn typed(
     creation: &mut Creation<'_>,
 ) -> Created<(Field, FunctionValueType)> {
     creation.work(field.name().len() + 1)?;
-    match field.data_type() {
-        PaimonType::Boolean(_)
-        | PaimonType::TinyInt(_)
-        | PaimonType::SmallInt(_)
-        | PaimonType::Int(_)
-        | PaimonType::BigInt(_)
-        | PaimonType::Float(_)
-        | PaimonType::Double(_)
-        | PaimonType::VarChar(_)
-        | PaimonType::VarBinary(_)
-        | PaimonType::Date(_) => {}
-        PaimonType::Decimal(d) if d.precision() <= 38 => {}
-        PaimonType::Timestamp(t) if matches!(t.precision(), 3 | 6) => {}
-        _ => return Err(unsupported().into()),
-    }
+    let logical =
+        crate::schema::PaimonDataType::from_sdk(field.data_type()).map_err(|_| unsupported())?;
     let arrow = paimon::arrow::paimon_type_to_arrow_field(field.name(), field.data_type())
         .map_err(|_| unsupported())?;
+    if !logical.accepts(arrow.data_type()) {
+        return Err(unsupported().into());
+    }
     creation.request(ValueTypeRef::storage_allocation_layout().map_err(|_| unsupported())?)?;
     let semantic = ValueTypeRef::try_from_external_field(&arrow, creation.storage())
         .map_err(|_| unsupported())?;
@@ -149,16 +139,16 @@ impl Binding {
             creation.storage(),
         )?;
         let identity = self.view.table.identity.clone();
-        let revision = serde_json::to_vec(&(
-            self.view.table.origin,
-            source.id(),
-            self.view.snapshot.as_ref().map(|s| s.id()),
-        ))
-        .map_err(|_| unsupported())?;
+        let revision = self.view.revision()?;
         let version = bytes::Bytes::from(revision);
         let header = ConnectorTableMetadataHeader {
             table: ConnectorTableHandle::try_new(identity.catalog_name.clone(), version.clone())?,
-            planning_facts: ConnectorTablePlanningFacts::empty(),
+            planning_facts: if crate::pushdown::append(source) {
+                ConnectorTablePlanningFacts::empty()
+                    .with_relation_pushdown(novarocks_connector_types::RelationPushdown::Unary)
+            } else {
+                ConnectorTablePlanningFacts::empty()
+            },
             definition_facts: ConnectorTableDefinitionFacts::empty(),
             version: Some(version),
             statistics_data_version: None,
@@ -189,14 +179,18 @@ impl Catalog {
 
     pub(super) async fn capture(&self, request: ConnectorTableRequest) -> Result<Binding> {
         let session = self.session(&request.table.catalog_name, &request.context)?;
-        if matches!(
-            request.resolution,
-            ConnectorTableResolution::HistoricalSnapshot(_)
-        ) {
-            return Err(unsupported());
-        }
         let table = session.authorize(request.table).await?;
-        let view = session.current(table).await?;
+        let view = match request.resolution {
+            ConnectorTableResolution::HistoricalSnapshot(n) => {
+                crate::history::select(
+                    Arc::new(table),
+                    &session.io,
+                    &ConnectorHistorySelector::SnapshotId(n),
+                )
+                .await?
+            }
+            _ => session.current(table).await?,
+        };
         request
             .context
             .original_operation_control()
@@ -217,12 +211,14 @@ impl ConnectorMetadata for Catalog {
     fn read_planning_initial_dependencies(
         &self,
     ) -> Result<Vec<novarocks_resource_api::SharedDependency>> {
-        Ok(vec![
-            self.installation
-                .as_ref()
-                .ok_or_else(suspended)?
-                .dependency()?,
-        ])
+        let installed = self.installation.as_ref().ok_or_else(suspended)?;
+        let mut routes = vec![installed.dependency()?];
+        if let Some(hms) = installed.metastore() {
+            routes.push(novarocks_resource_api::SharedDependency::Thrift(
+                hms.endpoint().clone(),
+            ));
+        }
+        Ok(routes)
     }
     fn catalog_name(&self) -> &CatalogName {
         &self.key.catalog_name
@@ -304,7 +300,19 @@ impl ConnectorMetadata for Catalog {
             ) {
                 return Err(unsupported());
             }
-            session.exists(&session.location(&r.table)?).await
+            let path = match session.location(&r.table).await {
+                Ok(path) => path,
+                Err(e) if e.kind() == Kind::NotFound => return Ok(false),
+                Err(e) => return Err(e),
+            };
+            let found = session.exists(&path).await?;
+            if !found && session.registration.is_some() {
+                return Err(Error::new(
+                    Kind::CorruptData,
+                    "registered Paimon table has no schema at its authorized location",
+                ));
+            }
+            Ok(found)
         })
     }
     fn discover_table_async(
@@ -327,6 +335,40 @@ impl ConnectorMetadata for Catalog {
             let mut work = |_| active(&r.context);
             let mut creation = Creation::new(storage.clone().retention(), &mut request, &mut work);
             table.discover(p, &mut creation).map_err(failure)
+        })
+    }
+    fn supports_native_history(&self) -> bool {
+        true
+    }
+    fn prepare_observed_history<'a>(
+        &'a self,
+        original: &'a ConnectorTableMetadata,
+        selector: ConnectorHistorySelector,
+        ctx: ConnectorRequestContext,
+    ) -> BoxFuture<'a, Result<(i64, ConnectorTablePreparation)>> {
+        Box::pin(async move {
+            let binding = self.binding(original)?;
+            if binding.view.historical || ctx.access_identity() != Some(&binding.reader) {
+                return Err(Error::new(
+                    Kind::PermissionDenied,
+                    "invalid Paimon history authorization",
+                ));
+            }
+            let session = self.session(&original.identity.catalog_name, &ctx)?;
+            let view =
+                crate::history::select(binding.view.table.clone(), &session.io, &selector).await?;
+            ctx.original_operation_control().check_active()?;
+            let id = view.snapshot.as_ref().ok_or_else(unsupported)?.id();
+            Ok((
+                id,
+                ConnectorTablePreparation::new(
+                    self.key.catalog_name.clone(),
+                    Binding {
+                        view,
+                        ..binding.clone()
+                    },
+                ),
+            ))
         })
     }
     fn prepare_table(&self, r: ConnectorTableRequest) -> ConnectorTablePreparationFuture<'_> {
