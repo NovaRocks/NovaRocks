@@ -591,7 +591,7 @@ fn the_server_manifest_composes_its_pure_program_catalogue() {
     let catalog = manifest
         .compose_pure_program_catalog()
         .expect("pure connector program catalogue");
-    assert_eq!(catalog.connector_count(), 2);
+    assert_eq!(catalog.connector_count(), 3);
     let mysql = manifest
         .builders
         .iter()
@@ -606,8 +606,10 @@ fn the_server_manifest_composes_its_pure_program_catalogue() {
         .iter()
         .find(|builder| builder.connector_name.as_str() == "paimon")
         .unwrap();
-    assert!(paimon.pure.is_none());
-    assert!(paimon.read_io_geometry.is_none());
+    let ports=paimon.pure.expect("Paimon pure ports");
+    assert!(ports.read && !ports.write && !ports.write_layout);
+    assert!(paimon.write_io_geometry.is_none());
+    assert!(paimon.read_io_geometry.is_some());
     let iceberg = manifest
         .builders
         .iter()

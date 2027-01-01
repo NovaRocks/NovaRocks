@@ -211,6 +211,9 @@ impl Catalog {
 }
 
 impl ConnectorMetadata for Catalog {
+    fn read_planning_initial_dependencies(&self)->Result<Vec<novarocks_resource_api::SharedDependency>>{
+        Ok(vec![self.installation.as_ref().ok_or_else(suspended)?.dependency()?])
+    }
     fn catalog_name(&self) -> &CatalogName {
         &self.key.catalog_name
     }

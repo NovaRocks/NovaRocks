@@ -253,7 +253,7 @@ impl oio::ReadStream for Body {
             return Ok(Buffer::new());
         }
         // Bound each delivery to one host range segment, including whole-file reads.
-        let length = (self.end - self.offset).min(8 * 1024 * 1024);
+        let length = (self.end - self.offset).min(super::RANGE_BYTES);
         let range = FileReadRange::bounded(self.offset, length).map_err(error)?;
         let start=std::time::Instant::now();
         let bytes = match &self.session.ranges {

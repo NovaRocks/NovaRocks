@@ -85,6 +85,8 @@ pub(crate) struct Delivered {
     pub nanos: std::sync::atomic::AtomicU64,
 }
 
+pub(crate) const RANGE_BYTES:u64=8*1024*1024;
+
 pub struct ManagedIo {
     pub(crate) delivered: Arc<Delivered>,
     io: FileIO,
