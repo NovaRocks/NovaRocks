@@ -42,7 +42,7 @@ impl FailureProjection for ServiceFailure {
         self.0.failure_fact()
     }
 }
-fn service(error: MetastoreError) -> Error {
+pub(crate) fn service(error: MetastoreError) -> Error {
     if let Some(cause) = std::error::Error::source(&error).and_then(|e| e.downcast_ref::<Error>()) {
         return cause.clone();
     }
@@ -65,6 +65,12 @@ fn unsupported() -> Error {
         Kind::Unsupported,
         "Hive metadata requires asynchronous access",
     )
+}
+
+pub(crate) fn offline(parameters: Option<&novarocks_hive_metastore::Parameters>) -> bool {
+    let param = |key: &str| parameters.and_then(|p| p.get(key));
+    param("PROTECT_MODE").is_some_and(|s| s.split(',').any(|t| t.eq_ignore_ascii_case("OFFLINE")))
+        || param("presto_offline").is_some_and(|s| !s.is_empty())
 }
 
 fn ordinary(table: &Table) -> Result<()> {
@@ -112,10 +118,7 @@ fn ordinary(table: &Table) -> Result<()> {
             "Unexpected physical table at a Hive system table name",
         ));
     }
-    if param("PROTECT_MODE")
-        .is_some_and(|s| s.split(',').any(|t| t.eq_ignore_ascii_case("OFFLINE")))
-        || param("presto_offline").is_some_and(|s| !s.is_empty())
-    {
+    if offline(table.parameters.as_ref()) {
         return Err(refuse("HIVE_TABLE_OFFLINE: Hive table is offline"));
     }
     if parameter_is("transactional", "true") {

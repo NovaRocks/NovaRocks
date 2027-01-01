@@ -233,7 +233,12 @@ impl Scenario for Discovery {
                 };
                 ensure!(query(&full, &flat)?.1 == [expected]);
                 reject(&limited, &flat)?;
-                let scan = reject(&full, &format!("SELECT amount FROM {db}.orders"))?;
+                let today =
+                    format!("SELECT sum(amount) FROM {db}.orders WHERE ds=DATE '2026-01-01'");
+                let total = if named { 400 } else { 35 };
+                ensure!(query(&full, &today)?.1 == [json!([total])]);
+                reject(&limited, &today)?;
+                let scan = reject(&full, &format!("SELECT sum(amount) FROM {db}.orders"))?;
                 ensure!(scan["errorName"] == "NOT_SUPPORTED", "{scan}");
                 reject(
                     &full,

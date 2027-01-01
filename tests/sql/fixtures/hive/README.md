@@ -46,6 +46,7 @@ python3 "$producer" prepare --run-dir "$attempt/input" || primary=$?
 if [ "$primary" -eq 0 ]; then
     "$sql_runner" --config "$NOVAROCKS_SQL_TEST_CONFIG" --mode diff \
       --cluster-mode cross-process --cluster-size 3 --member sql-case:hive/hive_flat_orders \
+      --member sql-case:hive/hive_selected_partitions \
       --results-file "$attempt/flat.jsonl" || primary=$?
 fi
 if [ "$primary" -eq 0 ]; then
@@ -61,7 +62,7 @@ printf 'attempt=%s primary=%s cleanup=%s\n' "$attempt" "$primary" "$cleanup"
 test "$primary" -eq 0 && test "$cleanup" -eq 0
 ```
 
-[非分区用例](../../correctness/hive/result/hive_flat_orders.result)在两个引擎上分别核对 3 行与 2 行输入，区分空值和文本 `NULL`，覆盖仅用于过滤的列、重复输出和计数。NovaRocks 进程使用回执中的宿主机地址，环境文件提供 `AWS_S3_ACCESS_KEY_ID` 和 `AWS_S3_SECRET_ACCESS_KEY`。容器内的 Trino 使用同一服务的容器地址。包含分区与 ORC 的宽查询只发往 Trino。
+[非分区用例](../../correctness/hive/result/hive_flat_orders.result)在两个引擎上分别核对 3 行与 2 行输入，区分空值和文本 `NULL`，覆盖仅用于过滤的列、重复输出和计数。NovaRocks 进程使用回执中的宿主机地址，环境文件提供 `AWS_S3_ACCESS_KEY_ID` 和 `AWS_S3_SECRET_ACCESS_KEY`。容器内的 Trino 使用同一服务的容器地址。[日期分区用例](../../correctness/hive/result/hive_selected_partitions.result)在两端分别核对 2026 年 1 月 1 日的明细、合计 35 与 400、只投影日期时的实际行数。需要旧 ORC 的宽查询只发往 Trino。
 改用 `--reference-url` 时由服务所有者配置相同的两个目录并负责停机。
 实际版本和两个目录中外表的位置都必须与本次准备相符。独立的 10 条预期
 保存在 [hive_reference_orders.result](../../correctness/hive/result/hive_reference_orders.result)，

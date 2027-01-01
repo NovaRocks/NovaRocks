@@ -72,7 +72,7 @@ Iceberg 的 HMS 功能测试维护在 `iceberg-hms` suite，除非明确要求�
 
 普通 Hive 的 [双目录只读输入](fixtures/hive/README.md) 由独立准备者管理。
 `hive` suite 整组声明 `hive_prepared_input = true`，显式选择后按成员和实际执行引擎绑定
-`NOVA_HIVE_PREPARED_INPUT`。非分区 `hive_flat_orders` 支持双端比较，包含分区和 ORC 的
+`NOVA_HIVE_PREPARED_INPUT`。非分区 `hive_flat_orders` 和日期等值 `hive_selected_partitions` 支持双端比较，包含旧 ORC 的
 `hive_reference_orders` 只在 Trino 上执行。正文、初始化和清理钩子均只允许只读语句。
 
 HMS 的 `iceberg-hms` suite 使用封闭的 `hms-read-only-compatibility-v1` 输入。按 [HMS 准备说明](fixtures/iceberg-hms/README.md) 在独立命名空间用 Spark 建表，向本次配置提供准备回执。runner 只读列举和选择不启动 Spark。实际绑定从回执取得首个 append snapshot ID、命名空间及数据位置。清理权限随原准备记录保管。

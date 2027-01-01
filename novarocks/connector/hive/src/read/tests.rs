@@ -7,7 +7,9 @@ use super::*;
 fn private_ranges_and_projection_are_bound_to_one_relation() {
     let t = Table {
         id: [5; 16],
-        directory: "s3a://warehouse/db/flat".into(),
+        directory: Some("s3a://warehouse/db/flat".into()),
+        partitions: None,
+        blocked: false,
         columns: vec![FieldRead {
             name: "amount".into(),
             ordinal: 0,
@@ -16,6 +18,7 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
         row_count: "$rows".into(),
     };
     let split = Split {
+        partition: None,
         id: t.id,
         path: "s3a://warehouse/db/flat/file".into(),
         size: 77,
@@ -71,7 +74,9 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
     let id = [2; 16];
     let t = Table {
         id,
-        directory: "s3://bucket/path".into(),
+        directory: Some("s3://bucket/path".into()),
+        partitions: None,
+        blocked: false,
         columns: ["a", "b"]
             .into_iter()
             .enumerate()
@@ -127,6 +132,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
         (u64::MAX, 4, false),
     ] {
         let s = fe.wrap_split(Split {
+            partition: None,
             id,
             path: "s3://bucket/path/part".into(),
             size: 101,

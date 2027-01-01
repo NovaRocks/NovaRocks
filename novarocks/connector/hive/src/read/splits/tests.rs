@@ -16,6 +16,7 @@ fn visible_objects_are_relative_to_the_unmodified_root() {
 fn split_ranges_are_contiguous_and_share_the_tail() {
     let mb = 1024 * 1024;
     let mut file = File {
+        partition: None,
         path: "s3://bucket/part".into(),
         size: 300 * mb + 1,
         start: 0,
@@ -44,12 +45,11 @@ fn listing_uses_the_coordinator_reactor_on_a_plain_connector_thread() {
     let files = futures::stream::once(async move {
         assert_eq!(tokio::runtime::Handle::current().id(), expected);
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        Err(novarocks_fs::FileError::invalid("test listing failed"))
+        Err(Error::new(Kind::Unavailable, "test listing failed"))
     });
     let mut source = Source {
         runtime: handle,
         id: [0; 16],
-        root: "s3://bucket/sales/".into(),
         files: Some(Box::pin(files)),
         file: None,
         stop: FileCancellation::new(),

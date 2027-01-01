@@ -227,6 +227,7 @@ Connector metadata planning, admission, and scan preparation
 **SQL primary**
 
 - `sql-case:hive/hive_flat_orders`
+- `sql-case:hive/hive_selected_partitions`
 
 **System primary**
 
@@ -235,6 +236,7 @@ Connector metadata planning, admission, and scan preparation
 - `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 - `system-scenario:catalog/connector-read-queued-progress` · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 - `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
+- `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
 
 **System secondary**
 
@@ -1664,6 +1666,7 @@ Object-store access and object read, write, and delete behavior
 **System secondary**
 
 - `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
+- `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
 - `system-scenario:connector/iceberg-file-generation` · [definition](../system-test-runner/src/scenarios/iceberg_file_generation.rs)
 - `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
@@ -2056,6 +2059,7 @@ Query result layout, delivery, replay, and retention
 
 **System secondary**
 
+- `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
 

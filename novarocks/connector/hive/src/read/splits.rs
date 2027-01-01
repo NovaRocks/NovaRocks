@@ -3,7 +3,8 @@
 //! A listing entry owns an independent sequence of ranges. Returning a batch
 //! never loses a partially split file or requires reading the next page.
 use super::*;
-use novarocks_fs::{FileCancellation, FsListStream};
+use futures::{StreamExt, stream::BoxStream};
+use novarocks_fs::FileCancellation;
 use std::task::{Context, Poll};
 
 // HiveConfig.getParquetMaxSplitSize and HiveSplitSource in Trino 484.
@@ -31,6 +32,7 @@ fn visible(root: &str, path: &str) -> bool {
     })
 }
 struct File {
+    partition: Option<partition::Selected>,
     path: String,
     size: u64,
     start: u64,
@@ -41,6 +43,7 @@ impl File {
         let length = length(self.size - start);
         self.start += length;
         Split {
+            partition: self.partition.clone(),
             id,
             path: self.path.clone(),
             size: self.size,
@@ -51,15 +54,21 @@ impl File {
 }
 impl Split {
     pub(super) fn belongs_to(&self, table: &Table) -> bool {
-        self.id == table.id && visible(&prefix(&table.directory), &self.path)
+        let directory = match (&table.directory, &self.partition) {
+            (Some(path), None) => path,
+            (None, Some(part)) if !part.name.is_empty() && !part.directory.is_empty() => {
+                &part.directory
+            }
+            _ => return false,
+        };
+        self.id == table.id && visible(&prefix(directory), &self.path)
     }
 }
 
 struct Source {
     runtime: tokio::runtime::Handle,
     id: Id,
-    root: String,
-    files: Option<FsListStream>,
+    files: Option<BoxStream<'static, Result<File, Error>>>,
     file: Option<File>,
     stop: FileCancellation,
     failure: Option<Error>,
@@ -101,16 +110,7 @@ impl Source {
                 stream.as_mut().poll_next(cx)
             };
             match next {
-                Poll::Ready(Some(result)) => {
-                    let (path, size, is_dir) = result?.into_parts();
-                    if !is_dir && size > 0 && visible(&self.root, &path) {
-                        self.file = Some(File {
-                            path,
-                            size,
-                            start: 0,
-                        });
-                    }
-                }
+                Poll::Ready(Some(result)) => self.file = Some(result?),
                 Poll::Ready(None) => self.files = None,
                 Poll::Pending if splits.is_empty() => return Poll::Pending,
                 Poll::Pending => break,
@@ -152,6 +152,46 @@ impl TypedConnectorSplitSource<Runtime> for Source {
     }
 }
 
+// Only one directory listing is live. Yield the selected identity with the
+// file, so the next partition cannot change a range already in flight.
+fn files(
+    listing: Arc<Listing>,
+    request: ConnectorRequestContext,
+    table: Table,
+    filter: Constraint<Key>,
+    stop: FileCancellation,
+) -> BoxStream<'static, Result<File, Error>> {
+    Box::pin(async_stream::try_stream! {
+        let mut partitions = table.partitions.as_ref()
+            .map(|p| p.load(&listing, &request, &stop, &table, &filter));
+        loop {
+            stop.check()?;
+            let selected = if let Some(parts) = &mut partitions {
+                let Some(part) = parts.next().await else { break };
+                Some(part?)
+            } else {
+                None
+            };
+            let directory = match &selected {
+                Some(p) => p.directory.as_str(),
+                None => table.directory.as_deref().ok_or_else(invalid)?,
+            };
+            let root = prefix(directory);
+            let mut entries = listing.storage.list(&request, directory, false, &stop).await?;
+            while let Some(entry) = entries.next().await {
+                stop.check()?;
+                let (path, size, is_dir) = entry?.into_parts();
+                if !is_dir && size > 0 && visible(&root, &path) {
+                    yield File { path, size, start: 0, partition: selected.clone() };
+                }
+            }
+            if partitions.is_none() {
+                break;
+            }
+        }
+    })
+}
+
 impl TypedConnectorSplitManager for Runtime {
     fn get_splits<'a>(
         &'a self,
@@ -159,30 +199,27 @@ impl TypedConnectorSplitManager for Runtime {
         table: &'a Table,
         _: &'a [Assignment<Key>],
         _: &'a BTreeSet<Key>,
-        _: &'a Constraint<Key>,
+        filter: &'a Constraint<Key>,
     ) -> BoxFuture<'a, Result<Box<dyn TypedConnectorSplitSource<Self>>, Error>> {
         Box::pin(async move {
+            if table.blocked {
+                return Err(unavailable(
+                    "HIVE_TABLE_READ_ONLY: Hive table is not readable",
+                ));
+            }
             let listing = self.listing.as_ref().ok_or_else(invalid)?;
             let request = self.request.as_ref().ok_or_else(invalid)?;
             let stop = FileCancellation::from_connector_request(request);
-            let files = {
-                let mut open = std::pin::pin!(listing.storage.list(
-                    request,
-                    &table.directory,
-                    false,
-                    &stop
-                ));
-                futures::future::poll_fn(|cx| {
-                    let _entered = listing.runtime.enter();
-                    open.as_mut().poll(cx)
-                })
-                .await?
-            };
             Ok(Box::new(Source {
                 runtime: listing.runtime.clone(),
                 id: table.id,
-                root: prefix(&table.directory),
-                files: Some(files),
+                files: Some(files(
+                    listing.clone(),
+                    request.clone(),
+                    table.clone(),
+                    filter.clone(),
+                    stop.clone(),
+                )),
                 file: None,
                 stop,
                 failure: None,

@@ -39,7 +39,7 @@ SHOW COLUMNS FROM shop.sales.orders;
 SHOW SESSION LIKE 'shop.timestamp_precision';
 ```
 
-只配置 HMS 可以查询名称和列定义。读取普通非分区 Parquet 表还要在各角色的同一份目录定义中启用存储。例如在使用路径式访问的 S3 兼容服务上追加以下配置。
+只配置 HMS 可以查询名称和列定义。读取普通 Parquet 表还要在各角色的同一份目录定义中启用存储。例如在使用路径式访问的 S3 兼容服务上追加以下配置。
 
 ```properties
 fs.s3.enabled=true
@@ -58,7 +58,22 @@ s3.aws-secret-key=${ENV:SHOP_SECRET_KEY}
 SELECT amount FROM shop.sales.flat_orders WHERE note IS NULL ORDER BY amount;
 ```
 
-当前只读取普通、非分区、非分桶的 Parquet 表，数据列限 Hive BIGINT 和 STRING，按名称匹配文件中的同型列。目录顶层的可见非空文件都会参与读取，不要求扩展名。跳过以点或下划线开头的文件、零字节对象和下层目录。可见文件损坏会使查询失败。没有可读文件时 `count(*)` 返回零，列举失败则报错。
+当前只读取普通、非分桶的 Parquet 数据，文件列限 Hive BIGINT 和 STRING，按名称匹配文件中的同型列。目录顶层的可见非空文件都会参与读取，不要求扩展名。跳过以点或下划线开头的文件、零字节对象和下层目录。可见文件损坏会使查询失败。没有可读文件时 `count(*)` 返回零，列举失败则报错。
+
+### 读取普通 HMS 分区
+
+支持普通内表和外表的 DATE、INT、BIGINT、STRING 分区键。查询可以用分区键等值条件减少需要读取的分区。例如，`orders` 的新分区为 Parquet，旧分区为 ORC，可以只读新分区。
+
+```sql
+SELECT ds, sum(amount)
+FROM shop.sales.orders
+WHERE ds = DATE '2026-01-01'
+GROUP BY ds;
+```
+
+协调器从 HMS 获取原始分区名并按等值条件筛选，再取入选分区的详情。文件可以在其他桶中。请为相应位置分别授予列举和读取权限。不要把表根目录和分区名拼接成路径，也不要合并路径中的连续斜杠。
+
+入选分区必须使用受支持的 Parquet 格式，数据列定义与表一致。上例去掉条件会选中旧 ORC 分区，查询将失败。分区键按详情的值补入每个实际行，默认分区标记作为 NULL。两份原始分区名 `p=007`、`p=7` 在整数键上都可以命中 `p=7`，两份数据都参与计算。列举后分区消失、已派发的文件缺失或权限被拒绝都可能导致查询失败。
 
 列出表名不代表可以扫描事务表、视图或其他格式的表。Hive 目录不开放写入。读取 Iceberg 表请按下节配置 Iceberg Connector。
 

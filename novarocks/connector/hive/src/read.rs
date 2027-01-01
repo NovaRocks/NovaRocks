@@ -4,6 +4,7 @@
 //! expressions. Only their input columns cross this connector boundary.
 pub(crate) mod codec;
 pub(crate) mod pages;
+mod partition;
 mod splits;
 #[cfg(test)]
 mod tests;
@@ -26,6 +27,7 @@ use novarocks_connector_types::{
     ConnectorReadProperties, ConnectorReadRelationVersion, ConnectorReadStaticFacts,
     ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape, Constraint, PureConnectorCompileError,
 };
+use novarocks_hive_metastore::{Client, Storage};
 use novarocks_scalar_types::ValueKind;
 use novarocks_storage_deployment::RoleStorage;
 use serde::{Deserialize, Serialize};
@@ -58,9 +60,10 @@ impl ColumnHandle for Key {}
 enum PhysicalType {
     Bigint,
     String,
+    Partition(partition::KeyType),
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FieldRead {
     name: String,
@@ -72,7 +75,13 @@ struct FieldRead {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Table {
     id: Id,
-    directory: String,
+    directory: Option<String>,
+    // Planning observations stay on the coordinator. Workers receive only
+    // the selected location and the values of their own requested keys.
+    #[serde(skip)]
+    partitions: Option<Arc<partition::Plan>>,
+    #[serde(skip)]
+    blocked: bool,
     columns: Vec<FieldRead>,
     row_count: String,
 }
@@ -88,91 +97,94 @@ impl std::fmt::Debug for Table {
 fn unavailable(reason: &'static str) -> Error {
     Error::new(Kind::Unsupported, reason).with_public_failure_detail()
 }
+fn check_layout(sd: &Storage) -> Result<(), Error> {
+    if sd.bucket_count.is_some_and(|n| n > 0)
+        || sd.bucket_columns.as_ref().is_some_and(|v| !v.is_empty())
+        || sd.stored_as_subdirectories == Some(true)
+    {
+        return Err(unavailable(
+            "Bucketed and skewed Hive layouts are not supported",
+        ));
+    }
+    Ok(())
+}
+fn parquet_directory(sd: &Storage) -> Result<String, Error> {
+    let serde = sd.serde.as_ref().and_then(|s| s.library.as_deref());
+    if !matches!(
+        serde,
+        Some(
+            "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe"
+                | "parquet.hive.serde.ParquetHiveSerDe"
+        )
+    ) || !matches!(
+        sd.input_format.as_deref(),
+        Some(
+            "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat"
+                | "parquet.hive.DeprecatedParquetInputFormat"
+                | "parquet.hive.MapredParquetInputFormat"
+        )
+    ) {
+        return Err(unavailable("Expected a Hive Parquet storage format"));
+    }
+    let directory = sd
+        .location
+        .as_ref()
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| bad_metadata("Missing Hive table location"))?
+        .clone();
+    Ok(directory)
+}
+fn data_columns(sd: &Storage) -> Result<Vec<FieldRead>, Error> {
+    let raw = sd
+        .columns
+        .as_deref()
+        .ok_or_else(|| bad_metadata("Missing Hive storage columns"))?;
+    raw.iter()
+        .enumerate()
+        .map(|(ordinal, field)| {
+            let name = field
+                .name
+                .as_ref()
+                .ok_or_else(|| bad_metadata("Missing Hive column name"))?
+                .to_lowercase();
+            let ty = match field
+                .hive_type
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("bigint") => PhysicalType::Bigint,
+                Some("string") => PhysicalType::String,
+                _ => return Err(unavailable("Unsupported Hive Parquet column type")),
+            };
+            Ok(FieldRead { name, ordinal, ty })
+        })
+        .collect()
+}
+
 impl Table {
     fn prepare(source: &Binding) -> Result<Self, Error> {
         let original = &source.original;
-        if original
-            .partition_keys
-            .as_ref()
-            .is_some_and(|keys| !keys.is_empty())
-        {
-            return Err(unavailable("Partitioned Hive tables are not supported"));
-        }
-        if original
-            .parameters
-            .as_ref()
-            .and_then(|p| p.get("object_not_readable"))
-            .is_some_and(|s| !s.is_empty())
-        {
-            return Err(unavailable(
-                "HIVE_TABLE_NOT_READABLE: Hive table is not readable",
-            ));
-        }
         let sd = original
             .storage
             .as_ref()
-            .ok_or_else(|| bad_metadata("Missing Hive storage descriptor"))?;
-        if sd.bucket_count.is_some_and(|n| n > 0)
-            || sd.bucket_columns.as_ref().is_some_and(|v| !v.is_empty())
-            || sd.stored_as_subdirectories == Some(true)
-        {
-            return Err(unavailable(
-                "Bucketed and skewed Hive layouts are not supported",
-            ));
-        }
-        let serde = sd.serde.as_ref().and_then(|s| s.library.as_deref());
-        if !matches!(
-            serde,
-            Some(
-                "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe"
-                    | "parquet.hive.serde.ParquetHiveSerDe"
-            )
-        ) || !matches!(
-            sd.input_format.as_deref(),
-            Some(
-                "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat"
-                    | "parquet.hive.DeprecatedParquetInputFormat"
-                    | "parquet.hive.MapredParquetInputFormat"
-            )
-        ) {
-            return Err(unavailable("Expected a Hive Parquet storage format"));
-        }
-        let directory = sd
-            .location
-            .as_ref()
-            .filter(|p| !p.is_empty())
-            .ok_or_else(|| bad_metadata("Missing Hive table location"))?
-            .clone();
-        let raw = sd
-            .columns
-            .as_deref()
-            .ok_or_else(|| bad_metadata("Missing Hive storage columns"))?;
-        let columns = raw
-            .iter()
-            .enumerate()
-            .map(|(ordinal, field)| {
-                let name = field
-                    .name
-                    .as_ref()
-                    .ok_or_else(|| bad_metadata("Missing Hive column name"))?
-                    .to_lowercase();
-                let ty = match field
-                    .hive_type
-                    .as_deref()
-                    .map(str::trim)
-                    .map(str::to_ascii_lowercase)
-                    .as_deref()
-                {
-                    Some("bigint") => PhysicalType::Bigint,
-                    Some("string") => PhysicalType::String,
-                    _ => return Err(unavailable("Unsupported Hive Parquet column type")),
-                };
-                Ok(FieldRead { name, ordinal, ty })
-            })
-            .collect::<Result<_, Error>>()?;
+            .ok_or_else(|| bad_metadata("Missing Hive table storage descriptor"))?;
+        check_layout(sd)?;
+        let mut columns = data_columns(sd)?;
+        let keys = original.partition_keys.as_deref().unwrap_or_default();
+        let (directory, partitions) = if keys.is_empty() {
+            (Some(parquet_directory(sd)?), None)
+        } else {
+            let plan = partition::Plan::bind(original, &columns, keys)?;
+            columns.extend_from_slice(&plan.keys);
+            (None, Some(Arc::new(plan)))
+        };
         Ok(Table {
             id: uuid::Uuid::now_v7().into_bytes(),
             directory,
+            partitions,
+            blocked: partition::blocked(original.parameters.as_ref()),
             columns,
             row_count: source.row_count.to_string(),
         })
@@ -242,6 +254,7 @@ impl Table {
             let kind = match c.ty {
                 PhysicalType::Bigint => ValueKind::Scalar(DataType::Int64),
                 PhysicalType::String => ValueKind::String,
+                PhysicalType::Partition(key) => key.kind(),
             };
             let (ty, binding) = Column {
                 name: c.name.clone(),
@@ -280,6 +293,7 @@ impl Table {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Split {
+    partition: Option<partition::Selected>,
     id: Id,
     path: String,
     size: u64,
@@ -296,7 +310,12 @@ impl std::fmt::Debug for Split {
 }
 impl ConnectorSplit for Split {
     fn retained_size_in_bytes(&self) -> u64 {
-        size_of::<Self>() as u64 + self.path.len() as u64
+        (size_of::<Self>()
+            + self.path.len()
+            + self
+                .partition
+                .as_ref()
+                .map_or(0, partition::Selected::heap_bytes)) as u64
     }
 }
 
@@ -449,6 +468,7 @@ impl TypedConnectorReadMetadata for Runtime {
 }
 
 pub(crate) struct Listing {
+    pub(crate) client: Arc<Client>,
     pub(crate) storage: Arc<RoleStorage>,
     pub(crate) runtime: tokio::runtime::Handle,
 }
