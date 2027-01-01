@@ -55,8 +55,9 @@ pub(super) async fn files<'a>(
     directory: &'a str,
     recursive: bool,
     ignore_absent: bool,
-    stop: &'a FileCancellation,
+    mut scan: DirectoryScan<'a>,
 ) -> Result<Files<'a>, Error> {
+    let stop = scan.stop;
     // RoleStorage resolves the exact prefix for this request. Its object
     // stream sends the first LIST only when polled, which a hit never does.
     let mut remote = listing
@@ -71,7 +72,11 @@ pub(super) async fn files<'a>(
         let mut cursor = 0;
         let mut found = false;
         loop {
-            stop.check()?;
+            // Dropping a partially enumerated directory must not publish
+            // its prefix to the shared cache, even on an all-hidden page.
+            if !scan.allows()? {
+                return;
+            }
             let entry = match &mut lookup {
                 Lookup::Hit(data) => {
                     let Some(entry) = data.files.get(cursor) else { break };
@@ -97,6 +102,9 @@ pub(super) async fn files<'a>(
                 Error::new(Kind::CorruptData, "Missing object modification time")
             })?;
             yield Status { path, size, modified_ms };
+        }
+        if !scan.allows()? {
+            return;
         }
         if !found && !ignore_absent
             && !matches!(&lookup, Lookup::Hit(data) if data.checked_absence)

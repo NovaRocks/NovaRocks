@@ -44,6 +44,34 @@ pub(super) struct Leaf {
 }
 
 impl Leaf {
+    /// Only a value-preserving read can compare the logical domain with
+    /// physical statistics. The storage reader also checks the annotation,
+    /// signedness and writer order of each endpoint before using it.
+    pub(super) fn carries_domain(&self, ty: novarocks_connector_types::ConnectorValueType) -> bool {
+        use Scalar::*;
+        use novarocks_connector_types::ConnectorValueType as T;
+        matches!(
+            (self.file, self.read, self.target, ty),
+            (Physical::Boolean, Boolean, Boolean, T::Boolean)
+                | (Physical::Integer, Tinyint, Tinyint, T::TinyInt)
+                | (Physical::Integer, Tinyint | Smallint, Smallint, T::SmallInt)
+                | (
+                    Physical::Integer,
+                    Tinyint | Smallint | Integer,
+                    Integer,
+                    T::Integer
+                )
+                | (
+                    Physical::Integer,
+                    Tinyint | Smallint | Integer | Bigint,
+                    Bigint,
+                    T::BigInt
+                )
+                | (Physical::Date, Date, Date, T::Date)
+                | (Physical::Bytes, String, String, T::Varchar)
+        )
+    }
+
     pub(super) fn bind(
         field: &ColumnDescriptor,
         read: Scalar,

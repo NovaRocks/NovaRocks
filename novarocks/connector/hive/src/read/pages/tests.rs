@@ -3,6 +3,10 @@
 //! Check the projection against the unprojected file, before creating the decoder.
 use super::*;
 use arrow_array::RecordBatch;
+use novarocks_connector_types::{Bound, ConnectorValueType, Domain, Range, ValueSet};
+use novarocks_fs::ParquetLeafPredicate;
+use std::collections::BTreeMap;
+
 fn requested(columns: &[FieldRead]) -> Requested<'_> {
     Requested {
         columns,
@@ -19,6 +23,170 @@ fn requested(columns: &[FieldRead]) -> Requested<'_> {
         by_name: true,
         zone: Zone::UTC,
     }
+}
+
+fn domains(entries: impl IntoIterator<Item = (usize, Domain)>) -> TupleDomain<Key> {
+    TupleDomain::with_column_domains(
+        entries
+            .into_iter()
+            .map(|(ordinal, domain)| (Key([1; 16], Some(ordinal)), domain))
+            .collect(),
+    )
+    .unwrap()
+}
+
+struct AtOpen {
+    covered: BTreeSet<Key>,
+    current: TupleDomain<Key>,
+}
+
+impl DynamicFilter<Key> for AtOpen {
+    fn columns_covered(&self) -> &BTreeSet<Key> {
+        &self.covered
+    }
+
+    fn current_predicate(&self) -> TupleDomain<Key> {
+        self.current.clone()
+    }
+
+    fn is_complete(&self) -> bool {
+        false
+    }
+
+    fn is_awaitable(&self) -> bool {
+        panic!("Hive must not wait again on the worker")
+    }
+
+    fn bounds_may_match(&self, key: &Key, bounds: &ColumnValueBounds) -> BoundsMatch {
+        assert!(self.covered.contains(key));
+        assert!(bounds.bounds_are_exact);
+        assert_eq!(bounds.min, bounds.max);
+        assert_eq!(bounds.value_count, Some(1));
+        assert_eq!(bounds.null_count, Some(u64::from(bounds.min.is_none())));
+        match &bounds.min {
+            Some(ConnectorValue::Integer(2)) => BoundsMatch::Impossible,
+            Some(ConnectorValue::Integer(1 | 3)) => BoundsMatch::Possible,
+            _ => BoundsMatch::Unknown,
+        }
+    }
+}
+
+#[test]
+fn opening_uses_the_prefilled_point_even_between_members_or_for_null() {
+    let columns = [FieldRead {
+        ordinal: 5,
+        name: "day".into(),
+        ty: PhysicalType::Partition(Scalar::Integer),
+        paths: vec![],
+    }];
+    let check = |raw: &str, filter: &AtOpen| {
+        let mut split = requested(&columns).split;
+        split.partition = Some(partition::Selected {
+            name: format!("day={raw}"),
+            directory: Directory::Data("s3://one/orders".into()),
+            splittable: true,
+            values: BTreeMap::from([(5, raw.into())]),
+            sources: BTreeMap::new(),
+        });
+        dynamic::before_open(&split, &columns, filter).map(|result| result.is_some())
+    };
+    let ty = ConnectorValueType::Integer;
+    let range = Range::try_new(
+        ty,
+        Bound::Inclusive(ConnectorValue::Integer(1)),
+        Bound::Inclusive(ConnectorValue::Integer(3)),
+    )
+    .unwrap();
+    let mut filter = AtOpen {
+        covered: BTreeSet::from([Key([1; 16], Some(5))]),
+        current: domains([(
+            5,
+            Domain::new(ValueSet::of_ranges(ty, vec![range]).unwrap(), false),
+        )]),
+    };
+    assert!(check("001", &filter).unwrap());
+    assert!(!check("002", &filter).unwrap());
+    assert!(!check("004", &filter).unwrap());
+    assert!(!check(r"\N", &filter).unwrap());
+    assert!(check("invalid", &filter).is_err());
+    filter.current = domains([(5, Domain::only_null(ty))]);
+    assert!(check(r"\N", &filter).unwrap());
+    assert!(check("__HIVE_DEFAULT_PARTITION__", &filter).unwrap());
+    assert!(!check("1", &filter).unwrap());
+    filter.current = domains([(5, Domain::single_value(ConnectorValue::BigInt(1)).unwrap())]);
+    assert!(check("2", &filter).unwrap());
+    filter.current = TupleDomain::none();
+    assert!(!check("3", &filter).unwrap());
+    filter.current = TupleDomain::all();
+    // A snapshot may lack an enclosing domain even though the membership
+    // index can still answer point queries on this scan.
+    assert!(!check("002", &filter).unwrap());
+    filter.covered = BTreeSet::from([Key([2; 16], Some(5))]);
+    assert!(check("002", &filter).unwrap());
+}
+
+#[test]
+fn dynamic_domains_follow_bound_scalar_leaves_and_skip_unsafe_conversions() {
+    let schema = SchemaDescriptor::new(Arc::new(
+        parquet::schema::parser::parse_message_type(
+            "message t {
+                optional group prefix { optional int32 a; optional int32 b; }
+                optional int32 amount;
+                optional binary code (UTF8);
+                optional binary old_number (UTF8);
+                optional int64 label;
+            }",
+        )
+        .unwrap(),
+    ));
+    let field = |ordinal, name: &str, scalar| FieldRead {
+        paths: vec![],
+        name: name.into(),
+        ordinal,
+        ty: PhysicalType::File(HiveType::Scalar(scalar)),
+    };
+    let amount = field(0, "amount", Scalar::Bigint);
+    let columns = [
+        field(1, "added", Scalar::Bigint),
+        field(2, "code", Scalar::Varchar(3)),
+        field(3, "old_number", Scalar::Bigint),
+        field(4, "label", Scalar::String),
+        amount.clone(),
+        amount,
+    ];
+    let mut input = requested(&columns);
+    input.split.partition = Some(partition::Selected {
+        name: "day=1".into(),
+        directory: Directory::Data("s3://one/orders".into()),
+        splittable: true,
+        values: BTreeMap::new(),
+        sources: BTreeMap::from([
+            (0, HiveType::Scalar(Scalar::Integer)),
+            (3, HiveType::Scalar(Scalar::String)),
+        ]),
+    });
+    let projection = Projection::bind(&schema, input).unwrap();
+    let number = Domain::single_value(ConnectorValue::BigInt(8)).unwrap();
+    let text = Domain::single_value(ConnectorValue::Varchar("123".into())).unwrap();
+    let current = domains([
+        (0, number.clone()),
+        (1, number.clone()),
+        (2, text.clone()),
+        // Invalid text can become NULL even when every stored value is non-null.
+        (3, Domain::only_null(ConnectorValueType::BigInt)),
+        (4, text.clone()),
+    ]);
+    assert_eq!(
+        projection
+            .leaf_predicates([1; 16], &columns, &current)
+            .as_ref(),
+        [ParquetLeafPredicate::new(2, number)]
+    );
+    assert!(
+        projection
+            .leaf_predicates([1; 16], &columns, &domains([(0, text)]))
+            .is_empty()
+    );
 }
 
 fn hidden(column: Hidden) -> FieldRead {
@@ -228,7 +396,7 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
     for columns in [
         vec![],
         vec![note.clone()],
-        vec![note, amount.clone(), amount],
+        vec![note.clone(), amount.clone(), amount.clone()],
         file_columns,
         with_amount,
     ] {
@@ -259,6 +427,7 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
                 FileReaderOptions::default(),
                 cx.clone(),
                 input,
+                TupleDomain::all(),
                 &resources,
             )
             .await
@@ -371,6 +540,57 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
         }
         assert_eq!(total, 3);
     }
+    // Both row groups belong to this range. Only the opening predicate can
+    // remove one. A later change to the driver cannot replace the reader.
+    let columns = [note, amount];
+    for (current, positions, groups) in [
+        (TupleDomain::all(), 3, 2),
+        (
+            domains([(0, Domain::single_value(ConnectorValue::BigInt(8)).unwrap())]),
+            1,
+            1,
+        ),
+        (
+            domains([(1, Domain::only_null(ConnectorValueType::Varchar))]),
+            2,
+            1,
+        ),
+    ] {
+        let mut filter = AtOpen {
+            covered: BTreeSet::from([Key([1; 16], Some(0)), Key([1; 16], Some(1))]),
+            current,
+        };
+        let input = requested(&columns);
+        let selected = dynamic::before_open(&input.split, &columns, &filter)
+            .unwrap()
+            .unwrap();
+        let mut reader = Reader::open(
+            file.clone(),
+            FileReadRange::WholeFile,
+            FileReaderOptions::default(),
+            cx.clone(),
+            input,
+            selected,
+            &resources,
+        )
+        .await
+        .unwrap();
+        filter.current = TupleDomain::none();
+        assert!(
+            dynamic::before_open(&requested(&columns).split, &columns, &filter)
+                .unwrap()
+                .is_none()
+        );
+        let progress = Mutex::new(Progress::default());
+        let mut seen = 0;
+        while let Some(page) = reader.next(&resources, &progress).await.unwrap() {
+            seen += page.position_count();
+        }
+        assert_eq!(seen, positions);
+        let metrics = progress.into_inner().unwrap().metrics.file;
+        assert_eq!(metrics.row_groups_read, groups);
+        assert_eq!(metrics.row_groups_pruned, 2 - groups);
+    }
     std::fs::write(path, vec![0; data.len()]).unwrap();
     assert!(
         Reader::open(
@@ -379,6 +599,7 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
             FileReaderOptions::default(),
             cx,
             requested(&[]),
+            TupleDomain::all(),
             &resources
         )
         .await

@@ -36,10 +36,8 @@ fn metadata_keeps_both_spellings_and_checks_the_exact_domain_after_compaction() 
     assert!(rows.rows(&stop).next().unwrap().is_err());
 }
 
-#[test]
-fn metadata_projection_iterates_names_even_without_any_file_format() {
-    let plan = integers();
-    let storage = Storage {
+fn projected_storage() -> Storage {
+    Storage {
         location: Some("s3://warehouse/orders/".into()),
         columns: None,
         input_format: None,
@@ -52,7 +50,13 @@ fn metadata_projection_iterates_names_even_without_any_file_format() {
         parameters: None,
         skew: None,
         stored_as_subdirectories: None,
-    };
+    }
+}
+
+#[test]
+fn metadata_projection_iterates_names_even_without_any_file_format() {
+    let plan = integers();
+    let storage = projected_storage();
     let exact = set(&[1, 3], false);
     let projection = Projection::bind(
         &plan.keys,
@@ -227,6 +231,61 @@ fn a_queued_partition_is_checked_again_even_without_projected_keys() {
 }
 
 impl Prepared {
+    // Static selection {1, 3} exceeds both thresholds. At enumeration
+    // time the projected source replays the compact range [1, 3].
+    pub(in crate::read) fn deferred_integer(limit: usize) -> (Self, Domains) {
+        let plan = integers();
+        let exact = set(&[1, 3], false);
+        let compact = simplify(&exact, 1).unwrap();
+        let projection = Projection::bind(
+            &plan.keys,
+            &Parameters::from([
+                ("projection.p.type".into(), "integer".into()),
+                ("projection.p.range".into(), "1,3".into()),
+            ]),
+            &Storage {
+                location: Some("s3://one/orders/".into()),
+                columns: Some(Vec::new()),
+                input_format: Some("parquet.hive.MapredParquetInputFormat".into()),
+                serde: Some(novarocks_hive_metastore::Serde {
+                    library: Some("parquet.hive.serde.ParquetHiveSerDe".into()),
+                    name: None,
+                    parameters: None,
+                }),
+                ..projected_storage()
+            },
+            &compact,
+            "2026-01-01T00:00:00".parse().unwrap(),
+        )
+        .unwrap();
+        let origin = Origin::Projected(Box::new(projection));
+        let filter = PartitionFilter {
+            summary: exact.clone(),
+            predicate: None,
+            split_predicate: None,
+        };
+        let source = plan
+            .select_names(
+                &origin,
+                exact.clone(),
+                compact,
+                &filter,
+                1,
+                &FileCancellation::new(),
+            )
+            .unwrap();
+        assert!(matches!(source, Source::Deferred { .. }));
+        (
+            Self {
+                plan,
+                origin,
+                source,
+                limit,
+            },
+            exact,
+        )
+    }
+
     pub(in crate::read) fn queued_integer(name: &str) -> Self {
         Self {
             plan: integers(),

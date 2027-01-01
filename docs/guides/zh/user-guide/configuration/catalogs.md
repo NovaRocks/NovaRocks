@@ -61,6 +61,18 @@ SELECT amount FROM shop.sales.flat_orders WHERE note IS NULL ORDER BY amount;
 
 当前可读取普通、非分桶的 Parquet 数据。支持布尔、整数、浮点、定点数、字符、二进制、日期、时间戳及其组成的 ROW、ARRAY、MAP 列。目录顶层的可见非空文件都会参与读取，不要求扩展名。跳过以点或下划线开头的文件、零字节对象和下层目录。可见文件损坏会使查询失败。没有可读文件时 `count(*)` 返回零，列举失败则报错。
 
+### 为 Hive 的 Join 等待动态过滤
+
+如果一个大表按日期分区，Join 另一侧只选出少数几天，协调器可以在首次分派前等候这些日期，减少分区详情请求和文件列举。Hive 默认不等候。要修改整个目录的默认值，可在各角色的目录文件中设置 `hive.dynamic-filtering.wait-timeout=250ms`。要只修改当前会话中的 `shop` 目录，可执行以下语句。
+
+```sql
+SET SESSION shop.dynamic_filtering_wait_timeout = '250ms';
+SHOW SESSION LIKE 'shop.dynamic_filtering_wait_timeout';
+RESET SESSION shop.dynamic_filtering_wait_timeout;
+```
+
+时间用尽后扫描继续，后续批次仍可使用新到的条件。Worker 不再等待。若匹配日期在分片已分派、文件尚未读取时到达，Worker 仍能跳过无关分区的文件。已取回的分区照常计入扫描上限，动态过滤也不能替代目录要求的静态分区条件。关闭 `enable_dynamic_filtering` 后，这项等待不生效。
+
 ### 查看文件、分区和表参数
 
 使用双引号显式引用隐藏列。`SELECT *` 和 `SHOW COLUMNS` 只显示普通列与分区键。下面的查询按文件核对一个分区内的行数。

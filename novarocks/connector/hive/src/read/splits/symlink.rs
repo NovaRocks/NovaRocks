@@ -78,34 +78,52 @@ pub(super) fn files<'a>(
     request: &'a ConnectorRequestContext,
     table: &'a SchemaTableName,
     directory: &'a str,
-    stop: &'a FileCancellation,
+    mut scan: DirectoryScan<'a>,
 ) -> BoxStream<'a, Result<Status, Error>> {
     Box::pin(async_stream::try_stream! {
+        let stop = scan.stop;
         let mut manifest = Manifest::default();
         // Only the final name is hidden for the direct manifest listing,
         // irrespective of the table's recursive and archive settings.
         let mut entries = listing.storage.list(request, directory, true, stop).await?;
-        while let Some(entry) = entries.next().await {
-            stop.check()?;
+        loop {
+            if !scan.allows()? {
+                return;
+            }
+            let Some(entry) = entries.next().await else { break };
             let (path, size, dir, modified, _) = entry?.into_parts();
+            if !scan.allows()? {
+                return;
+            }
             if dir || path.rsplit('/').next().is_some_and(|name| name.starts_with(['.', '_'])) {
                 continue;
             }
             let identity = FileIdentity::new(path, size, modified);
             let file = listing.storage.open(request, identity, stop).await?;
+            if !scan.allows()? {
+                return;
+            }
             let bytes = file.read(FileReadRange::WholeFile, stop).await?;
             manifest.append(&bytes, stop)?;
         }
         for (parent, targets) in &manifest.parents {
-            stop.check()?;
             let mut retry = false;
             loop {
-                let mut listed = listing::files(listing, request, table, parent, true, false, stop).await?;
+                if !scan.allows()? {
+                    return;
+                }
+                let mut listed = listing::files(listing, request, table, parent, true, false, scan.clone()).await?;
                 while let Some(status) = listed.entries.next().await {
                     let status = status?;
+                    if !scan.allows()? {
+                        return;
+                    }
                     if let Some(slot) = targets.get(&status.path) {
                         manifest.statuses[*slot] = Some(status);
                     }
+                }
+                if !scan.allows()? {
+                    return;
                 }
                 if retry || !listed.cached || targets.values().all(|&slot| manifest.statuses[slot].is_some()) {
                     break;

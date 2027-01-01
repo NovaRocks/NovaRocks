@@ -29,6 +29,10 @@ fn request() -> ConnectorRequestContext {
     .unwrap()
 }
 
+fn unfiltered(stop: &FileCancellation) -> DirectoryScan<'_> {
+    DirectoryScan { stop, filter: None }
+}
+
 async fn fixture(filter: &str) -> (TcpListener, Listing) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -183,6 +187,115 @@ fn object(path: &str, size: usize) -> String {
     )
 }
 
+fn projected_table(limit: usize) -> (Table, TupleDomain<String>) {
+    let (partitions, exact) = partition::Prepared::deferred_integer(limit);
+    let table = Table {
+        id: [3; 16],
+        source: Some(SchemaTableName::try_new("sales", "orders").unwrap()),
+        directory: None,
+        path_filter: None,
+        metadata_kind: None,
+        metadata: None,
+        partitions: Some(Arc::new(partitions)),
+        recursive: false,
+        by_name: true,
+        blocked: false,
+        splittable: true,
+        columns: Vec::new(),
+        row_count: "$rows".into(),
+    };
+    (table, exact)
+}
+
+#[tokio::test]
+async fn only_exclusions_before_the_detail_batch_reduce_the_scan_count() {
+    let (_, mut listing) = fixture("READ_ALL").await;
+    listing.loaders.first_batch = 3;
+    listing.loaders.max_batch = 3;
+    let ctx = request();
+    let stop = FileCancellation::from_connector_request(&ctx);
+    for (early, limit) in [(true, 2), (false, 3), (false, 2)] {
+        let (table, exact) = projected_table(limit);
+        let (current, filter) = watch::channel(if early {
+            exact.clone()
+        } else {
+            TupleDomain::all()
+        });
+        let mut details = table
+            .partitions
+            .as_ref()
+            .unwrap()
+            .load(&listing, &ctx, &stop, &table, &filter);
+        assert_eq!(details.try_next().await.unwrap().unwrap().name, "p=1");
+        // The three names in the original window are already selected.
+        // Rechecking before returning p=2 can save its LIST but not its pull.
+        current.send_replace(exact);
+        let next = details.try_next().await;
+        if !early && limit == 2 {
+            assert!(
+                matches!(next, Err(e) if e == Error::hive_partition_limit("sales", "orders", 2))
+            );
+        } else {
+            assert_eq!(next.unwrap().unwrap().name, "p=3");
+            assert!(details.try_next().await.unwrap().is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_filtered_window_does_not_finish_the_scan() {
+    use novarocks_connector_types::Domain;
+    let (_, mut listing) = fixture("READ_ALL").await;
+    listing.loaders.first_batch = 1;
+    let (table, _) = projected_table(1);
+    let (_, filter) = watch::channel(
+        TupleDomain::with_column_domains(BTreeMap::from([(
+            "p".into(),
+            Domain::single_value(ConnectorValue::Integer(3)).unwrap(),
+        )]))
+        .unwrap(),
+    );
+    let ctx = request();
+    let stop = FileCancellation::from_connector_request(&ctx);
+    let mut details = table
+        .partitions
+        .as_ref()
+        .unwrap()
+        .load(&listing, &ctx, &stop, &table, &filter);
+    assert_eq!(details.try_next().await.unwrap().unwrap().name, "p=3");
+    assert!(details.try_next().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_late_exclusion_after_three_pulls_skips_the_parked_list() {
+    let (_, mut listing) = fixture("READ_ALL").await;
+    listing.slots = tokio::sync::Semaphore::new(1);
+    let ctx = request();
+    let stop = FileCancellation::from_connector_request(&ctx);
+    let (table, exact) = projected_table(3);
+    let (current, filter) = watch::channel(TupleDomain::all());
+    let mut pulled = table
+        .partitions
+        .as_ref()
+        .unwrap()
+        .load(&listing, &ctx, &stop, &table, &filter)
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    assert_eq!(pulled.len(), 3);
+    let second = pulled.remove(1);
+    assert_eq!(second.name, "p=2");
+    let permit = listing.slots.acquire().await.unwrap();
+    let mut files = directory(&listing, &ctx, &table, Some(second), false, &stop, &filter);
+    let mut next = Box::pin(files.try_next());
+    assert!(futures::poll!(&mut next).is_pending());
+    current.send_replace(exact);
+    drop(permit);
+    // No server is running. Resuming must finish synchronously without LIST.
+    assert!(matches!(futures::poll!(&mut next), Poll::Ready(Ok(None))));
+    assert_eq!(listing.slots.available_permits(), 1);
+}
+
 #[test]
 fn path_matcher_distinguishes_null_domains_unknown_roots_and_errors() {
     use novarocks_connector_types::{ConnectorValueType, Domain};
@@ -279,7 +392,8 @@ async fn path_filters_see_manifest_targets_without_changing_cached_directories_o
             };
             let ctx = request();
             let stop = FileCancellation::from_connector_request(&ctx);
-            let mut files = directory(&listing, &ctx, &table, None, false, &stop);
+            let (_, current) = watch::channel(TupleDomain::all());
+            let mut files = directory(&listing, &ctx, &table, None, false, &stop, &current);
             for (path, size) in expected {
                 let mut file = files.try_next().await.unwrap().unwrap();
                 let split = file.take(table.id, listing.loaders.splits).unwrap();
@@ -326,7 +440,7 @@ async fn a_hit_replays_only_the_archive_filtered_files_across_pages() {
                 (request(), true),
             ] {
                 let stop = FileCancellation::from_connector_request(&ctx);
-                let listed = files(&listing, &ctx, &table, "s3a://one/p", true, false, &stop)
+                let listed = files(&listing, &ctx, &table, "s3a://one/p", true, false, unfiltered(&stop))
                     .await
                     .unwrap();
                 assert_eq!(listed.cached, cached);
@@ -340,7 +454,7 @@ async fn a_hit_replays_only_the_archive_filtered_files_across_pages() {
             let stop = FileCancellation::new();
             stop.cancel();
             assert!(matches!(
-                files(&listing, &request(), &table, "s3a://one/p", true, false, &stop).await,
+                files(&listing, &request(), &table, "s3a://one/p", true, false, unfiltered(&stop)).await,
                 Err(error) if error.kind() == Kind::Cancelled
             ));
         })
@@ -368,9 +482,17 @@ async fn a_partial_page_failed_request_or_early_close_never_warms_either_layer()
         let ctx = request();
         for step in ["drop", "cancel", "failure", "success"] {
             let stop = FileCancellation::from_connector_request(&ctx);
-            let mut listed = files(&listing, &ctx, &table, "s3://one/p", true, false, &stop)
-                .await
-                .unwrap();
+            let mut listed = files(
+                &listing,
+                &ctx,
+                &table,
+                "s3://one/p",
+                true,
+                false,
+                unfiltered(&stop),
+            )
+            .await
+            .unwrap();
             assert!(!listed.cached);
             let status = listed.entries.try_next().await.unwrap().unwrap();
             if step == "success" {
@@ -406,9 +528,17 @@ async fn a_late_listing_cannot_replace_the_new_value_or_touch_a_similar_prefix()
         let read = async |root: &str, size: u64, cached: bool| {
             let ctx = request();
             let stop = FileCancellation::from_connector_request(&ctx);
-            let listed = files(&listing, &ctx, &table, root, false, false, &stop)
-                .await
-                .unwrap();
+            let listed = files(
+                &listing,
+                &ctx,
+                &table,
+                root,
+                false,
+                false,
+                unfiltered(&stop),
+            )
+            .await
+            .unwrap();
             assert_eq!(listed.cached, cached);
             let rows = listed.entries.try_collect::<Vec<_>>().await.unwrap();
             assert_eq!(rows.len(), 1);
@@ -418,7 +548,7 @@ async fn a_late_listing_cannot_replace_the_new_value_or_touch_a_similar_prefix()
         read(other, 100, false).await;
         let ctx = request();
         let stop = FileCancellation::from_connector_request(&ctx);
-        let mut old = files(&listing, &ctx, &table, raw, false, false, &stop)
+        let mut old = files(&listing, &ctx, &table, raw, false, false, unfiltered(&stop))
             .await
             .unwrap();
         assert_eq!(old.entries.try_next().await.unwrap().unwrap().size, 1);
@@ -471,9 +601,17 @@ async fn an_oversized_directory_streams_without_publishing_a_prefix() {
         let ctx = request();
         let stop = FileCancellation::from_connector_request(&ctx);
         for _ in 0..2 {
-            let listed = files(&listing, &ctx, &table, "s3://one/p", true, false, &stop)
-                .await
-                .unwrap();
+            let listed = files(
+                &listing,
+                &ctx,
+                &table,
+                "s3://one/p",
+                true,
+                false,
+                unfiltered(&stop),
+            )
+            .await
+            .unwrap();
             assert!(!listed.cached);
             assert_eq!(
                 listed.entries.try_collect::<Vec<_>>().await.unwrap().len(),
@@ -517,7 +655,7 @@ async fn stale_targets_reload_once_without_reusing_the_manifest_or_mixing_versio
             (request(), None),
         ] {
             let stop = FileCancellation::from_connector_request(&ctx);
-            let rows = symlink::files(&listing, &ctx, &table, "s3://one/links", &stop)
+            let rows = symlink::files(&listing, &ctx, &table, "s3://one/links", unfiltered(&stop))
                 .map_ok(|file| file.size)
                 .try_collect::<Vec<_>>()
                 .await;

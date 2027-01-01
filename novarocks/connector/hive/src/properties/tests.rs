@@ -3,6 +3,33 @@
 use super::*;
 
 #[test]
+fn dynamic_filter_wait_is_zero_by_default_and_validated_on_both_roles() {
+    use novarocks_connector_api::connector::{
+        ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Duration,
+    };
+    assert_eq!(
+        targets(WAIT_ALIAS),
+        Some([DYNAMIC_FILTERING_WAIT_TIMEOUT].as_slice())
+    );
+    for coordinator in [false, true] {
+        let mut values = BTreeMap::from([(
+            "hive.metastore.uri".into(),
+            "thrift://localhost:9083".into(),
+        )]);
+        let config = Config::parse(&values, coordinator).unwrap();
+        assert_eq!(config.loaders.wait.to_string(), "0.00m");
+        assert_eq!(
+            config.session_defaults()[SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT],
+            Public(Duration(config.loaders.wait))
+        );
+        for bad in ["-1s", "1", "bad"] {
+            values.insert(DYNAMIC_FILTERING_WAIT_TIMEOUT.into(), bad.into());
+            assert!(Config::parse(&values, coordinator).is_err());
+        }
+    }
+}
+
+#[test]
 fn partition_defaults_and_positive_integer_limits_are_catalog_local() {
     let mut values = BTreeMap::from([(
         "hive.metastore.uri".into(),

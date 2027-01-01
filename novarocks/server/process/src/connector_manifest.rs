@@ -829,17 +829,18 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
         novarocks_query::sql::session::registry::SessionPropertyError,
     > {
         use novarocks_connector_api::connector::ConnectorSessionDefaultValue::{
-            Boolean, DataSize, DoubleBits, SchemaNames,
+            Boolean, DataSize, DoubleBits, Duration, SchemaNames,
         };
         use novarocks_connector_api::connector::{
             ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
         };
         use novarocks_hive::properties::{
-            FILTER_SCHEMAS, IGNORE_ABSENT, MIN_WEIGHT, NAMES, PARQUET_SIZE, PRECISION,
-            REQUIRE_FILTER, ROW_PROJECTION, SESSION_FILTER_SCHEMAS, SESSION_IGNORE_ABSENT,
+            DYNAMIC_FILTERING_WAIT_TIMEOUT, FILTER_SCHEMAS, IGNORE_ABSENT, MIN_WEIGHT, NAMES,
+            PARQUET_SIZE, PRECISION, REQUIRE_FILTER, ROW_PROJECTION,
+            SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT, SESSION_FILTER_SCHEMAS, SESSION_IGNORE_ABSENT,
             SESSION_MIN_WEIGHT, SESSION_NAMES, SESSION_PARQUET_SIZE, SESSION_PRECISION,
             SESSION_REQUIRE_FILTER, SESSION_ROW_PROJECTION, SESSION_SIZE, SESSION_WEIGHTED, SIZE,
-            WEIGHTED, precision, split_size, valid_weight,
+            WEIGHTED, parse_dynamic_filtering_wait_timeout, precision, split_size, valid_weight,
         };
         use novarocks_query::sql::session::registry::{
             PropertyDeclaration, SessionPropertyDefaultSource as Source, SessionPropertyError,
@@ -869,11 +870,13 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             });
         };
         let (
+            Some(Public(Duration(wait))),
             Some(Public(DataSize(general))),
             Some(Public(DataSize(parquet))),
             Some(Public(Boolean(weighted))),
             Some(Public(DoubleBits(minimum))),
         ) = (
+            defaults.get(SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT),
             defaults.get(SESSION_SIZE),
             defaults.get(SESSION_PARQUET_SIZE),
             defaults.get(SESSION_WEIGHTED),
@@ -898,6 +901,17 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             )
         };
         Ok(vec![
+            PropertyDeclaration::catalog(
+                SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT,
+                T::Varchar,
+                Some(V::Varchar(wait.to_string())),
+                "Duration to wait for completion of dynamic filters during split generation",
+                false,
+                |v| match v {
+                    V::Varchar(value) if parse_dynamic_filtering_wait_timeout(value).is_some() => Ok(()),
+                    _ => Err("Expected a valid duration".into()),
+                },
+            )?.with_default_source(Source::Deployment(DYNAMIC_FILTERING_WAIT_TIMEOUT)),
             size(SESSION_SIZE,*general,"Max split size")?.with_default_source(Source::Deployment(SIZE)),
             size(SESSION_PARQUET_SIZE,*parquet,"Max split size for Parquet files")?.with_default_source(Source::Deployment(PARQUET_SIZE)),
             PropertyDeclaration::catalog(SESSION_WEIGHTED,T::Boolean,Some(V::Boolean(*weighted)),"Enable estimating split weights based on size in bytes",false, |_|Ok(()))?.with_default_source(Source::Deployment(WEIGHTED)),

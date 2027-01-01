@@ -49,6 +49,18 @@ pub struct ParquetLeafReader {
 }
 
 impl ParquetFooterRead {
+    /// Apply necessary domains bound to this footer's physical leaves. As
+    /// with the Arrow reader, the predicates are supplied after the footer.
+    /// Selection still uses the original split range and row-group ordinals.
+    pub fn open_leaves_with_predicates(
+        mut self,
+        leaves: Vec<usize>,
+        predicates: Arc<[ParquetLeafPredicate]>,
+    ) -> FileResult<ParquetLeafReader> {
+        self.request.predicates = predicates;
+        self.open_leaves(leaves)
+    }
+
     /// Continue this read using the file's physical leaf ordinals. Only
     /// whole row groups within the split participate. The caller binds the
     /// leaves against this footer, including any nested projection.

@@ -11,6 +11,47 @@ const SETTINGS: SplitSettings = SplitSettings {
 };
 
 #[test]
+fn wait_uses_the_precise_catalog_value_unless_overridden_by_the_session() {
+    use crate::properties::{Config, DYNAMIC_FILTERING_WAIT_TIMEOUT};
+    let config = Config::parse(
+        &BTreeMap::from([
+            (
+                "hive.metastore.uri".into(),
+                "thrift://localhost:9083".into(),
+            ),
+            (DYNAMIC_FILTERING_WAIT_TIMEOUT.into(), "0.001s".into()),
+        ]),
+        true,
+    )
+    .unwrap();
+    let session = || {
+        ConnectorSession::try_new("q", "u", "UTC", "en", std::time::SystemTime::UNIX_EPOCH).unwrap()
+    };
+    assert_eq!(config.loaders.wait.to_string(), "0.00s");
+    assert_eq!(
+        config.loaders.dynamic_filter_wait(&session()).unwrap(),
+        Duration::from_millis(1)
+    );
+    let resolve = |value| {
+        let session = session()
+            .try_with_properties(BTreeMap::from([(
+                SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT.into(),
+                value,
+            )]))
+            .unwrap();
+        config.loaders.dynamic_filter_wait(&session)
+    };
+    for (text, millis) in [("0s", 0), ("500us", 1), ("1.5s", 1500)] {
+        assert_eq!(
+            resolve(ConnectorValue::Varchar(text.into())).unwrap(),
+            Duration::from_millis(millis)
+        );
+    }
+    assert!(resolve(ConnectorValue::Varchar("bad".into())).is_err());
+    assert!(resolve(ConnectorValue::Integer(1)).is_err());
+}
+
+#[test]
 fn visible_objects_are_relative_to_the_unmodified_root() {
     let root = prefix("s3a://bucket/_data//");
     assert!(visible(&root, "s3a://bucket/_data//part%2Fone", false));
@@ -366,6 +407,67 @@ async fn closing_a_rate_wait_discards_the_charged_remainder() {
 }
 
 #[tokio::test]
+async fn resumed_poll_uses_ready_domains_without_waiting_for_the_rest() {
+    use novarocks_connector_types::Domain;
+    let (send, receive) = futures::channel::oneshot::channel();
+    let mut source = source(Box::pin(futures::stream::once(async move {
+        receive.await.unwrap()
+    })));
+    let partitions = Arc::new(partition::Prepared::queued_integer("p=2"));
+    let key = Key(source.id, Some(0));
+    let other = Key([1; 16], Some(0));
+    let assignments = [
+        Assignment::try_new("p", key.clone(), ConnectorValueType::Integer).unwrap(),
+        Assignment::try_new("other", other.clone(), ConnectorValueType::Integer).unwrap(),
+    ];
+    let columns = partitions.filter_columns(
+        source.id,
+        &BTreeSet::from([key.clone(), other]),
+        &assignments,
+    );
+    let (current, observed) = watch::channel(TupleDomain::all());
+    source.feedback = Some(Feedback {
+        current,
+        wait: Duration::from_secs(2),
+        columns,
+        partitions,
+    });
+    let targets = source.dynamic_filter_targets();
+    assert_eq!(targets.wait, Duration::from_secs(2));
+    assert_eq!(targets.columns, BTreeSet::from([key.clone()]));
+    let pending = |v| {
+        DynamicFilterSnapshot::new(
+            TupleDomain::with_column_domains(BTreeMap::from([(
+                key.clone(),
+                Domain::single_value(v).unwrap(),
+            )]))
+            .unwrap(),
+            false,
+        )
+    };
+    let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+    let wrong_type = pending(ConnectorValue::BigInt(1));
+    assert!(source.poll_next_batch(&mut cx, 1, &wrong_type).is_pending());
+    assert!(observed.borrow().is_all());
+    let mut file = single("a");
+    file.partition = Some(partition::Selected {
+        name: "p=2".into(),
+        directory: Directory::Data("s3://bucket/p=2".into()),
+        values: Default::default(),
+        sources: Default::default(),
+        splittable: true,
+    });
+    assert!(send.send(Ok(file)).is_ok());
+    let narrowed = pending(ConnectorValue::Integer(1));
+    let Poll::Ready(Ok(batch)) = source.poll_next_batch(&mut cx, 1, &narrowed) else {
+        panic!("the original poll did not resume")
+    };
+    assert!(batch.is_empty() && batch.no_more_splits());
+    assert_eq!(source.profile_snapshot().files_pruned, 1);
+    source.close().unwrap();
+}
+
+#[tokio::test]
 async fn a_filtered_borrow_charges_a_permit_and_keeps_the_next_file_pending() {
     let selected = partition::Selected {
         name: "p=07".into(),
@@ -384,7 +486,11 @@ async fn a_filtered_borrow_charges_a_permit_and_keeps_the_next_file_pending() {
     let (current, _) = watch::channel(TupleDomain::all());
     source.feedback = Some(Feedback {
         current,
-        columns: BTreeMap::from([(Key(source.id, Some(0)), "p".into())]),
+        wait: Duration::ZERO,
+        columns: BTreeMap::from([(
+            Key(source.id, Some(0)),
+            ("p".into(), ConnectorValueType::Integer),
+        )]),
         partitions: Arc::new(partition::Prepared::queued_integer(&selected.name)),
     });
     source.rate = Some(Rate::new(1));

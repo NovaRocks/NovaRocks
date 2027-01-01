@@ -8,6 +8,7 @@ use novarocks_config_declaration::{
     CatalogDeclarationSet, CatalogPropertyDeclaration, Component, DefaultPolicy, Policy,
     ValueSyntax,
 };
+use novarocks_connector_types::ConnectorMaintenanceDuration;
 use novarocks_hive_metastore::Client;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -49,6 +50,10 @@ const PROJECTION: &str = "hive.partition-projection-enabled";
 const MIN_BATCH: &str = "hive.metastore.partition-batch-size.min";
 const MAX_BATCH: &str = "hive.metastore.partition-batch-size.max";
 const RATE: &str = "hive.max-splits-per-second";
+pub const DYNAMIC_FILTERING_WAIT_TIMEOUT: &str = "hive.dynamic-filtering.wait-timeout";
+pub const SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT: &str = "dynamic_filtering_wait_timeout";
+const WAIT_ALIAS: &str = "hive.dynamic-filtering-probe-blocking-timeout";
+const DEFAULT_WAIT: &str = "0m";
 pub const SIZE: &str = "hive.max-split-size";
 pub const PARQUET_SIZE: &str = "hive.parquet.max-split-size";
 pub const WEIGHTED: &str = "hive.size-based-split-weights-enabled";
@@ -131,6 +136,7 @@ pub fn targets(key: &str) -> Option<&'static [&'static str]> {
         FILE_COUNT => Some(&[FILE_BYTES]),
         QUERY_FILE_COUNT => Some(&[QUERY_FILE_BYTES]),
         GLACIER_ALIAS => Some(&[GLACIER]),
+        WAIT_ALIAS => Some(&[DYNAMIC_FILTERING_WAIT_TIMEOUT]),
         TIMEOUT_ALIAS => Some(&[CONNECT, READ]),
         IMPERSONATION_ALIAS => Some(&[IMPERSONATION]),
         _ => None,
@@ -270,6 +276,13 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
             false,
             "Maximum Hive split delivery rate per scan",
         ),
+        property(
+            DYNAMIC_FILTERING_WAIT_TIMEOUT,
+            Trino(DEFAULT_WAIT),
+            false,
+            "Duration to wait for completion of dynamic filters during split generation",
+        ),
+        alias(WAIT_ALIAS, "Alias of hive.dynamic-filtering.wait-timeout"),
         property(
             SIZE,
             Trino("64MB"),
@@ -662,8 +675,14 @@ pub fn valid_weight(weight: f64) -> bool {
     weight > 0.0 && weight <= 1.0
 }
 
+pub fn parse_dynamic_filtering_wait_timeout(text: &str) -> Option<ConnectorMaintenanceDuration> {
+    ConnectorMaintenanceDuration::parse(text)
+        .filter(|wait| wait.rounded_millis().is_some_and(|millis| millis >= 0))
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct LoaderSettings {
+    pub(crate) wait: ConnectorMaintenanceDuration,
     pub(crate) rate: Option<usize>,
     pub(crate) splits: SplitSettings,
     pub(crate) outstanding: usize,
@@ -694,12 +713,16 @@ pub struct Config {
 impl Config {
     pub fn session_defaults(&self) -> novarocks_connector_api::connector::ConnectorSessionDefaults {
         use novarocks_connector_api::connector::ConnectorSessionDefaultValue::{
-            Boolean, DataSize, DoubleBits, RedirectCatalog, SchemaNames,
+            Boolean, DataSize, DoubleBits, Duration, RedirectCatalog, SchemaNames,
         };
         use novarocks_connector_api::connector::{
             ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
         };
         BTreeMap::from([
+            (
+                SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT,
+                Public(Duration(self.loaders.wait)),
+            ),
             (SESSION_SIZE, Public(DataSize(self.loaders.splits.general))),
             (
                 SESSION_PARQUET_SIZE,
@@ -847,6 +870,14 @@ impl Config {
                 missing_partitions: flag(MISSING_PARTS, get(MISSING).unwrap_or("true"))?,
             },
             loaders: LoaderSettings {
+                wait: parse_dynamic_filtering_wait_timeout(
+                    get(DYNAMIC_FILTERING_WAIT_TIMEOUT).unwrap_or(DEFAULT_WAIT),
+                )
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{DYNAMIC_FILTERING_WAIT_TIMEOUT} requires a nonnegative duration"
+                    )
+                })?,
                 rate: get(RATE).map(|value| positive(RATE, value)).transpose()?,
                 splits: SplitSettings {
                     general: size(SIZE, "64MB")?,

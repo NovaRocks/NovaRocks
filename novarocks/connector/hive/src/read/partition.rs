@@ -11,6 +11,7 @@ mod value;
 use super::*;
 use crate::discovery::offline;
 use futures::stream::BoxStream;
+use novarocks_connector_types::ConnectorValueType;
 use novarocks_fs::FileCancellation;
 use novarocks_hive_metastore::{Parameters, Partition, partition_values};
 use projection::Projection;
@@ -246,15 +247,21 @@ impl Prepared {
         &self,
         id: Id,
         requested: &BTreeSet<Key>,
-    ) -> BTreeMap<Key, String> {
-        self.plan
+        assignments: &[Assignment<Key>],
+    ) -> BTreeMap<Key, (String, ConnectorValueType)> {
+        let keys: BTreeMap<_, _> = self
+            .plan
             .keys
             .iter()
-            .filter_map(|key| {
-                let handle = Key(id, Some(key.ordinal));
-                requested
-                    .contains(&handle)
-                    .then(|| (handle, key.name.clone()))
+            .map(|key| (Key(id, Some(key.ordinal)), &key.name))
+            .collect();
+        assignments
+            .iter()
+            .filter(|assignment| requested.contains(assignment.column()))
+            .filter_map(|assignment| {
+                let handle = assignment.column();
+                let name = *keys.get(handle)?;
+                Some((handle.clone(), (name.clone(), assignment.value_type())))
             })
             .collect()
     }
@@ -304,7 +311,13 @@ impl Prepared {
                     if loaded > self.limit {
                         Err(Error::hive_partition_limit(&self.plan.schema, &self.plan.table, self.limit))?;
                     }
-                    yield self.plan.select(name, part, table, &projected)?;
+                    // Validate the actual response even if the scan narrowed
+                    // during the call. A late exclusion never refunds a pull.
+                    let selected = self.plan.select(name, part, table, &projected)?;
+                    let keep = self.allows(&selected, &filter.borrow());
+                    if keep? {
+                        yield selected;
+                    }
                 }
             }
         })

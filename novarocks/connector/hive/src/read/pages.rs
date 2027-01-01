@@ -2,11 +2,13 @@
 
 //! Resolve against the original file. Decode each projected physical leaf
 //! once, then restore logical order and repeated assignments.
+// Design: ADR-0503 (docs/adr/ADR-0503-reuse-scan-membership-at-file-open.md)
+mod dynamic;
 use super::*;
 use arrow_array::{ArrayRef, FixedSizeBinaryArray, Int32Array};
 use futures::{Stream, StreamExt, stream::BoxStream};
 use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorResourceClass};
-use novarocks_connector_types::ConnectorValue;
+use novarocks_connector_types::{ConnectorValue, TupleDomain};
 use novarocks_fs::{
     FileCancellation, FileFormat, FileIdentity, FileProjection, FileRangeService, FileReadRange,
     FileReadRequest, FileReaderOptions, ParquetInterpretationPolicy, ParquetLeafBatch,
@@ -74,6 +76,21 @@ enum Output {
 }
 
 impl FileSplit {
+    fn constant(&self, field: &FieldRead) -> Result<Output, Error> {
+        match field.ty {
+            PhysicalType::Partition(key) => {
+                let raw = self
+                    .partition
+                    .as_ref()
+                    .and_then(|p| p.values.get(&field.ordinal))
+                    .ok_or_else(invalid)?;
+                Ok(Output::Constant(key.prefill(raw)?))
+            }
+            PhysicalType::Hidden(hidden) => self.hidden(hidden),
+            PhysicalType::File(_) | PhysicalType::Property => Err(invalid()),
+        }
+    }
+
     fn hidden(&self, column: Hidden) -> Result<Output, Error> {
         let value = match column {
             Hidden::Path => ConnectorValue::Varchar(self.path.as_str().into()),
@@ -121,20 +138,9 @@ impl Projection {
         let mut output = Vec::with_capacity(requested.columns.len());
         let partition = requested.split.partition.as_ref();
         for field in requested.columns {
-            let target = match &field.ty {
-                PhysicalType::Partition(key) => {
-                    let raw = partition
-                        .and_then(|p| p.values.get(&field.ordinal))
-                        .ok_or_else(invalid)?;
-                    output.push(Output::Constant(key.prefill(raw)?));
-                    continue;
-                }
-                PhysicalType::Hidden(hidden) => {
-                    output.push(requested.split.hidden(*hidden)?);
-                    continue;
-                }
-                PhysicalType::Property => return Err(invalid()),
-                PhysicalType::File(ty) => ty,
+            let PhysicalType::File(target) = &field.ty else {
+                output.push(requested.split.constant(field)?);
+                continue;
             };
             let root = if requested.by_name {
                 nested::Branch::named(&roots, &field.name)
@@ -221,6 +227,7 @@ impl Reader {
         options: FileReaderOptions,
         context: novarocks_fs::FileReadContext,
         requested: Requested<'_>,
+        domains: TupleDomain<Key>,
         resources: &ConnectorExecutionResources,
     ) -> Result<Self, Error> {
         resources.checkpoint()?;
@@ -258,9 +265,12 @@ impl Reader {
             }
             None => reserve(metadata)?,
         };
+        let columns = requested.columns;
+        let id = requested.split.id;
         let projection =
             Projection::bind(footer.metadata().file_metadata().schema_descr(), requested)?;
-        let inner = footer.open_leaves(projection.leaves.clone())?;
+        let predicates = projection.leaf_predicates(id, columns, &domains);
+        let inner = footer.open_leaves_with_predicates(projection.leaves.clone(), predicates)?;
         Ok(Self {
             base_bytes: memory.bytes(),
             small,
@@ -324,7 +334,7 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
         split: &Split,
         _: u64,
         keys: &[Assignment<Key>],
-        _: &Arc<dyn DynamicFilter<Key>>,
+        filter: &Arc<dyn DynamicFilter<Key>>,
         turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, Error> {
         if table.keys().iter().ne(keys.iter().map(Assignment::column)) {
@@ -353,12 +363,21 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
         let cancellation = context.cancellation.clone();
         let progress = Arc::new(Mutex::new(Progress::default()));
         let observed = progress.clone();
+        let filter = filter.clone();
         let stream = async_stream::try_stream! {
             resources.checkpoint()?;
             let identity = FileIdentity::new(split.path.clone(), split.size, Some(split.modified_ms));
             let range = FileReadRange::bounded(split.start, split.length)?;
             let file = storage.open(&request, identity, &context.cancellation).await?;
-            let mut reader = Reader::open(file, range, options, context, Requested {columns:&columns, split, by_name, zone}, &resources).await?;
+            context.check_active()?;
+            let selected = dynamic::before_open(&split, &columns, filter.as_ref())?;
+            drop(filter);
+            context.check_active()?;
+            let Some(domains) = selected else { return };
+            let requested = Requested { columns: &columns, split, by_name, zone };
+            let mut reader = Reader::open(
+                file, range, options, context, requested, domains, &resources,
+            ).await?;
             observed.lock().expect("Hive stream progress").reader_bytes = reader.memory.bytes();
             while let Some(page) = reader.next(&resources, &observed).await? {
                 yield page;
