@@ -305,6 +305,7 @@ pub struct ProfileTerminalBuilder {
     inputs: HashMap<FragmentId, FragmentInputs>,
     profiles: Vec<FragmentProfileTree>,
     runtime_filter_totals: RuntimeFilterProfileTotals,
+    pub(super) scans: super::scan_supply::ScanSupplies,
 }
 
 impl ProfileTerminalBuilder {
@@ -314,6 +315,7 @@ impl ProfileTerminalBuilder {
             inputs: HashMap::new(),
             profiles: Vec::new(),
             runtime_filter_totals: RuntimeFilterProfileTotals::default(),
+            scans: Vec::new(),
         }
     }
 

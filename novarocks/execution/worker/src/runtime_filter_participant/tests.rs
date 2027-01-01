@@ -26,12 +26,11 @@ use std::time::Duration;
 use arrow::datatypes::DataType;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::runtime_filter::{
-    LogicalVersion, RuntimeFilterBindOutcome, RuntimeFilterChannelId,
-    RuntimeFilterConsumerContract, RuntimeFilterExecutionContract, RuntimeFilterMembershipSchema,
-    RuntimeFilterNullSemantics, RuntimeFilterProducerContract, RuntimeFilterProducerFailure,
-    RuntimeFilterProducerOpenRequest, RuntimeFilterSubscriptionPin,
-    RuntimeFilterSubscriptionRequest, SharedRuntimeFilterProducer, SnapshotAcquireOutcome,
-    UnavailableReason,
+    LivePollOutcome, LiveTerminal, LogicalVersion, RuntimeFilterBindOutcome,
+    RuntimeFilterChannelId, RuntimeFilterConsumerContract, RuntimeFilterExecutionContract,
+    RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics, RuntimeFilterProducerContract,
+    RuntimeFilterProducerFailure, RuntimeFilterProducerOpenRequest,
+    RuntimeFilterSubscriptionRequest, SharedRuntimeFilterProducer, UnavailableReason,
 };
 use novarocks_execution_types::QueryId;
 use novarocks_rpc_codec::lifecycle::AttemptId;
@@ -528,7 +527,7 @@ fn a_cancelled_participant_opens_no_producer() {
 }
 
 #[test]
-fn direct_source_materialization_reaches_remote_blocking_consumer() {
+fn direct_source_materialization_reaches_remote_consumer() {
     use crate::runtime_filter::domain::WorkerCoordinatorFeedbackPublication;
 
     let fixture = WorkerRuntimeFilterFixture::membership();
@@ -547,12 +546,11 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
         4096,
     )
     .expect("direct feedback publication");
-    let consumer_contract = RuntimeFilterConsumerContract::membership_blocking(
+    let consumer_contract = RuntimeFilterConsumerContract::new(
         novarocks_execution::runtime_filter::RuntimeFilterBindingId::new(70),
         producer.channel_id(),
         execution_contract.clone(),
-    )
-    .expect("consumer contract");
+    );
     let profile = ConsumerArtifactProfile::new(
         BTreeSet::from([ArtifactKind::ValueSet, ArtifactKind::EmptyDomain]),
         None,
@@ -717,12 +715,11 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
         .session_for_task(execution_id(), consumer_instance, true)
         .expect("target context")
         .expect("required target context");
-    let RuntimeFilterBindOutcome::Bound(RuntimeFilterSubscriptionPin::Blocking(subscription)) =
-        target_context
-            .subscribe(RuntimeFilterSubscriptionRequest::new(consumer_contract))
-            .expect("target subscription")
+    let RuntimeFilterBindOutcome::Bound(subscription) = target_context
+        .subscribe(RuntimeFilterSubscriptionRequest::new(consumer_contract))
+        .expect("target subscription")
     else {
-        panic!("target consumer must bind a blocking subscription");
+        panic!("target consumer must bind a subscription");
     };
     let source_context = source
         .session_for_task(execution_id(), source_instance, true)
@@ -748,16 +745,23 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
         )
         .expect("source close");
 
-    let outcome = subscription.try_outcome().expect("published outcome");
-    let SnapshotAcquireOutcome::Published(first) = &outcome else {
+    let LivePollOutcome::Updated {
+        snapshot: first,
+        terminal: Some(LiveTerminal::Completed),
+    } = subscription.poll_after(None)
+    else {
         panic!("expected remote membership")
     };
-    let Some(SnapshotAcquireOutcome::Published(second)) = subscription.try_outcome() else {
-        panic!("the blocking subscription must retain the same artifact")
+    let LivePollOutcome::Updated {
+        snapshot: second,
+        terminal: Some(LiveTerminal::Completed),
+    } = subscription.poll_after(None)
+    else {
+        panic!("the subscription must retain the same artifact")
     };
-    assert!(Arc::ptr_eq(first, &second));
+    assert!(Arc::ptr_eq(&first, &second));
     use novarocks_execution::runtime_filter::{MembershipValuesRef, RuntimeFilterQuery};
-    for (snapshot, input, expected) in [(first, [3, 4], 1), (&second, [8, 9], 2)] {
+    for (snapshot, input, expected) in [(&first, [3, 4], 1), (&second, [8, 9], 2)] {
         let RuntimeFilterQuery::Membership(query) = snapshot.query() else {
             panic!("expected membership")
         };
@@ -767,8 +771,6 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
             .unwrap();
         assert_eq!(hits, [expected]);
     }
-    // The consumer records what it acted on, as its gate does.
-    subscription.record_consumer_outcome(&outcome);
     let source_snapshot = source.capture_runtime_filter_observation();
     assert_eq!(source_snapshot.producer_streams().len(), 1);
     assert_eq!(
@@ -797,10 +799,8 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
     );
     assert!(target_snapshot.consumers().iter().any(|consumer| {
         consumer.latest_delivered_version().is_some()
-            && matches!(
-                consumer.outcome(),
-                Some(crate::runtime_filter::observation::RuntimeFilterConsumerOutcome::Acquired)
-            )
+            && consumer.acquired()
+            && consumer.terminal() == Some(LiveTerminal::Completed)
     }));
 }
 
@@ -1089,17 +1089,16 @@ fn close_waits_for_the_original_dispatch_callback_and_refuses_later_envelopes() 
 }
 
 #[test]
-fn unavailable_artifact_frame_reaches_remote_blocking_consumer() {
+fn unavailable_artifact_frame_reaches_remote_consumer() {
     let fixture = WorkerRuntimeFilterFixture::membership();
     let identity = fixture.identity();
     let consumer_instance = UniqueId::new(201, 202);
     let producer = fixture.producer_contract();
-    let consumer_contract = RuntimeFilterConsumerContract::membership_blocking(
+    let consumer_contract = RuntimeFilterConsumerContract::new(
         novarocks_execution::runtime_filter::RuntimeFilterBindingId::new(70),
         producer.channel_id(),
         producer.contract().clone(),
-    )
-    .expect("consumer contract");
+    );
     let profile = ConsumerArtifactProfile::new(
         BTreeSet::from([ArtifactKind::ValueSet, ArtifactKind::EmptyDomain]),
         None,
@@ -1229,12 +1228,11 @@ fn unavailable_artifact_frame_reaches_remote_blocking_consumer() {
         .session_for_task(execution_id(), consumer_instance, true)
         .expect("target context")
         .expect("required target context");
-    let RuntimeFilterBindOutcome::Bound(RuntimeFilterSubscriptionPin::Blocking(subscription)) =
-        target_context
-            .subscribe(RuntimeFilterSubscriptionRequest::new(consumer_contract))
-            .expect("target subscription")
+    let RuntimeFilterBindOutcome::Bound(subscription) = target_context
+        .subscribe(RuntimeFilterSubscriptionRequest::new(consumer_contract))
+        .expect("target subscription")
     else {
-        panic!("target consumer must bind a blocking subscription");
+        panic!("target consumer must bind a subscription");
     };
     let frame = artifact_codec::encode_unavailable(
         novarocks_execution::runtime_filter::UnavailableReason::MaterializationFailed,
@@ -1261,16 +1259,25 @@ fn unavailable_artifact_frame_reaches_remote_blocking_consumer() {
         rejected_target.dispatch_envelope(envelope.clone()).status(),
         crate::runtime_filter::domain::BackendAcceptStatus::Rejected
     ));
-    assert!(subscription.try_outcome().is_none());
+    assert!(matches!(
+        subscription.poll_after(None),
+        LivePollOutcome::Idle {
+            latest_version: None,
+            terminal: None,
+        }
+    ));
     assert!(matches!(
         target.dispatch_envelope(envelope).status(),
         crate::runtime_filter::domain::BackendAcceptStatus::Accepted
     ));
     assert!(matches!(
-        subscription.try_outcome(),
-        Some(SnapshotAcquireOutcome::Unavailable(
-            novarocks_execution::runtime_filter::UnavailableReason::MaterializationFailed
-        ))
+        subscription.poll_after(None),
+        LivePollOutcome::Idle {
+            latest_version: None,
+            terminal: Some(LiveTerminal::Unavailable(
+                UnavailableReason::MaterializationFailed
+            )),
+        }
     ));
 }
 

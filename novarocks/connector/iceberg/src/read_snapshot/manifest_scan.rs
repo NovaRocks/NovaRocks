@@ -75,6 +75,8 @@ pub(crate) struct SelectedScan {
     pub(crate) data: ChargedIter<usize>,
     /// Loaded for the spec of every selected manifest.
     pub(crate) projections: PartitionProjections,
+    /// The dynamic filter this selection used, loaded for the same specs.
+    pub(crate) dynamic_projections: Option<PartitionProjections>,
     pub(crate) pruned_static: u64,
     pub(crate) pruned_dynamic: u64,
 }
@@ -179,8 +181,6 @@ impl PinnedScan {
         };
         let entries = list.entries();
         let (field_names, field_names_backing) = top_level_field_names(&schema, governed)?;
-        // It decides once and is not needed for files, which are tested
-        // against the filter as it is when they are cut.
         let mut dynamic_projections =
             dynamic_filter
                 .filter(|predicate| !predicate.is_all())
@@ -205,16 +205,17 @@ impl PinnedScan {
             },
         )
         .await?;
-        drop(dynamic_projections);
         for (spec_id, partition_type) in &selection.partition_types {
             let spec = metadata
                 .partition_spec_by_id(*spec_id)
                 .expect("selection resolved the spec of every selected manifest");
-            projections
-                .for_files(*spec_id, || {
-                    Ok((spec.as_ref().clone(), partition_type.clone()))
-                })
-                .map_err(original_scan_failure)?;
+            for projections in std::iter::once(&mut projections).chain(&mut dynamic_projections) {
+                projections
+                    .for_files(*spec_id, || {
+                        Ok((spec.as_ref().clone(), partition_type.clone()))
+                    })
+                    .map_err(original_scan_failure)?;
+            }
         }
         let mut deletes = ChargedVec::new(governed);
         let mut data = ChargedVec::new(governed);
@@ -247,6 +248,7 @@ impl PinnedScan {
             deletes: deletes.into_iter(),
             data: data.into_iter(),
             projections,
+            dynamic_projections,
             pruned_static: selection.pruned_static,
             pruned_dynamic: selection.pruned_dynamic,
         })

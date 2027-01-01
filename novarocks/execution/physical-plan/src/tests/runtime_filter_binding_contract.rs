@@ -120,6 +120,7 @@ fn plan_numbering_follows_each_fragments_own_attachment_order_and_endpoint_index
     let plan = unchecked(fragments.clone(), runtime_filters.clone());
     let node = |fragment: u32| checked.fragments()[&FragmentId::new(fragment)].root();
     let partitioned_scan = scan_node(&checked.fragments()[&FragmentId::new(900)]);
+    let broadcast_scan = scan_node(&checked.fragments()[&FragmentId::new(412)]);
 
     let numbered = runtime_filter_bindings(&plan).unwrap();
     assert_eq!(
@@ -130,7 +131,7 @@ fn plan_numbering_follows_each_fragments_own_attachment_order_and_endpoint_index
             binding(3, 7, 412, node(412), Producer),
             binding(4, 7, 412, node(412), Consumer(1)),
             binding(5, 410, 412, node(412), Producer),
-            binding(6, 410, 412, node(412), Consumer(0)),
+            binding(6, 410, 412, broadcast_scan, Consumer(0)),
             binding(7, 101, 900, partitioned_scan, Consumer(0)),
             binding(8, 7, 900, node(900), Consumer(2)),
         ]

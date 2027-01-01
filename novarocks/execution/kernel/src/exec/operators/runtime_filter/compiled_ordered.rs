@@ -35,8 +35,7 @@ use novarocks_functions::{
     KernelDiagnostic, KernelEvaluationControl, KernelFailure, SourceBackingOwner,
 };
 use novarocks_local_program::{
-    FilterConsumerActivation, FilterLateApplyGranularity, LocalProgram, ProgramNodeId,
-    ProgramNodeKind, ProgramRootRef, StaticFilterContract,
+    LocalProgram, ProgramNodeId, ProgramNodeKind, ProgramRootRef, StaticFilterContract,
 };
 use std::sync::Arc;
 
@@ -73,15 +72,6 @@ impl CompiledOrderedScanFactory {
         if !matches!(binding.contract(), StaticFilterContract::Ordered { .. }) {
             return Err(invalid(
                 "compiled ordered Scan requires its frozen ordered contract",
-            ));
-        }
-        if binding.activation()
-            != (FilterConsumerActivation::NonBlockingLive {
-                late_apply: FilterLateApplyGranularity::Batch,
-            })
-        {
-            return Err(invalid(
-                "compiled ordered Scan requires NonBlockingLive Batch activation",
             ));
         }
         Ok(())
@@ -164,12 +154,11 @@ impl CompiledOrderedScanFactory {
                     "compiled ordered Scan key root differs from its complete frozen type",
                 ));
             }
-            let contract = execution::RuntimeFilterConsumerContract::ordered_live(
+            let contract = execution::RuntimeFilterConsumerContract::new(
                 execution::RuntimeFilterBindingId::new(binding.consumer.binding_id()),
                 execution::RuntimeFilterChannelId::new(binding.consumer.channel_id()),
-                execution::RuntimeFilterLateApplyGranularity::Batch,
                 execution::RuntimeFilterExecutionContract::Ordered(order),
-            )?;
+            );
             bindings.push(OrderedSpecification { site, contract });
         }
         let specifications = host.retain_shared(OrderedSpecifications { bindings }, control)?;
@@ -198,7 +187,7 @@ impl CompiledOrderedScanFactory {
 enum OrderedBindingState {
     Unbound,
     Live {
-        subscription: Arc<dyn execution::NonBlockingLiveSubscription>,
+        subscription: execution::SharedRuntimeFilterSubscription,
         observed: Option<execution::LogicalVersion>,
         latest_snapshot: Option<Arc<execution::RuntimeFilterSnapshot>>,
         terminal: Option<execution::LiveTerminal>,
@@ -273,21 +262,16 @@ impl CompiledOrderedScanEvaluator {
                         specification.contract.clone(),
                     ));
             binding.state = match outcome {
-                Ok(execution::RuntimeFilterBindOutcome::Bound(
-                    execution::RuntimeFilterSubscriptionPin::Live(subscription),
-                )) => OrderedBindingState::Live {
-                    subscription,
-                    observed: None,
-                    latest_snapshot: None,
-                    terminal: None,
-                },
+                Ok(execution::RuntimeFilterBindOutcome::Bound(subscription)) => {
+                    OrderedBindingState::Live {
+                        subscription,
+                        observed: None,
+                        latest_snapshot: None,
+                        terminal: None,
+                    }
+                }
                 Ok(execution::RuntimeFilterBindOutcome::Unavailable(_)) => {
                     OrderedBindingState::PassThrough
-                }
-                Ok(_) => {
-                    return Err(contract_failure(
-                        "compiled ordered Scan received a non-live subscription",
-                    ));
                 }
                 Err(cause)
                     if cause.kind()

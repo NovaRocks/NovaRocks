@@ -678,9 +678,7 @@ impl CoordinatorQueryCompiler {
                 planning_cpu,
                 &mut Some(CompletedReadCpuInput::Encoding(Box::new(
                     ReadEncodingInput {
-                        capacity: execution
-                            .result_capacity()
-                            .cloned()
+                        statement: StatementEncoding::of(execution)
                             .expect("validated original statement capacity"),
                         purpose: ReadEncodingPurpose::Profile(planning_started_at),
                         version,

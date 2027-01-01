@@ -4,13 +4,13 @@ Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
     producer binding 1, fragment = 2, node = 9, expr = (d.k)
-    consumer binding 1, fragment = 2, node = 10, expr = (c.k), activation = BlockingSnapshot
+    consumer binding 1, fragment = 2, node = 10, expr = (c.k)
   dynamic filter channel 2
     producer binding 2, fragment = 1, node = 5, expr = (c.v)
-    consumer binding 2, fragment = 1, node = 6, expr = (a.v), activation = BlockingSnapshot
+    consumer binding 2, fragment = 1, node = 6, expr = (a.v)
   dynamic filter channel 3
     producer binding 3, fragment = 1, node = 4, expr = (b.k)
-    consumer binding 3, fragment = 1, node = 6, expr = (a.k), activation = BlockingSnapshot
+    consumer binding 3, fragment = 1, node = 6, expr = (a.k)
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -111,7 +111,7 @@ Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
     producer binding 1, fragment = 1, node = 4, expr = (b.k)
-    consumer binding 1, fragment = 1, node = 5, expr = (p.k), activation = BlockingSnapshot
+    consumer binding 1, fragment = 1, node = 5, expr = (p.k)
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton

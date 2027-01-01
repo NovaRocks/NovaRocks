@@ -18,8 +18,8 @@
 //! The connector scan source and its scan operation.
 //!
 //! Responsibilities:
-//! - Turns one validated `ConnectorTableScanSource` plus one installed typed
-//!   provider into an execution `ScanSource`/`ScanOp` pair.
+//! - Turns one decoded read descriptor plus one installed typed provider into
+//!   an execution `ScanSource`/`ScanOp` pair.
 //! - Hands each installed driver a stream over the Task's shared split queue.
 //!   One split becomes one provider page stream, whose pages become `Chunk`s
 //!   through the execution-owned page converter (see [`stream`]).
@@ -30,9 +30,8 @@
 //! - Types: `ConnectorScanSource`, `ConnectorScanOp`.
 //!
 //! Current limitations:
-//! - The provider receives an unconstrained filter unless a runtime owner
-//!   supplies recorded consumer contracts. Compiled expression filtering
-//!   remains with its pipeline owner.
+//! - The provider receives the descriptor's complete, unconstrained filter.
+//!   Runtime filters apply to rows in the compiled scan source.
 //!
 //! Connector neutrality: this file holds protocol-validated carriers and trait
 //! objects only. It never matches a connector variant and never downcasts, so it
@@ -42,24 +41,20 @@ use novarocks_execution::runtime::task::connector_failure::{
     ConnectorCallFailure, ConnectorOperation,
 };
 use novarocks_execution::runtime::task::{ExecutionFailure, ExecutionResult};
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::ConnectorReadDescriptor;
-use crate::RuntimeFilterSessionResolver;
 use crate::ScanStreamHost;
 use crate::connector_batch_transform::ConnectorBatchTransform;
 use crate::connector_preparation_flow::StreamPreparationFlow;
-use crate::connector_scan_filter::ConnectorScanLiveDynamicFilterFactory;
 use crate::read_attempt::ReceivedReadSplit;
 use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorPageSourceProvider, ConnectorReadDynamicFilter, ConnectorSession,
+    ConnectorPageSourceProvider, ConnectorSession,
 };
 use novarocks_execution::connector::SplitQueues;
 use novarocks_execution::exec::chunk::{Chunk, ChunkSchemaRef};
 use novarocks_execution::exec::node::scan::{ScanOp, ScanSource, ScanStreamSource};
-use novarocks_execution::runtime_filter::RuntimeFilterConsumerContract;
 use novarocks_local_program::SlotId;
 use novarocks_resource_api::stop::StopSource;
 
@@ -97,27 +92,19 @@ impl<P: ?Sized> ReadProvider<P> {
 
 /// Everything one connector scan needs, shared by the source, the op, and the
 /// stream the op hands out.
+#[derive(Clone)]
 struct ConnectorScanShared {
     reader_measurement:
         Option<Arc<novarocks_execution::runtime::task_measurements::OperatorMeasurement>>,
     #[cfg(novarocks_dev_controls)]
     reader_close_hold: Option<ReaderCloseHold>,
     /// Immutable SPI facts decoded at the edge. It names the relation,
-    /// assignments, and initial complete filter without retaining a carrier.
+    /// assignments, and complete dynamic filter without retaining a carrier.
     descriptor: ConnectorReadDescriptor,
     provider: ReadProvider<dyn ConnectorPageSourceProvider>,
     session: ConnectorSession,
-    /// Resolves the attempt's runtime-filter session at the moment it is
-    /// needed. Held as a resolver rather than a session because a fragment
-    /// does not hold its admission permit while its plan is decoded, and the
-    /// lifecycle refuses a session without one.
-    runtime_filter: RuntimeFilterSessionResolver,
-    live_dynamic_filter_factory: Arc<dyn ConnectorScanLiveDynamicFilterFactory>,
     #[cfg(novarocks_dev_controls)]
     test_observation: Option<Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>>,
-    /// This fragment's runtime-filter consumer contracts, by the filter id the
-    /// scan carrier binds. Empty when the scan consumes no runtime filter.
-    runtime_filter_contracts: BTreeMap<u32, RuntimeFilterConsumerContract>,
     /// Deadline and cancellation: checked before every open and on every
     /// driver turn.
     request: ConnectorRequestContext,
@@ -128,7 +115,6 @@ struct ConnectorScanShared {
     /// node's whole output.
     slot_ids: Vec<SlotId>,
     output_schema: ChunkSchemaRef,
-    dynamic_filter: Arc<ConnectorReadDynamicFilter>,
     /// Optional transformation from the connector read schema to the frozen
     /// scan output schema. Ordinary scans bind the output in the page converter.
     output_materialization: Option<OutputMaterialization>,
@@ -148,6 +134,7 @@ pub type ReaderCloseHold = Arc<
 >;
 
 /// How one scan turns the connector's read columns into the node's output.
+#[derive(Clone)]
 struct OutputMaterialization {
     transform: Arc<dyn ConnectorBatchTransform>,
 }
@@ -220,10 +207,6 @@ pub struct ConnectorScanSource {
 }
 
 impl ConnectorScanSource {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The public BE scan constructors keep frozen provider, queue, output, filter, and stream capabilities explicit; a new carrier would duplicate the cross-crate input schema."
-    )]
     pub fn new(
         descriptor: ConnectorReadDescriptor,
         provider: Arc<dyn ConnectorPageSourceProvider>,
@@ -233,8 +216,6 @@ impl ConnectorScanSource {
         plan_node_id: i32,
         slot_ids: Vec<SlotId>,
         output_schema: ChunkSchemaRef,
-        runtime_filter: RuntimeFilterSessionResolver,
-        live_dynamic_filter_factory: Arc<dyn ConnectorScanLiveDynamicFilterFactory>,
         #[cfg(novarocks_dev_controls)] test_observation: Option<
             Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>,
         >,
@@ -249,18 +230,12 @@ impl ConnectorScanSource {
             plan_node_id,
             slot_ids,
             output_schema,
-            runtime_filter,
-            live_dynamic_filter_factory,
             #[cfg(novarocks_dev_controls)]
             test_observation,
             stream_host,
         )
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The private shared constructor preserves exactly the independent frozen facts accepted by both ready and deferred public constructors; a second aggregate carrier adds no distinct contract."
-    )]
     fn from_provider(
         descriptor: ConnectorReadDescriptor,
         provider: ReadProvider<dyn ConnectorPageSourceProvider>,
@@ -270,8 +245,6 @@ impl ConnectorScanSource {
         plan_node_id: i32,
         slot_ids: Vec<SlotId>,
         output_schema: ChunkSchemaRef,
-        runtime_filter: RuntimeFilterSessionResolver,
-        live_dynamic_filter_factory: Arc<dyn ConnectorScanLiveDynamicFilterFactory>,
         #[cfg(novarocks_dev_controls)] test_observation: Option<
             Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>,
         >,
@@ -284,15 +257,11 @@ impl ConnectorScanSource {
                 reader_measurement: None,
                 #[cfg(novarocks_dev_controls)]
                 reader_close_hold: None,
-                dynamic_filter: descriptor.complete_dynamic_filter(),
                 descriptor,
                 provider,
                 session,
-                runtime_filter,
-                live_dynamic_filter_factory,
                 #[cfg(novarocks_dev_controls)]
                 test_observation,
-                runtime_filter_contracts: BTreeMap::new(),
                 request,
                 scan_stop,
                 plan_node_id,
@@ -306,10 +275,6 @@ impl ConnectorScanSource {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The public BE scan constructors keep frozen provider, queue, output, filter, and stream capabilities explicit; a new carrier would duplicate the cross-crate input schema."
-    )]
     pub fn new_deferred(
         descriptor: ConnectorReadDescriptor,
         page_source_provider_factory: PageSourceProviderFactory,
@@ -319,8 +284,6 @@ impl ConnectorScanSource {
         plan_node_id: i32,
         slot_ids: Vec<SlotId>,
         output_schema: ChunkSchemaRef,
-        runtime_filter: RuntimeFilterSessionResolver,
-        live_dynamic_filter_factory: Arc<dyn ConnectorScanLiveDynamicFilterFactory>,
         #[cfg(novarocks_dev_controls)] test_observation: Option<
             Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>,
         >,
@@ -335,8 +298,6 @@ impl ConnectorScanSource {
             plan_node_id,
             slot_ids,
             output_schema,
-            runtime_filter,
-            live_dynamic_filter_factory,
             #[cfg(novarocks_dev_controls)]
             test_observation,
             stream_host,
@@ -364,40 +325,6 @@ impl ConnectorScanSource {
         self
     }
 
-    /// The single seam for a live, backend-driven dynamic filter.
-    ///
-    /// Runtime-filter production and its wait policy belong to the backend
-    /// runtime-filter owner, not to this scan: when that owner can hand over a
-    /// filter, it is substituted here and nothing else in this file changes. No
-    /// other code path may synthesize a filter.
-    pub fn with_backend_dynamic_filter(
-        mut self,
-        dynamic_filter: Arc<ConnectorReadDynamicFilter>,
-    ) -> Self {
-        let shared = Arc::get_mut(&mut self.shared)
-            .expect("connector scan source is not shared before it is bound");
-        shared.dynamic_filter = dynamic_filter;
-        self
-    }
-
-    /// Subscribe to the live filter, now that the attempt will hand out its
-    /// runtime-filter session.
-    ///
-    /// Absent session or absent contract both mean this scan receives no
-    /// feedback, and it keeps the truthful unconstrained filter rather than
-    /// claiming one that could never narrow.
-    fn live_dynamic_filter(&self) -> ExecutionResult<Option<Arc<ConnectorReadDynamicFilter>>> {
-        if self.shared.runtime_filter_contracts.is_empty() {
-            return Ok(None);
-        }
-        let session = (self.shared.runtime_filter)().map_err(ExecutionFailure::from_domain)?;
-        self.shared
-            .live_dynamic_filter_factory
-            .build(session.as_ref(), &self.shared.runtime_filter_contracts)
-            .map(Some)
-            .map_err(Into::into)
-    }
-
     pub fn with_reader_measurement(
         mut self,
         measurement: Option<
@@ -417,38 +344,6 @@ impl ConnectorScanSource {
             .reader_close_hold = hold;
         self
     }
-
-    fn with_substituted_filter(&self, dynamic_filter: Arc<ConnectorReadDynamicFilter>) -> Self {
-        Self {
-            shared: Arc::new(ConnectorScanShared {
-                reader_measurement: self.shared.reader_measurement.clone(),
-                #[cfg(novarocks_dev_controls)]
-                reader_close_hold: self.shared.reader_close_hold.clone(),
-                descriptor: self.shared.descriptor.clone(),
-                provider: self.shared.provider.clone(),
-                session: self.shared.session.clone(),
-                runtime_filter: Arc::clone(&self.shared.runtime_filter),
-                live_dynamic_filter_factory: Arc::clone(&self.shared.live_dynamic_filter_factory),
-                #[cfg(novarocks_dev_controls)]
-                test_observation: self.shared.test_observation.clone(),
-                runtime_filter_contracts: self.shared.runtime_filter_contracts.clone(),
-                request: self.shared.request.clone(),
-                scan_stop: self.shared.scan_stop.clone(),
-                plan_node_id: self.shared.plan_node_id,
-                slot_ids: self.shared.slot_ids.clone(),
-                output_schema: Arc::clone(&self.shared.output_schema),
-                dynamic_filter,
-                stream_host: self.shared.stream_host.clone(),
-                output_materialization: self.shared.output_materialization.as_ref().map(
-                    |materialization| OutputMaterialization {
-                        transform: Arc::clone(&materialization.transform),
-                    },
-                ),
-            }),
-            queues: Arc::clone(&self.queues),
-            group: self.group.clone(),
-        }
-    }
 }
 
 impl ScanSource for ConnectorScanSource {
@@ -464,18 +359,10 @@ impl ScanSource for ConnectorScanSource {
             .queues
             .queue(self.shared.plan_node_id)
             .ok_or(ConnectorScanBindingFailure::MissingExecutionSource)?;
-        // Subscribing here rather than at decode: this is the first moment the
-        // attempt will hand out its runtime-filter session.
-        let mut shared = match self.live_dynamic_filter()? {
-            Some(dynamic_filter) => self.with_substituted_filter(dynamic_filter).shared,
-            None => {
-                self.with_substituted_filter(Arc::clone(&self.shared.dynamic_filter))
-                    .shared
-            }
-        };
-        Arc::get_mut(&mut shared)
-            .expect("bound scan source has one owner")
-            .provider = ReadProvider::Ready(self.shared.provider.resolve()?);
+        let shared = Arc::new(ConnectorScanShared {
+            provider: ReadProvider::Ready(self.shared.provider.resolve()?),
+            ..self.shared.as_ref().clone()
+        });
         let (width, capacity) = self
             .group
             .clone()

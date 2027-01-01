@@ -506,10 +506,7 @@ fn prepare_compiled_task_in(
             (_, None) => None,
         };
         let runtime_state = build_runtime_state(RuntimeStateInputs {
-            query_options: apply_query_option_overrides(
-                Some(instance.runtime_options().query_options().clone()),
-                context.execution_runtime.as_deref(),
-            ),
+            query_options: Some(instance.runtime_options().query_options().clone()),
             query_id: Some(query_id),
             task_key: Some(instance_task_key),
 

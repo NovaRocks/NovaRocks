@@ -79,10 +79,7 @@ use crate::read_attempt::{ReceivedReadSplit, TaskReadBindingRegistry};
 use crate::root_result_writer::RootSegmentWriter;
 use crate::task_instance::project_task_instance;
 use crate::task_submission::compiled_task_sink_assignment;
-use crate::{
-    CatalogReadExecutionResolver, CatalogWriteExecutionResolver, ConnectorScanRuntime,
-    RuntimeFilterSessionResolver,
-};
+use crate::{CatalogReadExecutionResolver, CatalogWriteExecutionResolver, ConnectorScanRuntime};
 #[cfg(novarocks_dev_controls)]
 use novarocks_local_program::LocalProgram;
 
@@ -134,19 +131,6 @@ pub trait TaskNodeExecutionFacts: Send + Sync {
         &self,
         execution: QueryExecutionId,
     ) -> Result<EstablishedQueryOptions, HostRejection>;
-
-    /// The runtime-filter session this query installed on this backend.
-    ///
-    /// `None` is the ordinary answer for a query with no filter participant.
-    /// `expects_bindings` says whether this task's plan actually binds a
-    /// filter, so a task that needs one and finds none fails here rather than
-    /// silently reading unfiltered.
-    fn runtime_filter_session(
-        &self,
-        execution: QueryExecutionId,
-        task_key: UniqueId,
-        expects_bindings: bool,
-    ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError>;
 
     /// The runtime-filter session of a task whose compiled program binds
     /// exactly `bindings`, by plan-global binding identity.
@@ -851,7 +835,6 @@ impl WorkerTaskExecutionHost {
         let scan_runtime = self.connector_scan_runtime(
             execution,
             established_query_options.identity(),
-            descriptor_task_key,
             Arc::clone(&read_context),
             Arc::clone(&splits),
             task_catalogs,
@@ -1342,7 +1325,6 @@ impl WorkerTaskExecutionHost {
         &self,
         execution: QueryExecutionId,
         identity: &novarocks_connector_types::OperationIdentity,
-        task_key: UniqueId,
         read_context: Arc<TaskReadBindingRegistry>,
         splits: Arc<SplitQueues<ReceivedReadSplit>>,
         task_catalogs: Option<Arc<[CatalogHandle]>>,
@@ -1369,13 +1351,6 @@ impl WorkerTaskExecutionHost {
         .map_err(internal_failure)?;
 
         let facts = Arc::clone(&self.node_execution_facts);
-        let runtime_filter: RuntimeFilterSessionResolver = Arc::new(move || {
-            // Resolution is deferred to bind time on purpose: decode happens
-            // before the task is installed, and a scan that binds a filter
-            // must see the same session the fragment was prepared with.
-            facts.runtime_filter_session(execution, task_key, true)
-        });
-        let facts = Arc::clone(&self.node_execution_facts);
         let catalog_read_execution: CatalogReadExecutionResolver =
             Arc::new(move |handle| facts.catalog_read_execution(execution, handle));
         let facts = Arc::clone(&self.node_execution_facts);
@@ -1396,7 +1371,6 @@ impl WorkerTaskExecutionHost {
             catalog_write_execution,
             splits,
             session,
-            runtime_filter,
             read_context,
             storage,
             self.scan_stream_host.clone(),
@@ -2516,7 +2490,6 @@ pub(crate) mod tests {
         query_manager: Arc<TestNodeExecutionResources>,
         query_options: Mutex<QueryOptions>,
         query_options_fingerprint: Mutex<ContentFingerprint>,
-        filter_sessions_requested: AtomicUsize,
         /// The binding set of every compiled task's session request, in
         /// request order.
         compiled_filter_bindings: Mutex<Vec<BTreeSet<u32>>>,
@@ -2548,7 +2521,6 @@ pub(crate) mod tests {
                     ..QueryOptions::default()
                 }),
                 query_options_fingerprint: Mutex::new(query_options_fingerprint(wire)),
-                filter_sessions_requested: AtomicUsize::new(0),
                 compiled_filter_bindings: Mutex::new(Vec::new()),
                 refuse_filter_session: AtomicBool::new(false),
                 dynamic_filters_delivered: AtomicUsize::new(0),
@@ -2632,17 +2604,6 @@ pub(crate) mod tests {
                     .expect("stub query options fingerprint"),
                 crate::connector_scan_test_support::test_support::operation_identity(),
             ))
-        }
-
-        fn runtime_filter_session(
-            &self,
-            _execution: QueryExecutionId,
-            _task_key: UniqueId,
-            _expects_bindings: bool,
-        ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError> {
-            self.filter_sessions_requested
-                .fetch_add(1, Ordering::SeqCst);
-            Ok(None)
         }
 
         fn runtime_filter_session_for_bindings(
@@ -2774,8 +2735,6 @@ pub(crate) mod tests {
                     cpu_timers: Default::default(),
                     partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                     local_exchange_buffer_bytes: 1,
-                    runtime_filter_scan_wait_time_ms_override: None,
-                    runtime_filter_wait_timeout_ms_override: None,
                     sink_io_worker_threads: 1,
                     sink_io_max_blocking_threads: 1,
                 },
@@ -2837,7 +2796,7 @@ pub(crate) mod tests {
     // ------------------------------------------------------ install refusals
 
     /// Asserts a refused install left nothing of this host's own behind: no
-    /// prepared task, no open split queue, no requested filter session.
+    /// prepared task, no open split queue, no requested filter binding.
     fn assert_nothing_prepared(host: &WorkerTaskExecutionHost, facts: &StubNodeExecutionFacts) {
         assert!(
             host.tasks.lock().expect("host tasks").is_empty(),
@@ -2846,11 +2805,6 @@ pub(crate) mod tests {
         assert!(
             host.split_queues.is_empty(),
             "a refused install returns its split queue lease"
-        );
-        assert_eq!(
-            facts.filter_sessions_requested.load(Ordering::SeqCst),
-            0,
-            "a refused preparation cannot bind a scan runtime-filter session"
         );
         assert!(
             facts
@@ -5731,19 +5685,13 @@ pub(crate) mod tests {
                     assert_eq!(prepared.facts().sink_kind(), FragmentSinkKind::DataStream);
                     assert!(installed_host.task_runtime(identity).is_some());
                     // A program with no runtime-filter site asks for the session of
-                    // exactly no binding; no scan binding requests a runtime-filter session.
+                    // exactly no binding.
                     assert_eq!(
                         *installed_facts
                             .compiled_filter_bindings
                             .lock()
                             .expect("stub compiled filter bindings"),
                         vec![BTreeSet::new()]
-                    );
-                    assert_eq!(
-                        installed_facts
-                            .filter_sessions_requested
-                            .load(Ordering::SeqCst),
-                        0
                     );
                 },
             );
@@ -6235,17 +6183,6 @@ pub(crate) mod tests {
                 self.0.query_options(execution)
             }
 
-            fn runtime_filter_session(
-                &self,
-                execution: QueryExecutionId,
-                task_key: UniqueId,
-                expects_bindings: bool,
-            ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError>
-            {
-                self.0
-                    .runtime_filter_session(execution, task_key, expects_bindings)
-            }
-
             fn runtime_filter_session_for_bindings(
                 &self,
                 execution: QueryExecutionId,
@@ -6715,17 +6652,6 @@ pub(crate) mod tests {
                 execution: QueryExecutionId,
             ) -> Result<EstablishedQueryOptions, HostRejection> {
                 self.stub.query_options(execution)
-            }
-
-            fn runtime_filter_session(
-                &self,
-                execution: QueryExecutionId,
-                task_key: UniqueId,
-                expects_bindings: bool,
-            ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError>
-            {
-                self.stub
-                    .runtime_filter_session(execution, task_key, expects_bindings)
             }
 
             fn runtime_filter_session_for_bindings(

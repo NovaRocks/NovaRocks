@@ -7,10 +7,8 @@
 // Design: ADR-0123 (docs/adr/ADR-0123-task-update-watermark-retry-delivery.md)
 
 mod domain_resources;
-mod handle;
 mod predicate;
 mod runtime_codec;
-mod scan;
 mod split;
 mod task_update;
 mod value;
@@ -21,21 +19,13 @@ pub use domain_resources::{
     domain_encode_resource_facts_admitted, encode_domain_observed, value_decode_resource_facts,
     value_type_decode_resource_facts,
 };
-pub use handle::{
-    CatalogTableHandle, ConnectorRelation, ConnectorRelationKind,
-    ValidatedConnectorChangeWindowHandle, ValidatedConnectorMergeTableHandle,
-    ValidatedConnectorSystemTableReference, ValidatedConnectorTableFunctionHandle,
-    ValidatedConnectorTableHandle, ValidatedTransactionHandle,
-};
 pub use predicate::{
-    ValidatedColumnHandle, decode_connector_expression, decode_domain, decode_tuple_domain,
-    encode_connector_expression, encode_domain, encode_tuple_domain,
+    ValidatedColumnHandle, decode_domain, decode_tuple_domain, encode_domain, encode_tuple_domain,
 };
 pub use runtime_codec::{
-    ConnectorReadCodecError, ConnectorReadDecoder, ConnectorReadEncoder, DecodedConnectorReadScan,
-    DecodedScheduledReadSplit, ReceivedScheduledSplit, SplitQuote, quote_target,
+    ConnectorReadCodecError, ConnectorReadDecoder, ConnectorReadEncoder, DecodedScheduledReadSplit,
+    ReceivedScheduledSplit, SplitQuote, quote_target,
 };
-pub use scan::{ConnectorTableScanSource, DynamicFilterBinding, ScanAssignment};
 pub use split::{SplitCategory, ValidatedConnectorSplit};
 pub use task_update::{ScheduledSplit, SplitAssignment};
 pub use value::{
@@ -53,15 +43,12 @@ pub const MAX_AFFINITY_KEY_BYTES: usize = 4 * 1024;
 pub const MAX_PARTITION_VALUES: usize = 4096;
 pub const MAX_TUPLE_DOMAIN_COLUMNS: usize = 4096;
 pub const MAX_VALUE_SET_RANGES: usize = 4096;
-pub const MAX_EXPRESSION_NODES: usize = 16_384;
-pub const MAX_EXPRESSION_DEPTH: usize = 64;
 pub const MAX_SCALAR_BYTES: usize = 64 * 1024;
 pub const MAX_SPLIT_SCALAR_TOTAL_BYTES: usize = 1024 * 1024;
 pub const MAX_ENCRYPTION_MATERIAL_BYTES: usize = 64 * 1024;
 pub const MAX_SCAN_ASSIGNMENTS: usize = 4096;
 pub const MAX_SPLIT_ADDRESSES: usize = 256;
 pub const MAX_SCHEMA_TABLE_NAME_BYTES: usize = 1024;
-pub const MAX_NAME_BYTES: usize = 256;
 pub const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_SAFE_DETAIL_BYTES: usize = 512;
 pub const MAX_SAFE_FIELD_PATH_BYTES: usize = 256;

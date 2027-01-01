@@ -15,55 +15,49 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Compiled runtime filters authored by local-compiler and run end to end.
+//! A compiled runtime filter authored by local-compiler and run end to end.
 //!
 //! The fragment is `SELECT v0, v1 FROM t JOIN (VALUES (8), (20), (99)) b ON
 //! v0 = c0` on one instance. The physical plan carries one complete-once
 //! membership filter: the join's build key produces it and the probe scan's
-//! `v0` consumes it as a blocking scan-source filter. It is authored with the
-//! real physical builders, extracted as a checked package whose cuts number
-//! both endpoints, connector-validated and compiled by local-compiler, then
-//! prepared by the compiled pipeline builder.
+//! `v0` consumes it at the scan source. It is authored with the real physical
+//! builders, extracted as a checked package whose cuts number both endpoints,
+//! connector-validated and compiled by local-compiler, then prepared by the
+//! compiled pipeline builder.
 //!
-//! The Task's runtime-filter session is a loopback double: it collects what
-//! the join's producer submits and, when the test relays it, publishes exactly
-//! that membership to the scan's subscription.
+//! One run collects what the join's producer submits. A second run publishes
+//! exactly that membership to the scan before its first read.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
+use arrow::datatypes::{DataType, Field, Schema};
+use bytes::Bytes;
 use novarocks_connector_api::{
     ConnectorReadProgramCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
     PureConnectorProgramDefinition,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-
-use arrow::datatypes::{DataType, Field, Schema};
-use bytes::Bytes;
-use novarocks_connector_types::ConnectorScalarValue;
 use novarocks_connector_types::*;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_local_compiler::{
     LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{
-    BindingRequirement, FilterConsumerActivation, KernelAbiVersion, LocalProgram, ProgramNodeKind,
+    BindingRequirement, KernelAbiVersion, LocalProgram, ProgramNodeKind,
 };
 use novarocks_physical_plan::*;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
 
-use crate::exec::node::scan::ScanOp;
+use super::super::super::runtime_filter_fixture::{
+    ControlledSubscription, FakeSession, Producer, accepting,
+};
+use super::{RecordingEvents, input, prepare_scan, state};
 use crate::exec::operators::ResultSinkBuffer;
-use crate::exec::operators::ResultSinkFactory;
-use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
-use crate::exec::pipeline::executor::prepare_compiled_program_pipeline_execution_with_profiler;
-use crate::exec::pipeline::schedule::observer::Observable;
-use crate::runtime::query_options::QueryOptions;
-use crate::runtime::runtime_state::RuntimeState;
-use crate::runtime::task::io::{TaskEvent, TaskEventSink};
-use crate::runtime::task::scan::compiled_fixture::{FixtureScanOp, SCAN_NODE, rows, scan_chunk};
+use crate::runtime::task::io::TaskEventSink;
+use crate::runtime::task::scan::compiled_fixture::{FixtureScanOp, rows};
 use crate::runtime_filter as execution;
 
 const FRAGMENT: FragmentId = FragmentId::new(1);
@@ -77,9 +71,6 @@ const PRODUCER_BINDING: u32 = 1;
 const CONSUMER_BINDING: u32 = 2;
 /// The build keys the join's producer publishes.
 const BUILD_KEYS: [i64; 3] = [8, 20, 99];
-/// The scripted `(v0, v1)` rows, across a nonempty, an empty and a second
-/// nonempty chunk.
-const INPUT: [(i64, i64); 5] = [(1, 10), (8, 80), (9, 90), (7, 70), (20, 200)];
 
 struct FixtureControl;
 impl PureCompileControl for FixtureControl {
@@ -347,7 +338,6 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
                 RuntimeFilterArtifactCapability::Membership,
                 RuntimeFilterArtifactCapability::EmptyDomain,
             ]),
-            activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
             target: RuntimeFilterConsumerTarget::ScanField,
         }]),
         policy: RuntimeFilterPolicy {
@@ -526,256 +516,55 @@ fn compile(dop: usize) -> Arc<LocalProgram> {
     )
 }
 
-// ---------------------------------------------------------------------------
-// The loopback runtime-filter session.
-
-/// An Int64 membership artifact accepting exactly `accepted`.
-struct Int64Membership {
-    accepted: BTreeSet<i64>,
-}
-
-impl execution::RuntimeFilterArtifactQuery for Int64Membership {
-    fn data_type(&self) -> &DataType {
-        &DataType::Int64
-    }
-
-    fn matches_null(&self) -> Result<bool, execution::RuntimeFilterArtifactQueryError> {
-        Ok(false)
-    }
-
-    fn has_non_null_matches(&self) -> Result<bool, execution::RuntimeFilterArtifactQueryError> {
-        Ok(!self.accepted.is_empty())
-    }
-
-    fn non_null_range_may_match(
-        &self,
-        _: &ConnectorScalarValue,
-        _: &ConnectorScalarValue,
-    ) -> Result<bool, execution::RuntimeFilterArtifactQueryError> {
-        Ok(true)
-    }
-}
-impl crate::runtime_filter::MembershipBatchQuery for Int64Membership {
-    fn probe(
-        &self,
-        values: crate::runtime_filter::MembershipValuesRef<'_>,
-        hits: &mut [u64],
-        _control: Option<&dyn crate::runtime_filter::KernelEvaluationControl>,
-    ) -> Result<(), crate::runtime_filter::RuntimeFilterControlledQueryError> {
-        let crate::runtime_filter::MembershipValuesRef::Int64(keys) = values else {
-            panic!("unexpected membership carrier")
-        };
-
-        for (i, key) in keys.iter().enumerate() {
-            if self.accepted.contains(key) {
-                hits[i / 64] |= 1 << (i % 64);
-            }
-        }
-        Ok(())
-    }
-}
-
-/// The scan's blocking subscription: pending until the session publishes.
-struct Subscription {
-    outcome: Mutex<Option<execution::SnapshotAcquireOutcome>>,
-    published: Arc<Observable>,
-    records: Mutex<Vec<&'static str>>,
-}
-
-impl execution::BlockingSnapshotSubscription for Subscription {
-    fn try_outcome(&self) -> Option<execution::SnapshotAcquireOutcome> {
-        self.outcome.lock().expect("outcome lock").clone()
-    }
-
-    fn outcome_observable(&self) -> Arc<Observable> {
-        Arc::clone(&self.published)
-    }
-
-    fn record_consumer_outcome(&self, outcome: &execution::SnapshotAcquireOutcome) {
-        self.records
-            .lock()
-            .expect("records lock")
-            .push(match outcome {
-                execution::SnapshotAcquireOutcome::Published(_) => "published",
-                execution::SnapshotAcquireOutcome::Unsupported(_) => "unsupported",
-                execution::SnapshotAcquireOutcome::Unavailable(_) => "unavailable",
-                execution::SnapshotAcquireOutcome::Cancelled => "cancelled",
-                execution::SnapshotAcquireOutcome::TimedOut => "timed_out",
-            });
-    }
-
-    fn snapshot(&self) -> Option<Arc<execution::RuntimeFilterSnapshot>> {
-        match &*self.outcome.lock().expect("outcome lock") {
-            Some(execution::SnapshotAcquireOutcome::Published(snapshot)) => {
-                Some(Arc::clone(snapshot))
-            }
-            _ => None,
-        }
-    }
-}
-
-use super::runtime_filter_fixture::Producer;
-
-/// Binds exactly the program's two bindings: the join's producer and the
-/// scan's subscription, and records every contract it was asked for.
-struct LoopbackSession {
+/// Everything one run of the compiled join exchanged with its session.
+struct JoinRun {
+    rows: Vec<(i64, i64)>,
+    effects: Vec<(u32, u64, u64)>,
+    claims: usize,
     producer: Arc<Producer>,
-    subscription: Arc<Subscription>,
-    opened: Mutex<Vec<execution::RuntimeFilterProducerContract>>,
-    subscribed: Mutex<Vec<execution::RuntimeFilterConsumerContract>>,
+    session: Arc<FakeSession>,
 }
 
-impl LoopbackSession {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            producer: Arc::default(),
-            subscription: Arc::new(Subscription {
-                outcome: Mutex::new(None),
-                published: Arc::new(Observable::new()),
-                records: Mutex::new(Vec::new()),
-            }),
-            opened: Mutex::new(Vec::new()),
-            subscribed: Mutex::new(Vec::new()),
-        })
-    }
-
-    /// Wait until the producer closed its partition.
-    fn await_close(&self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while self.producer.closed.lock().expect("closed").is_none() {
-            assert!(
-                Instant::now() < deadline,
-                "the build never closed its producer"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    /// Publish to the consumer exactly the membership the producer submitted.
-    fn publish(&self) -> BTreeSet<i64> {
-        let accepted = self.producer.values.lock().expect("values").clone();
-        let snapshot = execution::RuntimeFilterSnapshot::new(
-            execution::RuntimeFilterBindingId::new(CONSUMER_BINDING),
-            execution::LogicalVersion::FIRST,
-            [0; 32],
-            crate::runtime_filter::RuntimeFilterQuery::Membership(Arc::new(Int64Membership {
-                accepted: accepted.clone(),
-            })),
-        );
-        *self.subscription.outcome.lock().expect("outcome") = Some(
-            execution::SnapshotAcquireOutcome::Published(Arc::new(snapshot)),
-        );
-        self.subscription.published.notify_observers();
-        accepted
-    }
-}
-
-fn unauthorized(detail: &'static str) -> execution::RuntimeFilterContractViolation {
-    execution::RuntimeFilterContractViolation::new(
-        execution::RuntimeFilterContractViolationKind::UnauthorizedBinding,
-        detail,
+fn run(program: &Arc<LocalProgram>, subscription: &Arc<ControlledSubscription>) -> JoinRun {
+    let producer = Arc::<Producer>::default();
+    let session = Arc::new(FakeSession {
+        subscriptions: BTreeMap::from([(CONSUMER_BINDING, Arc::clone(subscription))]),
+        producers: BTreeMap::from([(
+            PRODUCER_BINDING,
+            Arc::clone(&producer) as execution::SharedRuntimeFilterProducer,
+        )]),
+        ..FakeSession::default()
+    });
+    let op = FixtureScanOp::new(input(program), false);
+    let events = Arc::new(RecordingEvents::default());
+    let output = ResultSinkBuffer::new();
+    prepare_scan(
+        program,
+        &op,
+        &output,
+        state(Some(Arc::clone(&session))),
+        Arc::clone(&events) as Arc<dyn TaskEventSink>,
     )
-}
-
-impl execution::RuntimeFilterSession for LoopbackSession {
-    fn open_producer(
-        &self,
-        request: execution::RuntimeFilterProducerOpenRequest,
-    ) -> Result<
-        execution::RuntimeFilterBindOutcome<execution::SharedRuntimeFilterProducer>,
-        execution::RuntimeFilterContractViolation,
-    > {
-        if request.contract().binding_id().get() != PRODUCER_BINDING {
-            return Err(unauthorized("the loopback session has no such producer"));
-        }
-        self.opened
-            .lock()
-            .expect("opened")
-            .push(request.contract().clone());
-        Ok(execution::RuntimeFilterBindOutcome::Bound(
-            Arc::clone(&self.producer) as execution::SharedRuntimeFilterProducer,
-        ))
-    }
-
-    fn subscribe(
-        &self,
-        request: execution::RuntimeFilterSubscriptionRequest,
-    ) -> Result<
-        execution::RuntimeFilterBindOutcome<execution::RuntimeFilterSubscriptionPin>,
-        execution::RuntimeFilterContractViolation,
-    > {
-        if request.contract().binding_id().get() != CONSUMER_BINDING {
-            return Err(unauthorized(
-                "the loopback session has no such subscription",
-            ));
-        }
-        self.subscribed
-            .lock()
-            .expect("subscribed")
-            .push(request.contract().clone());
-        Ok(execution::RuntimeFilterBindOutcome::Bound(
-            execution::RuntimeFilterSubscriptionPin::Blocking(
-                Arc::clone(&self.subscription) as Arc<dyn execution::BlockingSnapshotSubscription>
-            ),
-        ))
+    .expect("the compiled join prepares")
+    .start()
+    .join()
+    .expect("the compiled join runs");
+    let mut rows = rows(&output.take_chunks());
+    rows.sort_unstable();
+    JoinRun {
+        rows,
+        effects: events.rows(),
+        claims: op.claims(),
+        producer,
+        session,
     }
 }
 
-/// Every runtime-filter row effect the fragment reported.
-#[derive(Default)]
-struct RecordingEvents {
-    effects: Mutex<Vec<execution::RuntimeFilterRowEffect>>,
-}
-
-impl TaskEventSink for RecordingEvents {
-    fn record(&self, event: TaskEvent) {
-        if let TaskEvent::RuntimeFilterRowEffect(effect) = event {
-            self.effects.lock().expect("effects").push(effect);
-        }
-    }
-}
-
-fn state(session: Arc<LoopbackSession>) -> Arc<RuntimeState> {
-    Arc::new(
-        RuntimeState::for_local_execution(
-            Some(QueryOptions {
-                runtime_filter_wait_timeout_ms: Some(60_000),
-                ..Default::default()
-            }),
-            None,
-            None,
-            Some(crate::runtime::execution_runtime::test_execution_runtime()),
-        )
-        .with_runtime_filter_session(Some(session as execution::RuntimeFilterSessionRef)),
-    )
-}
-
-fn input(program: &LocalProgram) -> Vec<crate::exec::chunk::Chunk> {
-    let column = |range: std::ops::Range<usize>, pick: fn(&(i64, i64)) -> i64| {
-        INPUT[range].iter().map(pick).collect::<Vec<_>>()
-    };
-    vec![
-        scan_chunk(
-            program,
-            &column(0..3, |row| row.0),
-            &column(0..3, |row| row.1),
-        ),
-        scan_chunk(program, &[], &[]),
-        scan_chunk(
-            program,
-            &column(3..5, |row| row.0),
-            &column(3..5, |row| row.1),
-        ),
-    ]
-}
-
-// The compiled program the local compiler authored carries one producer site
-// on the join and one blocking consumer site on the scan, each with its one
-// requirement. Prepared with a loopback session, the join's build publishes
-// the membership of its build keys; the scan holds its first read until that
-// membership is published, then filters every row it reads by it.
+// The join's build publishes exactly its build keys whether or not the scan
+// waited for them, and that set, published to the scan the compiler bound to
+// it, drops the scan's unmatched rows without changing the join.
 #[test]
-fn a_compiled_join_membership_gates_and_filters_its_compiled_probe_scan() {
+fn a_compiled_join_membership_filters_its_compiled_probe_scan() {
     for dop in [1, 2] {
         let program = compile(dop);
         let graph = program.graph();
@@ -804,80 +593,22 @@ fn a_compiled_join_membership_gates_and_filters_its_compiled_probe_scan() {
             BTreeSet::from([PRODUCER_BINDING, CONSUMER_BINDING])
         );
 
-        let op = FixtureScanOp::new(input(&program), false);
-        let mut bindings = ScanBindings::default();
-        bindings.insert(SCAN_NODE, Arc::clone(&op) as Arc<dyn ScanOp>);
-        let session = LoopbackSession::new();
-        let events = Arc::new(RecordingEvents::default());
-        let output = ResultSinkBuffer::new();
-        let running = prepare_compiled_program_pipeline_execution_with_profiler(
-            Arc::clone(&program),
-            Box::new(ResultSinkFactory::new(output.clone())),
-            ExchangeBindings::default(),
-            bindings,
-            crate::runtime::task::CompiledWriterBindings::default(),
-            None,
-            None,
-            i32::try_from(dop).unwrap(),
-            state(Arc::clone(&session)),
-            Arc::clone(&events) as Arc<dyn TaskEventSink>,
-        )
-        .unwrap_or_else(|error| panic!("dop {dop}: the compiled join prepares: {error}"))
-        .start();
-
-        // The build completes and closes its producer while the probe scan
-        // still holds its first read for the unpublished filter.
-        session.await_close();
-        std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(
-            op.claims(),
-            0,
-            "dop {dop}: the pending filter holds the scan's first read"
+        let subscription = ControlledSubscription::new();
+        let unfiltered = run(&program, &subscription);
+        assert!(
+            unfiltered.effects.is_empty(),
+            "dop {dop}: an unpublished filter evaluates no row"
         );
-        assert!(session.subscription.records.lock().unwrap().is_empty());
-
-        let published = session.publish();
-        running.join().expect("the compiled join runs");
+        let members = unfiltered.producer.values.lock().unwrap().clone();
+        subscription.publish(accepting(
+            CONSUMER_BINDING,
+            &members.iter().copied().collect::<Vec<_>>(),
+        ));
+        let filtered = run(&program, &subscription);
+        // One evaluated effect per chunk the scan read, the empty one included.
         assert_eq!(
-            published,
-            BTreeSet::from(BUILD_KEYS),
-            "dop {dop}: the producer submitted exactly its build keys"
-        );
-        assert_eq!(
-            *session.producer.closed.lock().unwrap(),
-            Some(0),
-            "dop {dop}: the build completes its partition"
-        );
-        assert!(session.producer.failed.lock().unwrap().is_empty());
-
-        let mut actual = rows(&output.take_chunks());
-        actual.sort_unstable();
-        assert_eq!(actual, vec![(8, 80), (20, 200)], "dop {dop}");
-        assert_eq!(op.claims(), 1, "dop {dop}: one driver owns the scan stream");
-        assert_eq!(
-            *session.subscription.records.lock().unwrap(),
-            vec!["published"],
-            "dop {dop}"
-        );
-
-        // The scan itself filtered its rows by the published membership, one
-        // evaluated effect per chunk it read, the empty one included.
-        let effects = events
-            .effects
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|effect| {
-                (
-                    effect.binding_id().get(),
-                    effect.input_rows(),
-                    effect.output_rows(),
-                )
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            effects,
-            vec![
+            filtered.effects,
+            [
                 (CONSUMER_BINDING, 3, 1),
                 (CONSUMER_BINDING, 0, 0),
                 (CONSUMER_BINDING, 2, 1)
@@ -885,56 +616,39 @@ fn a_compiled_join_membership_gates_and_filters_its_compiled_probe_scan() {
             "dop {dop}"
         );
 
-        // Both sites bound the contracts the compiler froze.
-        let opened = session.opened.lock().unwrap();
-        assert_eq!(opened.len(), 1, "dop {dop}");
-        assert_eq!(opened[0].binding_id().get(), PRODUCER_BINDING);
-        assert_eq!(opened[0].channel_id().get(), FILTER.get());
-        assert_eq!(
-            opened[0].kind(),
-            execution::RuntimeFilterProducerKind::Membership
-        );
-        let subscribed = session.subscribed.lock().unwrap();
-        assert_eq!(subscribed.len(), 1, "dop {dop}");
-        assert_eq!(subscribed[0].binding_id().get(), CONSUMER_BINDING);
-        assert_eq!(subscribed[0].channel_id().get(), FILTER.get());
-        assert_eq!(
-            subscribed[0].activation(),
-            execution::ConsumerActivation::BlockingSnapshot
-        );
-    }
-}
+        for run in [&unfiltered, &filtered] {
+            assert_eq!(run.rows, [(8, 80), (20, 200)], "dop {dop}");
+            assert_eq!(run.claims, 1, "dop {dop}: one driver owns the scan stream");
+            assert_eq!(
+                *run.producer.values.lock().unwrap(),
+                BTreeSet::from(BUILD_KEYS),
+                "dop {dop}: the producer submitted exactly its build keys"
+            );
+            assert_eq!(
+                *run.producer.closed.lock().unwrap(),
+                Some(0),
+                "dop {dop}: the build completes its partition"
+            );
+            assert!(run.producer.failed.lock().unwrap().is_empty());
 
-// The scan consumer the compiler lowered is the BlockingSnapshot membership
-// shape the compiled scan source executes.
-#[test]
-fn the_compiled_scan_consumer_is_a_blocking_membership_site() {
-    let program = compile(1);
-    let consumers = program
-        .graph()
-        .nodes()
-        .iter()
-        .filter_map(|node| match node.kind() {
-            ProgramNodeKind::Scan {
-                runtime_filters, ..
-            } => Some(runtime_filters),
-            _ => None,
-        })
-        .flatten()
-        .map(|site| {
-            (
-                site.consumer.binding_id(),
-                site.consumer.channel_id(),
-                site.consumer.activation(),
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        consumers,
-        vec![(
-            CONSUMER_BINDING,
-            FILTER.get(),
-            FilterConsumerActivation::BlockingSnapshot
-        )]
-    );
+            // Both sites bound the contracts the compiler froze.
+            let opened = run.session.opened.lock().unwrap();
+            assert_eq!(opened.len(), 1, "dop {dop}");
+            let opened = opened[0].contract();
+            assert_eq!(opened.binding_id().get(), PRODUCER_BINDING);
+            assert_eq!(opened.channel_id().get(), FILTER.get());
+            assert_eq!(
+                opened.kind(),
+                execution::RuntimeFilterProducerKind::Membership
+            );
+            let subscribed = run.session.subscribed.lock().unwrap();
+            assert_eq!(subscribed.len(), 1, "dop {dop}");
+            assert_eq!(subscribed[0].binding_id().get(), CONSUMER_BINDING);
+            assert_eq!(subscribed[0].channel_id().get(), FILTER.get());
+            assert!(matches!(
+                subscribed[0].contract(),
+                execution::RuntimeFilterExecutionContract::Membership(_)
+            ));
+        }
+    }
 }

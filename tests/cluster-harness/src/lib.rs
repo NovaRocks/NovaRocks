@@ -1727,9 +1727,7 @@ pub struct RuntimeFilterConsumerTerminalDetail {
 pub enum RuntimeFilterSubscriptionTerminal {
     Pending,
     Acquired,
-    TimedOut,
     Unavailable,
-    Unsupported,
     Cancelled,
     Completed,
     CompletedWithoutArtifact,
@@ -1953,14 +1951,8 @@ fn decode_runtime_filter_consumer(
         "QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_ACQUIRED" => {
             RuntimeFilterSubscriptionTerminal::Acquired
         }
-        "QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_TIMED_OUT" => {
-            RuntimeFilterSubscriptionTerminal::TimedOut
-        }
         "QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_UNAVAILABLE" => {
             RuntimeFilterSubscriptionTerminal::Unavailable
-        }
-        "QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_UNSUPPORTED" => {
-            RuntimeFilterSubscriptionTerminal::Unsupported
         }
         "QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_CANCELLED" => {
             RuntimeFilterSubscriptionTerminal::Cancelled
