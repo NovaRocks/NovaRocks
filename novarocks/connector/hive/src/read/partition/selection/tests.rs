@@ -128,3 +128,24 @@ fn malformed_values_fail_when_the_matching_pass_reaches_them() {
     assert_eq!(next.next().unwrap().unwrap(), "p=2");
     assert!(next.next().unwrap().is_err());
 }
+
+#[test]
+fn a_queued_partition_is_checked_again_even_without_projected_keys() {
+    let selected = Selected {
+        name: "p=07".into(),
+        directory: Directory::Data("s3://bucket/p=07".into()),
+        values: Default::default(),
+        splittable: true,
+    };
+    let prepared = Prepared {
+        plan: integers(),
+        limit: 1,
+        origin: Origin::Metastore(vec![selected.name.clone()]),
+        source: Source::Deferred {
+            compact: Domains::all(),
+        },
+    };
+    assert!(prepared.allows(&selected, &set(&[7], false)).unwrap());
+    assert!(!prepared.allows(&selected, &set(&[8], false)).unwrap());
+    assert!(!prepared.allows(&selected, &Domains::none()).unwrap());
+}

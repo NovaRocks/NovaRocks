@@ -48,6 +48,15 @@ const GLACIER_ALIAS: &str = "hive.s3.storage-class-filter";
 const PROJECTION: &str = "hive.partition-projection-enabled";
 const MIN_BATCH: &str = "hive.metastore.partition-batch-size.min";
 const MAX_BATCH: &str = "hive.metastore.partition-batch-size.max";
+const RATE: &str = "hive.max-splits-per-second";
+pub const SIZE: &str = "hive.max-split-size";
+pub const PARQUET_SIZE: &str = "hive.parquet.max-split-size";
+pub const WEIGHTED: &str = "hive.size-based-split-weights-enabled";
+pub const MIN_WEIGHT: &str = "hive.minimum-assigned-split-weight";
+pub const SESSION_SIZE: &str = "max_split_size";
+pub const SESSION_PARQUET_SIZE: &str = "parquet_max_split_size";
+pub const SESSION_WEIGHTED: &str = "size_based_split_weights_enabled";
+pub const SESSION_MIN_WEIGHT: &str = "minimum_assigned_split_weight";
 const OUTSTANDING: &str = "hive.max-outstanding-splits";
 const BUFFER: &str = "hive.max-outstanding-splits-size";
 const LOADERS: &str = "hive.split-loader-concurrency";
@@ -116,6 +125,36 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
             Trino("100"),
             false,
             "Upper bound for subsequent partition batch sizes",
+        ),
+        property(
+            RATE,
+            Unavailable,
+            false,
+            "Maximum Hive split delivery rate per scan",
+        ),
+        property(
+            SIZE,
+            Trino("64MB"),
+            false,
+            "General split size used to normalize Hive split weights",
+        ),
+        property(
+            PARQUET_SIZE,
+            Trino("120MB"),
+            false,
+            "Maximum size of a splittable Hive Parquet range",
+        ),
+        property(
+            WEIGHTED,
+            Trino("true"),
+            false,
+            "Estimate Hive split weights from range lengths",
+        ),
+        property(
+            MIN_WEIGHT,
+            Trino("0.05"),
+            false,
+            "Minimum weight for a size-based Hive split",
         ),
         property(
             OUTSTANDING,
@@ -451,7 +490,26 @@ pub(crate) struct FileSettings {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) struct SplitSettings {
+    pub(crate) general: u64,
+    pub(crate) parquet: u64,
+    pub(crate) weighted: bool,
+    pub(crate) minimum: f64,
+}
+
+pub fn split_size(text: &str) -> Option<u64> {
+    novarocks_config_value::parse_data_size(text)
+        .ok()
+        .filter(|value| *value > 0)
+}
+pub fn valid_weight(weight: f64) -> bool {
+    weight > 0.0 && weight <= 1.0
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct LoaderSettings {
+    pub(crate) rate: Option<usize>,
+    pub(crate) splits: SplitSettings,
     pub(crate) outstanding: usize,
     pub(crate) buffer_bytes: u64,
     pub(crate) first_batch: usize,
@@ -475,12 +533,25 @@ pub struct Config {
 impl Config {
     pub fn session_defaults(&self) -> novarocks_connector_api::connector::ConnectorSessionDefaults {
         use novarocks_connector_api::connector::ConnectorSessionDefaultValue::{
-            Boolean, RedirectCatalog, SchemaNames,
+            Boolean, DataSize, DoubleBits, RedirectCatalog, SchemaNames,
         };
         use novarocks_connector_api::connector::{
             ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
         };
         BTreeMap::from([
+            (SESSION_SIZE, Public(DataSize(self.loaders.splits.general))),
+            (
+                SESSION_PARQUET_SIZE,
+                Public(DataSize(self.loaders.splits.parquet)),
+            ),
+            (
+                SESSION_WEIGHTED,
+                Public(Boolean(self.loaders.splits.weighted)),
+            ),
+            (
+                SESSION_MIN_WEIGHT,
+                Public(DoubleBits(self.loaders.splits.minimum.to_bits())),
+            ),
             (SESSION_PRECISION, Public(Enum(self.precision))),
             (
                 SESSION_IGNORE_ABSENT,
@@ -563,8 +634,28 @@ impl Config {
             novarocks_config_value::parse_boolean(get(key).unwrap_or(default))
                 .map_err(|_| anyhow::anyhow!("{key} requires true or false"))
         };
+        let size = |key, default| {
+            split_size(get(key).unwrap_or(default))
+                .ok_or_else(|| anyhow::anyhow!("{key} requires a positive data size"))
+        };
         Ok(Self {
             loaders: LoaderSettings {
+                rate: get(RATE).map(|value| positive(RATE, value)).transpose()?,
+                splits: SplitSettings {
+                    general: size(SIZE, "64MB")?,
+                    parquet: size(PARQUET_SIZE, "120MB")?,
+                    weighted: flag(WEIGHTED, "true")?,
+                    minimum: get(MIN_WEIGHT)
+                        .unwrap_or("0.05")
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|w| valid_weight(*w))
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "{MIN_WEIGHT} must be greater than zero and at most one"
+                            )
+                        })?,
+                },
                 outstanding: positive(OUTSTANDING, "3000")?,
                 buffer_bytes: novarocks_config_value::parse_data_size(
                     get(BUFFER).unwrap_or("256MB"),

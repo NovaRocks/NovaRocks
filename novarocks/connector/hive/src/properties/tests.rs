@@ -20,6 +20,30 @@ fn partition_defaults_and_positive_integer_limits_are_catalog_local() {
         ),
         (64, 1000)
     );
+    assert_eq!(default.loaders.rate, None);
+    let splits = default.loaders.splits;
+    assert_eq!(
+        (
+            splits.general,
+            splits.parquet,
+            splits.weighted,
+            splits.minimum
+        ),
+        (64 << 20, 120 << 20, true, 0.05)
+    );
+    for (key, text) in [
+        (SIZE, "0B"),
+        (PARQUET_SIZE, "-1B"),
+        (WEIGHTED, "1"),
+        (MIN_WEIGHT, "NaN"),
+        (MIN_WEIGHT, "inf"),
+        (MIN_WEIGHT, "0"),
+        (MIN_WEIGHT, "1.1"),
+    ] {
+        values.insert(key.into(), text.into());
+        assert!(Config::parse(&values, true).is_err());
+        values.remove(key);
+    }
     assert_eq!(default.loaders.outstanding, 3000);
     assert_eq!(default.loaders.buffer_bytes, 256 * 1024 * 1024);
     values.insert(BUFFER.into(), "1048575B".into());
@@ -51,6 +75,7 @@ fn partition_defaults_and_positive_integer_limits_are_catalog_local() {
         LOADERS,
         ITERATORS,
         OUTSTANDING,
+        RATE,
     ] {
         for n in ["0", "-1", "2147483648", "1.5"] {
             values.insert(key.into(), n.into());

@@ -804,14 +804,16 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
         novarocks_query::sql::session::registry::SessionPropertyError,
     > {
         use novarocks_connector_api::connector::ConnectorSessionDefaultValue::{
-            Boolean, SchemaNames,
+            Boolean, DataSize, DoubleBits, SchemaNames,
         };
         use novarocks_connector_api::connector::{
             ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
         };
         use novarocks_hive::properties::{
-            FILTER_SCHEMAS, IGNORE_ABSENT, PRECISION, REQUIRE_FILTER, SESSION_FILTER_SCHEMAS,
-            SESSION_IGNORE_ABSENT, SESSION_PRECISION, SESSION_REQUIRE_FILTER, precision,
+            FILTER_SCHEMAS, IGNORE_ABSENT, MIN_WEIGHT, PARQUET_SIZE, PRECISION, REQUIRE_FILTER,
+            SESSION_FILTER_SCHEMAS, SESSION_IGNORE_ABSENT, SESSION_MIN_WEIGHT,
+            SESSION_PARQUET_SIZE, SESSION_PRECISION, SESSION_REQUIRE_FILTER, SESSION_SIZE,
+            SESSION_WEIGHTED, SIZE, WEIGHTED, precision, split_size, valid_weight,
         };
         use novarocks_query::sql::session::registry::{
             PropertyDeclaration, SessionPropertyDefaultSource as Source, SessionPropertyError,
@@ -836,7 +838,43 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
                 detail: "Missing Hive partition settings",
             });
         };
+        let (
+            Some(Public(DataSize(general))),
+            Some(Public(DataSize(parquet))),
+            Some(Public(Boolean(weighted))),
+            Some(Public(DoubleBits(minimum))),
+        ) = (
+            defaults.get(SESSION_SIZE),
+            defaults.get(SESSION_PARQUET_SIZE),
+            defaults.get(SESSION_WEIGHTED),
+            defaults.get(SESSION_MIN_WEIGHT),
+        )
+        else {
+            return Err(SessionPropertyError::InvalidDeclaration {
+                detail: "Missing Hive split settings",
+            });
+        };
+        let size = |name, bytes: u64, description| {
+            PropertyDeclaration::catalog(
+                name,
+                T::Varchar,
+                Some(V::Varchar(format!("{bytes}B"))),
+                description,
+                true,
+                |v| match v {
+                    V::Varchar(value) if split_size(value).is_some() => Ok(()),
+                    _ => Err("Expected a positive data size".into()),
+                },
+            )
+        };
         Ok(vec![
+            size(SESSION_SIZE,*general,"Max split size")?.with_default_source(Source::Deployment(SIZE)),
+            size(SESSION_PARQUET_SIZE,*parquet,"Max split size for Parquet files")?.with_default_source(Source::Deployment(PARQUET_SIZE)),
+            PropertyDeclaration::catalog(SESSION_WEIGHTED,T::Boolean,Some(V::Boolean(*weighted)),"Enable estimating split weights based on size in bytes",false, |_|Ok(()))?.with_default_source(Source::Deployment(WEIGHTED)),
+            PropertyDeclaration::catalog(SESSION_MIN_WEIGHT,T::Double,Some(V::Double(f64::from_bits(*minimum))),"Minimum assigned split weight when size based split weighting is enabled",false, |v| match v {
+                V::Double(weight) if valid_weight(*weight) => Ok(()),
+                _ => Err("Expected a split weight greater than zero and at most one".into()),
+            })?.with_default_source(Source::Deployment(MIN_WEIGHT)),
             PropertyDeclaration::catalog(SESSION_IGNORE_ABSENT, T::Boolean, Some(V::Boolean(*ignore)), "Ignore partitions when the file system location does not exist rather than failing the query.", false, |_| Ok(()))?.with_default_source(Source::Deployment(IGNORE_ABSENT)),
             PropertyDeclaration::catalog(SESSION_REQUIRE_FILTER, T::Boolean, Some(V::Boolean(*required)), "Require filter on partition column", false, |_| Ok(()))?.with_default_source(Source::Deployment(REQUIRE_FILTER)),
             PropertyDeclaration::catalog_schema_names(SESSION_FILTER_SCHEMAS, schemas, "List of schemas for which filter on partition column is enforced.")?.with_default_source(Source::Deployment(FILTER_SCHEMAS)),

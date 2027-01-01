@@ -11,6 +11,7 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
         recursive: false,
         partitions: None,
         blocked: false,
+        splittable: true,
         columns: vec![FieldRead {
             name: "amount".into(),
             ordinal: 0,
@@ -19,6 +20,7 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
         row_count: "$rows".into(),
     };
     let split = Split {
+        weight: SplitWeight::try_from_raw(13).unwrap(),
         partition: None,
         id: t.id,
         path: "s3a://warehouse/db/flat/file".into(),
@@ -30,6 +32,7 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
     let read: Table = serde_json::from_slice(&serde_json::to_vec(&t).unwrap()).unwrap();
     let mut part: Split = serde_json::from_slice(&serde_json::to_vec(&split).unwrap()).unwrap();
     assert!(part.belongs_to(&read));
+    assert_eq!(part.split_weight().raw_value(), 13);
     assert_eq!(part.modified_ms, -1);
     assert_eq!(read.keys(), [Key(t.id, Some(0))]);
     part.path = "s3a://warehouse/db/flat2/file".into();
@@ -81,6 +84,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
         recursive: false,
         partitions: None,
         blocked: false,
+        splittable: true,
         columns: ["a", "b"]
             .into_iter()
             .enumerate()
@@ -136,6 +140,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
         (u64::MAX, 4, false),
     ] {
         let s = fe.wrap_split(Split {
+            weight: SplitWeight::try_from_raw(13).unwrap(),
             partition: None,
             id,
             path: "s3://bucket/path/part".into(),
