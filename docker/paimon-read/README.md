@@ -1,12 +1,12 @@
 # Paimon 外部只读 fixture
 
-默认 CI 只运行离线合同测试。SQL 和 System 产品入口继续暂停。真实发布由独立控制器显式调用，需要专用 Spark 镜像和私有 MinIO 前缀。
+默认 CI 只运行离线合同测试。SQL 和 System 的产品场景需显式选择。真实发布由独立控制器显式调用，需要专用 Spark 镜像和私有 MinIO 前缀。
 
 这个目录用 Apache Spark 3.5.3 与 Apache Paimon 1.3.1 写出 PAI2 的只读验收数据。Spark 负责写入和直接读取 oracle；NovaRocks 后续只消费已发布的 Paimon warehouse，因此不会用待测 Rust reader 自写自验。
 
 ## 推荐输入与保留的配方
 
-软件版本、平台和构建配方统一读取 [versions.json](../fixture-inputs/versions.json)。当前推荐 Spark 3.5.3、Paimon 1.3.1，writer 配方只声明 Linux/amd64。工具接口的迁移不恢复暂停的 Paimon 产品能力，不自动仿真或增加支持平台。
+软件版本、平台和构建配方统一读取 [versions.json](../fixture-inputs/versions.json)。当前推荐 Spark 3.5.3、Paimon 1.3.1，writer 配方只声明 Linux/amd64。其他平台不自动仿真。
 
 已有 writer 镜像直接使用，不做 digest、BOM、软件版本或整机健康检查。确实缺失时使用统一 builder 按推荐创建；Maven JAR 的长度和 checksum 仍用于实际构建输入完整性。已有损坏、状态未知或获取失败时保留错误，交人工维护，不自动覆盖、换版本或回退来源。
 
@@ -98,7 +98,7 @@ fixture 覆盖以下外部写入事实：
 - `stages/*.json`、`logs/*.log`、`rendered/*.sql`、`objects.json`：原始阶段证据；日志和命令失败在输出到终端或写盘前按当前凭据值脱敏；
 - `formats.json`：直接从远端对象读取的 Parquet footer codec、混合表的 ORC 条带数与行数、Avro OCF header codec 证据；
 - manifest 内的 catalog 字段保存静态仓库和角色绑定引用，不提供动态注册 SQL。
-- `base-server/` 和 `sql-runner.toml` 保存本次发布的 FE 角色输入和 SQL runner 配置。凭据值替换为 `${ENV:...}` 引用，发布 READY 前扫描产物并拒绝可见的凭据值。Paimon 读取仍处于暂停状态。
+- `base-server/` 和 `sql-runner.toml` 保存本次发布的 FE 角色输入和 SQL runner 配置。凭据值替换为 `${ENV:...}` 引用，发布 READY 前扫描产物并拒绝可见的凭据值。各角色分别绑定存储凭据。
 
 验证本地产物摘要：
 
@@ -134,7 +134,7 @@ MinIO 端点和凭证、Compose 项目及网络。writer 容器只使用已供�
 使用自己的 warehouse 前缀，清理前按该次 manifest 核对实际对象。
 
 `tests/test_runtime_binding.py` 验证端点校验、独立的前缀和按实际清单回收。
-Paimon SQL 和 System 产品用例的暂停状态由原生声明报告。
+Paimon SQL 和 System 用例由原生声明列出。执行前按 [SQL 套件](../../tests/sql/correctness/paimon/README.md) 和 [System 指南](../../tests/system-test-runner/README.md) 核对所需发布阶段。
 
 The S1 writer retains the snapshot of `append_rename` under the main-branch
 tag `before_rename`. Every publication checks the tag against its snapshot and
