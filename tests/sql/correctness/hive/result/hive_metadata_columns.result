@@ -1,0 +1,21 @@
+-- query 1
+-- types	date
+ds
+2025-12-31
+2026-01-01
+
+-- query 2
+-- types	varchar	boolean	boolean	boolean
+part	nonempty	dated	located
+ds=2026-01-01	true	true	true
+ds=2026-01-01	true	true	true
+
+-- query 3
+-- types	varchar	varchar
+seq_range	enabled
+1,5	true
+
+-- query 4
+-- types	varchar	integer	date	varchar
+region	seq	ds	tenant
+us	3	2024-02-29	b

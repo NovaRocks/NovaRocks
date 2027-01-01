@@ -61,6 +61,26 @@ SELECT amount FROM shop.sales.flat_orders WHERE note IS NULL ORDER BY amount;
 
 当前可读取普通、非分桶的 Parquet 数据。支持布尔、整数、浮点、定点数、字符、二进制、日期、时间戳及其组成的 ROW、ARRAY、MAP 列。目录顶层的可见非空文件都会参与读取，不要求扩展名。跳过以点或下划线开头的文件、零字节对象和下层目录。可见文件损坏会使查询失败。没有可读文件时 `count(*)` 返回零，列举失败则报错。
 
+### 查看文件、分区和表参数
+
+使用双引号显式引用隐藏列。`SELECT *` 和 `SHOW COLUMNS` 只显示普通列与分区键。下面的查询按文件核对一个分区内的行数。
+
+```sql
+SELECT "$partition", "$path", "$file_size", "$file_modified_time", count(*) AS rows_seen
+FROM shop.sales.orders
+WHERE ds = DATE '2026-01-01'
+GROUP BY 1, 2, 3, 4;
+```
+
+`$partition` 仅在分区表中可用，返回 HMS 或分区投影使用的原始分区名。`$path` 是数据文件位置，清单表使用实际目标。`$file_size` 是整个文件的字节数。`$file_modified_time` 为带时区的毫秒时间戳，使用对象修改时间和 UTC。按路径筛选可以跳过不匹配文件的数据读取，协调器仍需列举目录。
+
+```sql
+SELECT ds FROM shop.sales."orders$partitions" ORDER BY ds;
+SELECT * FROM shop.sales."orders$properties";
+```
+
+`$partitions` 只适用于分区表，每个分区名返回一行，列类型与分区键一致。空分区也会出现。例如 `p=007` 和 `p=7` 的整数值都为 7，查询保留两行。`$properties` 返回一行，列名来自 HMS 表参数，值为原始字符串。两种表都无需打开 Hive 数据文件。若目录把查询转给 Iceberg，`$partitions` 则按 Iceberg 快照返回文件聚合。
+
 ### 读取嵌套字段
 
 假设表声明 `customer ROW(id BIGINT, city VARCHAR)`，旧分区只有 `id INT`。文件的三行分别是 NULL、编号为 7 的客户、编号为 NULL 的客户。

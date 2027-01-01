@@ -305,6 +305,26 @@ impl LoopbackS3Fixture {
         *self.state.denied_bucket.lock().unwrap() = Some(bucket.to_owned());
     }
 
+    /// Supply the same instant to LIST (millisecond precision) and HTTP
+    /// object headers (whole seconds). Existing objects default to the epoch.
+    pub fn set_last_modified_for_test(&self, bucket: &str, key: &str, instant: &str) -> Result<()> {
+        use time::{
+            OffsetDateTime, UtcOffset,
+            format_description::well_known::{Rfc2822, Rfc3339},
+        };
+        let utc = OffsetDateTime::parse(instant, &Rfc3339)?.to_offset(UtcOffset::UTC);
+        let headers = utc.format(&Rfc2822)?.replace("+0000", "GMT");
+        let listing = utc.format(&Rfc3339)?;
+        self.state
+            .objects
+            .lock()
+            .unwrap()
+            .get_mut(&object_id(bucket, key))
+            .context("cannot set the time of a missing test object")?
+            .modified = Some((listing, headers));
+        Ok(())
+    }
+
     pub fn archive_for_test(
         &self,
         bucket: &str,
@@ -342,6 +362,7 @@ impl LoopbackS3Fixture {
         objects.insert(
             id,
             StoredObject {
+                modified: None,
                 archive: None,
                 bytes: object.bytes,
                 etag,
@@ -395,6 +416,7 @@ pub enum LoopbackS3Archive {
     DeepArchive { restored: bool },
 }
 struct StoredObject {
+    modified: Option<(String, String)>,
     archive: Option<LoopbackS3Archive>,
     bytes: Vec<u8>,
     etag: String,
@@ -948,6 +970,7 @@ fn put_response(
     objects.insert(
         id,
         StoredObject {
+            modified: None,
             archive: None,
             bytes: request.body.clone(),
             etag: etag.clone(),
@@ -1040,7 +1063,13 @@ fn object_headers(object: &StoredObject) -> Vec<(String, String)> {
         ("ETag".to_string(), format!("\"{}\"", object.etag)),
         (
             "Last-Modified".to_string(),
-            "Thu, 01 Jan 1970 00:00:00 GMT".to_string(),
+            object
+                .modified
+                .as_ref()
+                .map_or("Thu, 01 Jan 1970 00:00:00 GMT", |(_, header)| {
+                    header.as_str()
+                })
+                .to_owned(),
         ),
     ]
 }
@@ -1120,8 +1149,9 @@ fn list_response(state: &SharedState, bucket: &str, request: &ParsedRequest) -> 
                 "<RestoreStatus><IsRestoreInProgress>false</IsRestoreInProgress><RestoreExpiryDate>2035-03-01T00:00:00Z</RestoreExpiryDate></RestoreStatus>"
             } else {""};
             format!(
-                "<Contents><Key>{}</Key><LastModified>1970-01-01T00:00:00.000Z</LastModified><ETag>\"{}\"</ETag><Size>{}</Size><StorageClass>{class}</StorageClass>{restore}</Contents>",
+                "<Contents><Key>{}</Key><LastModified>{}</LastModified><ETag>\"{}\"</ETag><Size>{}</Size><StorageClass>{class}</StorageClass>{restore}</Contents>",
                 xml_escape(key),
+                object.modified.as_ref().map_or("1970-01-01T00:00:00.000Z",|(value,_)|value.as_str()),
                 xml_escape(&object.etag),
                 object.bytes.len()
             )
