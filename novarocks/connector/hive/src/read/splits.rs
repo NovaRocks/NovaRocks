@@ -113,7 +113,7 @@ struct File {
     start: u64,
 }
 impl File {
-    fn take(&mut self, id: Id, settings: SplitSettings) -> Result<Split, Error> {
+    fn take(&mut self, id: Id, settings: SplitSettings) -> Result<FileSplit, Error> {
         let start = self.start;
         let remaining = self.size - start;
         let length = if self.splittable {
@@ -122,7 +122,7 @@ impl File {
             remaining
         };
         self.start += length;
-        Ok(Split {
+        Ok(FileSplit {
             weight: settings.weight(length)?,
             partition: self.partition.clone(),
             id,
@@ -134,7 +134,7 @@ impl File {
         })
     }
 }
-impl Split {
+impl FileSplit {
     pub(super) fn belongs_to(&self, table: &Table) -> bool {
         let directory = match (&table.directory, &self.partition) {
             (Some(path), None) => path,
@@ -309,6 +309,44 @@ impl Listing {
     }
 }
 
+// Supply exactly the final file path. The engine retains predicates that
+// need other columns, including an OR with an ordinary data column.
+fn path_matcher<'a>(
+    filter: Option<&'a PathFilter>,
+    request: &'a ConnectorRequestContext,
+    stop: &FileCancellation,
+) -> impl Fn(&str) -> Result<bool, Error> + 'a {
+    let name = Hidden::Path.name();
+    let none = filter.is_some_and(|f| f.summary.is_none());
+    let domain = filter.and_then(|f| f.summary.domains()?.get(name));
+    let predicate = filter.and_then(|f| f.predicate.as_ref()).map(|test| {
+        let stop = stop.clone();
+        (test, Arc::new(move || stop.is_cancelled()))
+    });
+    move |path| {
+        if none {
+            return Ok(false);
+        }
+        if domain.is_none() && predicate.is_none() {
+            return Ok(true);
+        }
+        let value = ConnectorValue::Varchar(path.into());
+        if let Some(domain) = domain {
+            if domain.value_type() != value.value_type() {
+                return Err(invalid());
+            }
+            if !domain.values().contains_value(&value)? {
+                return Ok(false);
+            }
+        }
+        if let Some((test, cancelled)) = &predicate {
+            let values = BTreeMap::from([(name.to_owned(), Some(value))]);
+            return test(&values, request.deadline(), cancelled.clone());
+        }
+        Ok(true)
+    }
+}
+
 // Each cursor owns its partition identity. A slot covers an in-flight
 // operation, never a file already handed to the split consumer.
 fn directory<'a>(
@@ -333,6 +371,7 @@ fn directory<'a>(
             }
             Directory::Symlink(root) => symlink::files(listing, request, source, root, stop),
         };
+        let matches_path = path_matcher(table.path_filter.as_ref(), request, stop);
         loop {
             let slot = listing.acquire(stop).await?;
             let entry = entries.next().await;
@@ -340,7 +379,7 @@ fn directory<'a>(
             let Some(entry) = entry else {break};
             stop.check()?;
             let listing::Status { path, size, modified_ms } = entry?;
-            if size > 0 {
+            if size > 0 && matches_path(&path)? {
                 yield File { splittable, path, size, modified_ms, start: 0, partition: selected.clone() };
             }
         }
@@ -399,6 +438,9 @@ impl TypedConnectorSplitManager for Runtime {
         _: &'a Constraint<Key>,
     ) -> BoxFuture<'a, Result<Box<dyn TypedConnectorSplitSource<Self>>, Error>> {
         Box::pin(async move {
+            if table.metadata_kind.is_some() {
+                return metadata::splits(table, self.request.as_ref().ok_or_else(invalid)?);
+            }
             if table.blocked {
                 return Err(unavailable(
                     "HIVE_TABLE_READ_ONLY: Hive table is not readable",

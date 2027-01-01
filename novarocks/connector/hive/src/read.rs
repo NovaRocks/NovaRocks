@@ -2,6 +2,7 @@
 
 //! Freeze the original observation and keep partition selection on the coordinator.
 pub(crate) mod codec;
+mod metadata;
 mod nested;
 pub(crate) mod pages;
 mod partition;
@@ -15,6 +16,8 @@ use crate::cache::Metastore;
 use crate::{
     columns::{HiveType, Scalar, invalid as bad_metadata},
     discovery::Binding,
+    hidden::Hidden,
+    metadata_table::MetadataTable,
     role::Catalog,
 };
 use arrow_schema::{DataType, Field, Schema};
@@ -63,6 +66,8 @@ impl ColumnHandle for Key {}
 enum PhysicalType {
     File(HiveType),
     Partition(partition::KeyType),
+    Property,
+    Hidden(Hidden),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,10 +80,22 @@ struct FieldRead {
     ty: PhysicalType,
 }
 
+/// Never retain the planner's evaluator or its request resources.
+#[derive(Clone)]
+struct PathFilter {
+    summary: novarocks_connector_types::TupleDomain<String>,
+    predicate: Option<Arc<novarocks_connector_types::SplitPredicate>>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Table {
     id: Id,
+    metadata_kind: Option<MetadataTable>,
+    #[serde(skip)]
+    metadata: Option<Arc<metadata::Prepared>>,
+    #[serde(skip)]
+    path_filter: Option<PathFilter>,
     directory: Option<Directory>,
     recursive: bool,
     by_name: bool,
@@ -162,6 +179,27 @@ impl Table {
         filter: Option<&novarocks_connector_types::PartitionFilter>,
     ) -> Result<Self, Error> {
         let original = &source.original;
+        let source_name = SchemaTableName::try_new(&original.database, &original.name)?;
+        if let Some(kind) = source.metadata_table {
+            let (columns, prepared) =
+                metadata::prepare(kind, source, catalog, request.ok_or_else(invalid)?, filter)
+                    .await?;
+            return Ok(Self {
+                id: uuid::Uuid::now_v7().into_bytes(),
+                source: Some(source_name),
+                metadata_kind: Some(kind),
+                metadata: Some(Arc::new(prepared)),
+                path_filter: None,
+                directory: None,
+                partitions: None,
+                recursive: false,
+                by_name: source.by_name,
+                blocked: false,
+                splittable: false,
+                columns,
+                row_count: source.row_count.to_string(),
+            });
+        }
         let sd = original
             .storage
             .as_ref()
@@ -202,12 +240,27 @@ impl Table {
                 .await?;
             (None, Some(Arc::new(selection)))
         };
+        columns.extend(
+            source
+                .hidden()
+                .iter()
+                .enumerate()
+                .map(|(index, &hidden)| FieldRead {
+                    paths: Vec::new(),
+                    name: hidden.name().to_owned(),
+                    ordinal: width + keys.len() + index,
+                    ty: PhysicalType::Hidden(hidden),
+                }),
+        );
         Ok(Table {
             id: uuid::Uuid::now_v7().into_bytes(),
-            source: Some(SchemaTableName::try_new(
-                &original.database,
-                &original.name,
-            )?),
+            source: Some(source_name),
+            metadata_kind: None,
+            metadata: None,
+            path_filter: filter.map(|filter| PathFilter {
+                summary: filter.summary.clone(),
+                predicate: filter.split_predicate.clone(),
+            }),
             directory,
             recursive: catalog.recursive,
             by_name: source.by_name,
@@ -288,6 +341,8 @@ impl Table {
             creation.work(1)?;
             let (ty, binding) = match &c.ty {
                 PhysicalType::File(ty) => ty.typed(creation)?,
+                PhysicalType::Property => HiveType::Scalar(Scalar::String).typed(creation)?,
+                PhysicalType::Hidden(hidden) => hidden.typed(creation)?,
                 PhysicalType::Partition(ty) => HiveType::Scalar(*ty).typed(creation)?,
             };
             fields.push(creation.arc(Field::new(&c.name, ty, true))?);
@@ -320,7 +375,7 @@ impl Table {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Split {
+pub(crate) struct FileSplit {
     #[serde(with = "splits::weight")]
     weight: SplitWeight,
     modified_ms: i64,
@@ -331,7 +386,7 @@ pub(crate) struct Split {
     start: u64,
     length: u64,
 }
-impl std::fmt::Debug for Split {
+impl std::fmt::Debug for FileSplit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HiveSplit")
             .field("start", &self.start)
@@ -339,7 +394,7 @@ impl std::fmt::Debug for Split {
             .finish()
     }
 }
-impl ConnectorSplit for Split {
+impl ConnectorSplit for FileSplit {
     fn split_weight(&self) -> SplitWeight {
         self.weight
     }
@@ -350,6 +405,39 @@ impl ConnectorSplit for Split {
                 .partition
                 .as_ref()
                 .map_or(0, partition::Selected::heap_bytes)) as u64
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) enum Split {
+    File(Box<FileSplit>),
+    Metadata(metadata::Batch),
+}
+
+impl std::fmt::Debug for Split {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(file) => file.fmt(f),
+            Self::Metadata(_) => f.write_str("HiveMetadataSplit"),
+        }
+    }
+}
+
+impl ConnectorSplit for Split {
+    fn split_weight(&self) -> SplitWeight {
+        match self {
+            Self::File(f) => f.split_weight(),
+            Self::Metadata(_) => SplitWeight::STANDARD,
+        }
+    }
+
+    fn retained_size_in_bytes(&self) -> u64 {
+        size_of::<Self>() as u64
+            + match self {
+                Self::File(f) => f.retained_size_in_bytes(),
+                Self::Metadata(b) => b.heap_bytes() as u64,
+            }
     }
 }
 
@@ -440,7 +528,11 @@ impl TypedConnectorReadMetadata for Runtime {
             .columns
             .iter()
             .map(|c| {
-                TypedConnectorReadColumnBinding::new(&c.name, Key(t.id, Some(c.ordinal)), false)
+                TypedConnectorReadColumnBinding::new(
+                    &c.name,
+                    Key(t.id, Some(c.ordinal)),
+                    matches!(c.ty, PhysicalType::Hidden(_)),
+                )
             })
             .collect();
         cols.push(TypedConnectorReadColumnBinding::new(

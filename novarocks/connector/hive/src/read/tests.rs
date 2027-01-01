@@ -6,6 +6,9 @@ use super::*;
 #[test]
 fn private_ranges_and_projection_are_bound_to_one_relation() {
     let t = Table {
+        metadata_kind: None,
+        metadata: None,
+        path_filter: None,
         id: [5; 16],
         source: Some(SchemaTableName::try_new("sales", "orders").unwrap()),
         directory: Some(Directory::Data("s3a://warehouse/db/flat".into())),
@@ -22,7 +25,7 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
         }],
         row_count: "$rows".into(),
     };
-    let split = Split {
+    let split = FileSplit {
         weight: SplitWeight::try_from_raw(13).unwrap(),
         partition: None,
         id: t.id,
@@ -34,7 +37,7 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
     };
     let read: Table = serde_json::from_slice(&serde_json::to_vec(&t).unwrap()).unwrap();
     assert!(read.source.is_none());
-    let mut part: Split = serde_json::from_slice(&serde_json::to_vec(&split).unwrap()).unwrap();
+    let mut part: FileSplit = serde_json::from_slice(&serde_json::to_vec(&split).unwrap()).unwrap();
     assert!(part.belongs_to(&read));
     assert_eq!(part.split_weight().raw_value(), 13);
     assert_eq!(part.modified_ms, -1);
@@ -83,6 +86,9 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
     let decoder = codec::Codec(be.clone());
     let id = [2; 16];
     let t = Table {
+        metadata_kind: None,
+        metadata: None,
+        path_filter: None,
         id,
         source: Some(SchemaTableName::try_new("sales", "orders").unwrap()),
         directory: Some(Directory::Data("s3://bucket/path".into())),
@@ -186,7 +192,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
         (0, 0, false),
         (u64::MAX, 4, false),
     ] {
-        let s = fe.wrap_split(Split {
+        let s = fe.wrap_split(Split::File(Box::new(FileSplit {
             weight: SplitWeight::try_from_raw(13).unwrap(),
             partition: None,
             id,
@@ -195,7 +201,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
             modified_ms: 500,
             start,
             length,
-        });
+        })));
         let wire = encoder.encode_split_payload(&s).unwrap();
         assert_eq!(
             decoder

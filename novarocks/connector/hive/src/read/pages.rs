@@ -3,14 +3,16 @@
 //! Resolve against the original file. Decode each projected physical leaf
 //! once, then restore logical order and repeated assignments.
 use super::*;
-use arrow_array::{ArrayRef, Int32Array};
+use arrow_array::{ArrayRef, FixedSizeBinaryArray, Int32Array};
 use futures::{Stream, StreamExt, stream::BoxStream};
 use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorResourceClass};
+use novarocks_connector_types::ConnectorValue;
 use novarocks_fs::{
     FileCancellation, FileFormat, FileIdentity, FileProjection, FileRangeService, FileReadRange,
     FileReadRequest, FileReaderOptions, ParquetInterpretationPolicy, ParquetLeafBatch,
     ParquetLeafReader, ReaderSizing, read_parquet_footer_async,
 };
+use novarocks_scalar_types::{TemporalCarrier, TemporalMicros, TemporalValue, TimeZoneKey};
 use parquet::schema::types::SchemaDescriptor;
 use std::{
     num::NonZeroUsize,
@@ -53,7 +55,7 @@ impl TypedConnectorPageSourceProviderFactory<Runtime> for Factory {
 
 struct Requested<'a> {
     columns: &'a [FieldRead],
-    partition: Option<&'a partition::Selected>,
+    split: Box<FileSplit>,
     by_name: bool,
     zone: Zone,
 }
@@ -67,7 +69,47 @@ struct Projection {
 #[derive(Debug)]
 enum Output {
     File(nested::Node),
-    Key(partition::Constant),
+    Constant(partition::Constant),
+    Modified([u8; 14]),
+}
+
+impl FileSplit {
+    fn hidden(&self, column: Hidden) -> Result<Output, Error> {
+        let value = match column {
+            Hidden::Path => ConnectorValue::Varchar(self.path.as_str().into()),
+            Hidden::Size => ConnectorValue::BigInt(
+                i64::try_from(self.size)
+                    .map_err(|_| Error::new(Kind::CorruptData, "Hive file size exceeds BIGINT"))?,
+            ),
+            Hidden::Partition => {
+                let part = self.partition.as_ref().ok_or_else(invalid)?;
+                ConnectorValue::Varchar(part.name.as_str().into())
+            }
+            Hidden::Modified => {
+                // The storage timestamp is already a UTC instant, independent
+                // of the zone used to interpret Parquet wall-clock values.
+                let range = || {
+                    Error::new(
+                        Kind::CorruptData,
+                        "Hive file modification time out of range",
+                    )
+                };
+                let micros = self.modified_ms.checked_mul(1_000).ok_or_else(range)?;
+                let value = TemporalValue::TimestampWithTimeZone {
+                    instant: TemporalMicros::whole_micros(micros),
+                    zone: TimeZoneKey::UTC,
+                };
+                let carrier = value
+                    .to_carrier(Hidden::modified_type())
+                    .map_err(|_| range())?;
+                let TemporalCarrier::ZonedTimestamp(bytes) = carrier else {
+                    return Err(invalid());
+                };
+                return Ok(Output::Modified(bytes));
+            }
+        };
+        Ok(Output::Constant(partition::Constant::Value(value)))
+    }
 }
 impl Projection {
     fn bind(schema: &SchemaDescriptor, requested: Requested<'_>) -> Result<Self, Error> {
@@ -77,16 +119,21 @@ impl Projection {
             leaves: BTreeSet::new(),
         };
         let mut output = Vec::with_capacity(requested.columns.len());
+        let partition = requested.split.partition.as_ref();
         for field in requested.columns {
             let target = match &field.ty {
                 PhysicalType::Partition(key) => {
-                    let raw = requested
-                        .partition
+                    let raw = partition
                         .and_then(|p| p.values.get(&field.ordinal))
                         .ok_or_else(invalid)?;
-                    output.push(Output::Key(key.prefill(raw)?));
+                    output.push(Output::Constant(key.prefill(raw)?));
                     continue;
                 }
+                PhysicalType::Hidden(hidden) => {
+                    output.push(requested.split.hidden(*hidden)?);
+                    continue;
+                }
+                PhysicalType::Property => return Err(invalid()),
                 PhysicalType::File(ty) => ty,
             };
             let root = if requested.by_name {
@@ -97,8 +144,7 @@ impl Projection {
             let layout = target.layout()?;
             let node = match root {
                 Some(root) => {
-                    let source = requested
-                        .partition
+                    let source = partition
                         .and_then(|p| p.sources.get(&field.ordinal))
                         .unwrap_or(target);
                     let paths = field.paths.iter().map(Vec::as_slice).collect::<Vec<_>>();
@@ -129,7 +175,15 @@ impl Projection {
         for slot in &self.output {
             resources.checkpoint()?;
             output.push(match slot {
-                Output::Key(key) => key.repeat(rows)?,
+                Output::Constant(value) => value.repeat(rows)?,
+                Output::Modified(bytes) => Arc::new(
+                    FixedSizeBinaryArray::try_new(
+                        bytes.len() as i32,
+                        bytes.repeat(rows).into(),
+                        None,
+                    )
+                    .map_err(|_| invalid())?,
+                ),
                 Output::File(node) => node.array(batch, &self.leaves, self.zone)?,
             });
         }
@@ -273,10 +327,16 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
         _: &Arc<dyn DynamicFilter<Key>>,
         turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, Error> {
-        if !split.belongs_to(table) || table.keys().iter().ne(keys.iter().map(Assignment::column)) {
+        if table.keys().iter().ne(keys.iter().map(Assignment::column)) {
             return Err(invalid());
         }
-        let split = split.clone();
+        let split = match split {
+            Split::Metadata(batch) => return metadata::pages(table, batch, &self.resources),
+            Split::File(file) if table.metadata_kind.is_none() && file.belongs_to(table) => {
+                file.clone()
+            }
+            Split::File(_) => return Err(invalid()),
+        };
         let columns = table.columns.clone();
         let by_name = table.by_name;
         let zone = self.zone;
@@ -295,10 +355,10 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
         let observed = progress.clone();
         let stream = async_stream::try_stream! {
             resources.checkpoint()?;
-            let identity = FileIdentity::new(split.path, split.size, Some(split.modified_ms));
+            let identity = FileIdentity::new(split.path.clone(), split.size, Some(split.modified_ms));
             let range = FileReadRange::bounded(split.start, split.length)?;
             let file = storage.open(&request, identity, &context.cancellation).await?;
-            let mut reader = Reader::open(file, range, options, context, Requested {columns:&columns, partition:split.partition.as_ref(),by_name,zone}, &resources).await?;
+            let mut reader = Reader::open(file, range, options, context, Requested {columns:&columns, split, by_name, zone}, &resources).await?;
             observed.lock().expect("Hive stream progress").reader_bytes = reader.memory.bytes();
             while let Some(page) = reader.next(&resources, &observed).await? {
                 yield page;

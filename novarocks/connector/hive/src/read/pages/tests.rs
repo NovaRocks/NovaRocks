@@ -6,9 +6,48 @@ use arrow_array::RecordBatch;
 fn requested(columns: &[FieldRead]) -> Requested<'_> {
     Requested {
         columns,
-        partition: None,
+        split: Box::new(FileSplit {
+            weight: SplitWeight::STANDARD,
+            modified_ms: -123,
+            partition: None,
+            id: [1; 16],
+            path: "s3://one/orders//new/f".into(),
+            size: 100,
+            start: 0,
+            length: 100,
+        }),
         by_name: true,
         zone: Zone::UTC,
+    }
+}
+
+fn hidden(column: Hidden) -> FieldRead {
+    FieldRead {
+        ordinal: 3 + Hidden::fields(true)
+            .iter()
+            .position(|h| *h == column)
+            .unwrap(),
+        name: column.name().into(),
+        paths: Vec::new(),
+        ty: PhysicalType::Hidden(column),
+    }
+}
+
+#[test]
+fn file_prefill_rejects_mismatched_or_out_of_range_facts() {
+    let schema = SchemaDescriptor::new(Arc::new(
+        parquet::schema::parser::parse_message_type("message t { optional int64 id; }").unwrap(),
+    ));
+    let mut property = hidden(Hidden::Path);
+    property.ty = PhysicalType::Property;
+    assert!(Projection::bind(&schema, requested(&[property])).is_err());
+    let mut file = requested(&[]).split;
+    assert!(file.hidden(Hidden::Partition).is_err());
+    file.size = i64::MAX as u64 + 1;
+    assert!(file.hidden(Hidden::Size).is_err());
+    for time in [i64::MAX, 1 << 51] {
+        file.modified_ms = time;
+        assert!(file.hidden(Hidden::Modified).is_err());
     }
 }
 #[test]
@@ -151,7 +190,9 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
     let access = FsAccessResolver::new()
         .resolve_location(StorageAccessDomainId::from_bytes([7; 32]), path, None)
         .unwrap();
-    let file = access.bind(0, FileIdentity::new(path, size, None)).unwrap();
+    let file = access
+        .bind(0, FileIdentity::new(path, size, Some(-123)))
+        .unwrap();
     let rt = tokio::runtime::Handle::current();
     let cx = FileReadContext {
         runtime: Arc::new(TokioFileIoRuntime::new(rt.clone())),
@@ -177,20 +218,47 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
         ordinal: 1,
         ty: PhysicalType::File(HiveType::Scalar(Scalar::String)),
     };
+    let file_columns = Hidden::fields(true)
+        .iter()
+        .copied()
+        .map(hidden)
+        .collect::<Vec<_>>();
+    let mut with_amount = file_columns.clone();
+    with_amount.push(amount.clone());
     for columns in [
         vec![],
         vec![note.clone()],
         vec![note, amount.clone(), amount],
+        file_columns,
+        with_amount,
     ] {
         let mut total = 0;
         for (start, len, expected) in [(0, boundary, 2), (boundary, size - boundary, 1)] {
             let progress = Mutex::new(Progress::default());
+            let mut input = requested(&columns);
+            input.split.path = path.into();
+            input.split.size = size;
+            input.split.start = start;
+            input.split.length = len;
+            if columns
+                .iter()
+                .any(|c| matches!(c.ty, PhysicalType::Hidden(_)))
+            {
+                input.zone = Zone::parse(Some("Asia/Shanghai")).unwrap();
+                input.split.partition = Some(partition::Selected {
+                    name: "p=007".into(),
+                    directory: Directory::Data(dir.path().to_str().unwrap().into()),
+                    splittable: true,
+                    values: Default::default(),
+                    sources: Default::default(),
+                });
+            }
             let mut reader = Reader::open(
                 file.clone(),
                 FileReadRange::bounded(start, len).unwrap(),
                 FileReaderOptions::default(),
                 cx.clone(),
-                requested(&columns),
+                input,
                 &resources,
             )
             .await
@@ -208,6 +276,62 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
                         .unwrap();
                     assert_eq!(count.len(), n);
                     assert_eq!(count.null_count(), 0);
+                } else if matches!(columns[0].ty, PhysicalType::Hidden(_)) {
+                    assert_eq!(reader.projection.leaves.len(), columns.len() - 4);
+                    let paths = page
+                        .block(0)
+                        .unwrap()
+                        .as_any()
+                        .downcast_ref::<StringViewArray>()
+                        .unwrap();
+                    let sizes = page
+                        .block(1)
+                        .unwrap()
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap();
+                    let times = page
+                        .block(2)
+                        .unwrap()
+                        .as_any()
+                        .downcast_ref::<FixedSizeBinaryArray>()
+                        .unwrap();
+                    let parts = page
+                        .block(3)
+                        .unwrap()
+                        .as_any()
+                        .downcast_ref::<StringViewArray>()
+                        .unwrap();
+                    for row in 0..n {
+                        assert_eq!(paths.value(row), path);
+                        assert_eq!(sizes.value(row), size as i64);
+                        assert_eq!(parts.value(row), "p=007");
+                        assert_eq!(
+                            TemporalValue::from_fixed_carrier(
+                                Hidden::modified_type(),
+                                times.value(row)
+                            )
+                            .unwrap(),
+                            TemporalValue::TimestampWithTimeZone {
+                                instant: TemporalMicros::whole_micros(-123_000),
+                                zone: TimeZoneKey::UTC,
+                            }
+                        );
+                    }
+                    if columns.len() == 5 {
+                        let values = page
+                            .block(4)
+                            .unwrap()
+                            .as_any()
+                            .downcast_ref::<Int64Array>()
+                            .unwrap();
+                        assert!(
+                            values
+                                .values()
+                                .iter()
+                                .all(|&v| v == if start == 0 { 3 } else { 8 })
+                        );
+                    }
                 } else {
                     let note = page
                         .block(0)

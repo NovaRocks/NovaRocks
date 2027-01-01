@@ -3,7 +3,7 @@
 //! Column access for an already resolved Hive metadata relation.
 use novarocks_access_control::TableName;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MetadataTable {
     Partitions,
     Properties,

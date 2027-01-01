@@ -37,6 +37,12 @@ impl Hidden {
         }
     }
 
+    pub(crate) fn modified_type() -> TemporalType {
+        TemporalType::TimestampWithTimeZone(
+            TemporalPrecision::new(3).expect("millisecond precision"),
+        )
+    }
+
     pub(crate) fn typed(
         self,
         creation: &mut Creation<'_>,
@@ -45,9 +51,7 @@ impl Hidden {
         let kind = match self {
             Self::Path | Self::Partition => ValueKind::String,
             Self::Size => ValueKind::Scalar(DataType::Int64),
-            Self::Modified => ValueKind::Temporal(TemporalType::TimestampWithTimeZone(
-                TemporalPrecision::new(3).map_err(|_| bad())?,
-            )),
+            Self::Modified => ValueKind::Temporal(Self::modified_type()),
         };
         let ty = layout(&kind)?;
         creation.request(ValueTypeRef::storage_allocation_layout().map_err(|_| bad())?)?;
