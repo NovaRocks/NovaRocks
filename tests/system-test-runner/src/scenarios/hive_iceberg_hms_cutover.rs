@@ -7,7 +7,7 @@ use super::hive_iceberg_fixture::{
 };
 use super::{
     connector::require_three_backends,
-    hive_scan_fixture::{Fixture, READERS, Reply, field, header, list, strings, table},
+    hive_scan_fixture::{Fixture, READERS, Reply, field, header, strings, table},
     show_metadata_type_signatures::query,
 };
 use crate::{
@@ -39,36 +39,6 @@ fn filtered(user: &'static str, db: &str) -> Reply {
     }
 }
 
-fn inventory() -> Reply {
-    let method = "get_table_meta";
-    let summary = |name: &str| {
-        [
-            field(1, "sales"),
-            field(2, name),
-            field(3, "EXTERNAL_TABLE"),
-            vec![0],
-        ]
-        .concat()
-    };
-    Reply {
-        user: DEFAULT,
-        tag: "inventory".into(),
-        request: [
-            header(method, 1, 2),
-            field(1, "sales"),
-            field(2, "*"),
-            strings(3, &[]),
-            vec![0],
-        ]
-        .concat(),
-        answer: [
-            header(method, 2, 2),
-            list(0, 12, &[summary("items"), summary("refunds")]),
-            vec![0],
-        ]
-        .concat(),
-    }
-}
 #[derive(Default)]
 pub(super) struct IcebergHms(Mutex<Option<Fixture>>);
 impl Scenario for IcebergHms {
@@ -155,7 +125,7 @@ impl Scenario for IcebergHms {
                     Entry::Iceberg(Some("s3://warehouse/regional/v1.metadata.json")),
                 ),
                 table(&[("amount", "bigint")], &[], false),
-                inventory(),
+                super::hive_iceberg_fixture::inventory(DEFAULT, "sales", &["items", "refunds"]),
             ])
         };
         let set = |seq: i64| {

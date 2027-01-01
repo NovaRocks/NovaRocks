@@ -878,6 +878,27 @@ impl CoordinatorSystemTableProvider {
             projection,
             jdbc,
         } = output;
+        // Table visibility has already been checked at the source. HMS
+        // summaries identify foreign tables but cannot supply their columns.
+        // Only a column inventory may omit a broken redirection.
+        let destination = if table == DiscoveryTable::Columns
+            && kind != Some(DiscoveryRelationKind::View)
+            && listed.is_none()
+        {
+            use novarocks_sql::{analyze_error::AnalyzeErrorKind, compiler::SqlCompileError};
+            match self.source.redirected_catalog(catalog, schema, name).await {
+                Ok(target) => target,
+                Err(SqlCompileError::Analyze(error))
+                    if error.kind() == AnalyzeErrorKind::TableRedirection =>
+                {
+                    return Ok(());
+                }
+                Err(error) => return Err(SystemTableError::Redirection(Box::new(error))),
+            }
+        } else {
+            None
+        };
+        let actual = destination.as_deref().unwrap_or(catalog);
         let result = match listed {
             Some(entry) => {
                 self.source
@@ -886,7 +907,7 @@ impl CoordinatorSystemTableProvider {
             }
             None => {
                 self.source
-                    .discover_relation(catalog, schema, name, kind, projection)
+                    .discover_relation(actual, schema, name, kind, projection)
                     .await
             }
         };
@@ -930,6 +951,13 @@ impl CoordinatorSystemTableProvider {
             }
             DiscoveryTable::Columns => {
                 if !observed.columns.is_empty() {
+                    if pending.relations.first().is_some_and(|first| {
+                        first.identity.catalog_name != observed.identity.catalog_name
+                    }) {
+                        pending
+                            .emit(batches, request, catalog, schema, jdbc)
+                            .await?;
+                    }
                     pending.rows += observed.columns.len();
                     pending.relations.push(observed);
                     if pending.rows >= request.batch_target_rows {
@@ -962,6 +990,12 @@ impl ColumnBatch {
         schema: &str,
         jdbc: bool,
     ) -> Result<(), SystemTableError> {
+        // Authorize against the catalog that owns this batch. Emit the
+        // original SQL prefix, numbering only the surviving columns.
+        let Some(first) = self.relations.first() else {
+            return Ok(());
+        };
+        let actual = first.identity.catalog_name.as_str();
         let proposed = self
             .relations
             .iter()
@@ -976,7 +1010,7 @@ impl ColumnBatch {
                 )
             })
             .collect();
-        let columns = batches.listing().columns(catalog, proposed).await?;
+        let columns = batches.listing().columns(actual, proposed).await?;
         for relation in self.relations.drain(..) {
             let name = relation.identity.table.as_ref();
             let Some(names) = columns.get(&TableName::new(schema, name)) else {

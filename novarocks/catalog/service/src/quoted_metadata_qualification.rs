@@ -112,6 +112,20 @@ impl CatalogQualificationBook {
     }
 }
 
+pub(crate) fn can_redirect(
+    defaults: &novarocks_connector_api::connector::ConnectorSessionDefaults,
+) -> bool {
+    use novarocks_connector_api::connector::{
+        ConnectorSessionDefault as D, ConnectorSessionDefaultValue::RedirectCatalog,
+    };
+    defaults.values().any(|default| {
+        matches!(
+            default,
+            D::Public(RedirectCatalog(_)) | D::Private(RedirectCatalog(_))
+        )
+    })
+}
+
 impl QualifiedCatalogRead {
     fn from_observation(
         selected_catalog_name: &CatalogName,
@@ -125,16 +139,8 @@ impl QualifiedCatalogRead {
                 "catalog configuration observation returned another catalog",
             ));
         }
-        use novarocks_connector_api::connector::{
-            ConnectorSessionDefault as D, ConnectorSessionDefaultValue::RedirectCatalog,
-        };
         Ok(Self {
-            can_redirect: observation.session_defaults.values().any(|default| {
-                matches!(
-                    default,
-                    D::Public(RedirectCatalog(_)) | D::Private(RedirectCatalog(_))
-                )
-            }),
+            can_redirect: can_redirect(&observation.session_defaults),
             runtime: observation.runtime,
             binding: observation.binding_key,
         })

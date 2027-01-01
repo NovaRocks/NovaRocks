@@ -193,3 +193,59 @@ async fn authorization_https_uses_role_system_roots() {
     }
     reader.files.shutdown().await;
 }
+
+#[tokio::test]
+async fn hive_refresh_requires_a_procedure_grant_for_the_calling_user() {
+    use novarocks_access_control::{AccessError, AccessSubject, CatalogAction};
+    let dir = tempfile::tempdir().unwrap();
+    let rules = dir.path().join("hive.json");
+    std::fs::write(&rules, r#"{
+        "tables":[{"privileges":["SELECT"]}],
+        "procedures":[{"schema":"system","procedure":"flush_metadata_cache","group":"ops","privileges":["EXECUTE"]}]
+    }"#).unwrap();
+    let reader = Arc::new(RoleReader::new("coordinator"));
+    let action = CatalogAction::ExecuteProcedure {
+        schema: "system".into(),
+        procedure: "flush_metadata_cache".into(),
+    };
+    for (mode, ordinary, operator) in [
+        ("allow-all", true, true),
+        ("read-only", false, false),
+        ("file", false, true),
+        ("system", true, true),
+    ] {
+        let mut config = BTreeMap::from([
+            (
+                "hive.metastore.uri".to_owned(),
+                "thrift://hms.invalid:9083".to_owned(),
+            ),
+            ("hive.metastore.username".into(), "service".into()),
+            ("hive.security".into(), mode.into()),
+        ]);
+        if mode == "file" {
+            config.insert("security.config-file".into(), rules.display().to_string());
+        }
+        let local = novarocks_hive::properties::Config::parse(&config, true)
+            .unwrap()
+            .policy
+            .unwrap()
+            .load(reader.clone())
+            .await
+            .unwrap();
+        let policy = AccessControlManager::new(
+            vec![Arc::new(novarocks_access_control_rules::AllowAll)],
+            move |_| Ok(Some(local.clone())),
+        )
+        .unwrap();
+        for (user, group, granted) in [("alice", "analysts", ordinary), ("bob", "ops", operator)] {
+            let subject = AccessSubject::new(user, vec![group.to_owned()]).unwrap();
+            let result = policy.check_catalog(&subject, "shop", &action).await;
+            match result {
+                Ok(()) => assert!(granted, "{mode} {user}"),
+                Err(AccessError::Denied(_)) => assert!(!granted, "{mode} {user}"),
+                Err(other) => panic!("{other}"),
+            }
+        }
+    }
+    reader.files.shutdown().await;
+}

@@ -66,7 +66,7 @@ fn decode(b: &ConnectorWriteBinding, p: &Payload) -> Result<Recipe, Error> {
 }
 impl ConnectorWriteHandleWireEncoder for Codec {
     fn owner(&self) -> &str {
-        crate::CONNECTOR_NAME
+        self.0.binding().catalog_handle().catalog_name().as_str()
     }
     fn encode_writer_handle_payload(&self, h: &ConnectorWriterHandle) -> Result<Payload, Error> {
         let r = self.0.writer_handle(h).map_err(domain)?;
@@ -78,7 +78,7 @@ impl ConnectorWriteHandleWireEncoder for Codec {
 }
 impl ConnectorWriteHandleWireDecoder for Codec {
     fn owner(&self) -> &str {
-        crate::CONNECTOR_NAME
+        self.0.binding().catalog_handle().catalog_name().as_str()
     }
     fn decode_writer_handle_payload(&self, p: &Payload) -> Result<ConnectorWriterHandle, Error> {
         Ok(self.0.wrap_writer_handle(decode(self.0.binding(), p)?))
@@ -86,7 +86,7 @@ impl ConnectorWriteHandleWireDecoder for Codec {
 }
 impl ConnectorWriteFragmentWireEncoder for Codec {
     fn owner(&self) -> &str {
-        crate::CONNECTOR_NAME
+        self.0.binding().catalog_handle().catalog_name().as_str()
     }
     fn encode_commit_fragment_payload(
         &self,
@@ -103,7 +103,7 @@ impl ConnectorWriteFragmentWireEncoder for Codec {
 }
 impl ConnectorWriteFragmentWireDecoder for Codec {
     fn owner(&self) -> &str {
-        crate::CONNECTOR_NAME
+        self.0.binding().catalog_handle().catalog_name().as_str()
     }
     fn decode_commit_fragment_payload(
         &self,

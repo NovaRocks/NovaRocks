@@ -556,6 +556,22 @@ impl<V: CatalogViews> StatementSystemTableSource for CoordinatorSystemTableFacts
         let Some(app) = self.owners.catalog_application.clone() else {
             return Ok(None);
         };
+        use novarocks_catalog_types::naming::{
+            DEFAULT_CATALOG, INFORMATION_SCHEMA, SYSTEM_CATALOG,
+        };
+        if matches!(catalog, DEFAULT_CATALOG | SYSTEM_CATALOG) || schema == INFORMATION_SCHEMA {
+            return Ok(None);
+        }
+        // Independent inventory enumeration must not acquire a statement
+        // binding for a catalog that cannot redirect.
+        let source_pin = self
+            .pin(catalog)
+            .map_err(novarocks_query::system_tables::sql_error)?;
+        if !crate::quoted_metadata_qualification::can_redirect(
+            source_pin.pin().binding().session_defaults(),
+        ) {
+            return Ok(None);
+        }
         let bindings = Arc::clone(self.scope.access.bindings());
         let controls = self.owners.connector_control.clone();
         let context = self.scope.access.connector_context().clone();

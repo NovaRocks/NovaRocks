@@ -20,6 +20,7 @@ use std::fmt;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SystemTableError {
+    Redirection(Box<SqlCompileError>),
     Connector(ConnectorError),
     Access(novarocks_access_control::AccessError),
     InvalidRequest(String),
@@ -40,6 +41,7 @@ impl From<ConnectorError> for SystemTableError {
 impl fmt::Display for SystemTableError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Redirection(error) => error.fmt(f),
             Self::Connector(error) => error.fmt(f),
             Self::Access(error) => error.fmt(f),
             Self::InvalidRequest(message) | Self::Internal(message) => f.write_str(message),
@@ -49,6 +51,7 @@ impl fmt::Display for SystemTableError {
 impl std::error::Error for SystemTableError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::Redirection(error) => Some(error.as_ref()),
             Self::Connector(error) => Some(error),
             Self::Access(error) => Some(error),
             _ => None,
@@ -105,6 +108,7 @@ pub fn work_error(error: crate::statement_error::StatementError) -> SystemTableE
 }
 pub fn sql_error(error: SystemTableError) -> SqlCompileError {
     match error {
+        SystemTableError::Redirection(error) => *error,
         SystemTableError::Access(error) => {
             SqlCompileError::access(error, novarocks_sql_parser::SYNTHETIC)
         }

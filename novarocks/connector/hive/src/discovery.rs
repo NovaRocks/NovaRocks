@@ -74,10 +74,14 @@ fn ordinary(table: &Table) -> Result<()> {
     // A physical name occupying a metadata-table suffix must never acquire
     // permissions for the base name.
     let name = table.name.to_lowercase();
-    if ["$partitions", "$properties"].iter().any(|suffix| {
-        name.strip_suffix(suffix)
-            .is_some_and(|base| !base.is_empty())
-    }) {
+    use crate::metadata_table::MetadataTable;
+    if [MetadataTable::Partitions, MetadataTable::Properties]
+        .into_iter()
+        .any(|kind| {
+            name.strip_suffix(kind.suffix())
+                .is_some_and(|base| !base.is_empty())
+        })
+    {
         return Err(invalid(
             "Unexpected physical table at a Hive system table name",
         ));

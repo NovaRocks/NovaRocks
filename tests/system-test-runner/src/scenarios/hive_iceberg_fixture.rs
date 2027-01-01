@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Fixed Iceberg snapshots and binary HMS responses for distributed reads.
-use super::hive_scan_fixture::{Reply, field, header, text};
-use anyhow::{Context, Result};
+use super::hive_scan_fixture::{Reply, field, header, list, strings, text};
+use crate::actors::trino_protocol::TrinoClient;
+use anyhow::{Context, Result, ensure};
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema as ArrowSchema};
 use novarocks_cluster_harness::loopback_s3::{LoopbackS3Fixture, LoopbackS3Object};
@@ -14,7 +15,7 @@ use novarocks_iceberg::iceberg::{
     },
 };
 use parquet::arrow::ArrowWriter;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{collections::HashMap, fs, path::Path, sync::Arc};
 pub(super) const UUID: &str = "730dfb27-5521-43c3-9d4f-d33fb350eff2";
 pub(super) const ROOT: &str = "s3://warehouse/refunds";
@@ -193,6 +194,36 @@ pub(super) fn lookup(user: &'static str, name: &str, entry: Entry<'_>) -> Reply 
     }
 }
 
+pub(super) fn inventory(user: &'static str, db: &str, names: &[&str]) -> Reply {
+    let method = "get_table_meta";
+    let summary = |name: &str| {
+        [
+            field(1, "sales"),
+            field(2, name),
+            field(3, "EXTERNAL_TABLE"),
+            vec![0],
+        ]
+        .concat()
+    };
+    Reply {
+        user,
+        tag: "inventory".into(),
+        request: [
+            header(method, 1, 2),
+            field(1, db),
+            field(2, "*"),
+            strings(3, &[]),
+            vec![0],
+        ]
+        .concat(),
+        answer: [
+            header(method, 2, 2),
+            list(0, 12, &names.iter().map(|s| summary(s)).collect::<Vec<_>>()),
+            vec![0],
+        ]
+        .concat(),
+    }
+}
 pub(super) fn database(user: &'static str, db: &str) -> Reply {
     let method = "get_database";
     let catalog = if user != DEFAULT {
@@ -213,6 +244,23 @@ pub(super) fn database(user: &'static str, db: &str) -> Reply {
         ]
         .concat(),
     }
+}
+
+pub(super) fn reject(actor: &TrinoClient, sql: &str, expected: &str) -> Result<Value> {
+    let pages = actor.execute(sql)?;
+    let page = pages.last().context("missing response")?;
+    let error = page.json()?["error"].clone();
+    ensure!(
+        page.next_uri()?.is_none() && error["errorName"] == expected,
+        "{sql}: expected {expected}, got {error}"
+    );
+    if expected == "TABLE_REDIRECTION_ERROR" {
+        ensure!(
+            error["errorCode"] == 104 && error["errorType"] == "USER_ERROR",
+            "wrong redirection failure: {error}"
+        );
+    }
+    Ok(error)
 }
 
 pub(super) fn declaration(file: &str) -> crate::scenario::ScenarioDeclaration {

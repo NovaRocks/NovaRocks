@@ -1146,7 +1146,7 @@ fn hive_catalog_identity_tracks_resolved_namespace_and_excludes_coordinator_inpu
     };
     assert!(matches!(
         configuration.policy,
-        novarocks_access_control_rules::ConnectorPolicy::ReadOnly
+        Some(novarocks_access_control_rules::ConnectorPolicy::ReadOnly)
     ));
 }
 
@@ -1169,7 +1169,10 @@ fn hive_workers_validate_public_settings_without_loading_coordinator_tls_files()
     for extra in [
         "hive.metastore.thrift.impersonation.enabled=true",
         "hive.security=file",
-        "hive.security=system",
+        "hive.security=sql-standard",
+        "hive.security=system\nsecurity.config-file=private",
+        "hive.security=read-only\nsecurity.refresh-period=1s",
+        "security.json-pointer=/private",
         "hive.metastore.authentication.type=kerberos",
         "hive.metastore.thrift.client.read-timeout=no",
         "hive.metastore-timeout=1s\nhive.metastore.thrift.client.connect-timeout=2s",
@@ -1181,6 +1184,74 @@ fn hive_workers_validate_public_settings_without_loading_coordinator_tls_files()
             let error = prepare(role, extra).err().expect(extra);
             assert!(!format!("{error:#}").contains("private"));
         }
+    }
+}
+
+#[test]
+fn hive_rule_parameters_are_coordinator_local_and_require_file_mode() {
+    use novarocks_access_control_rules::ConnectorPolicy;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let prepare = |role, extra: &str| {
+        write(
+            dir,
+            "role/catalog/shop.properties",
+            &format!("connector.name=hive\nhive.metastore.uri=thrift://hms:9083\n{extra}"),
+        );
+        let mut input = role_directory(dir, role, "", true, move |key| {
+            assert_eq!(role, ClusterRole::Coordinator);
+            Some(
+                match key {
+                    "URL" => "https://rules.invalid/private",
+                    "POINTER" => "/shop",
+                    "REFRESH" => "1ms",
+                    _ => panic!("unexpected input"),
+                }
+                .into(),
+            )
+        })
+        .unwrap();
+        let result = prepare_plugins_and_catalogs(&mut input);
+        let rows = &input.report_mut().catalog_properties;
+        for row in rows
+            .iter()
+            .filter(|r| r.property.property.starts_with("security."))
+        {
+            assert_eq!(row.property.runtime, RuntimeState::Redacted);
+        }
+        result
+    };
+    let settings = concat!(
+        "hive.security=FILE\nsecurity.config-file=${ENV:URL}\n",
+        "security.json-pointer=${ENV:POINTER}\nsecurity.refresh-period=${ENV:REFRESH}\n"
+    );
+    let fe = prepare(ClusterRole::Coordinator, settings).unwrap();
+    let be = prepare(ClusterRole::Worker, settings).unwrap();
+    assert_eq!(fe.manifest().unwrap().root(), be.manifest().unwrap().root());
+    for (deployment, coordinator) in [(fe, true), (be, false)] {
+        let PreparedCatalogDeployment::Static(entries) = deployment else {
+            panic!("static")
+        };
+        let PreparedRoleCatalog::Hive { configuration, .. } = entries.values().next().unwrap()
+        else {
+            panic!("Hive")
+        };
+        if coordinator {
+            assert!(matches!(
+                configuration.policy,
+                Some(ConnectorPolicy::File(_))
+            ));
+        } else {
+            assert!(configuration.policy.is_none());
+        }
+    }
+    for bad in [
+        "security.json-pointer=broken",
+        "security.refresh-period=999us",
+    ] {
+        let value = format!("hive.security=file\nsecurity.config-file=private\n{bad}");
+        let error = prepare(ClusterRole::Coordinator, &value).err().expect(bad);
+        assert!(!format!("{error:#}").contains("private"));
     }
 }
 

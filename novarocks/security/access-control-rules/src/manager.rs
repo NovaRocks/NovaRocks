@@ -89,6 +89,26 @@ impl SystemAccessControl for AccessControlManager {
     }
 }
 
+// A confirmed metadata relation may inherit only connector column
+// privileges. In particular the system checks, table listing, filters and
+// masks above and below this boundary always receive the actual table.
+fn column_action(action: &CatalogAction) -> Option<CatalogAction> {
+    use CatalogAction::*;
+    Some(match action {
+        ShowColumns(table) => ShowColumns(table.connector_column_source()?),
+        SelectFromColumns {
+            table,
+            branch,
+            columns,
+        } => SelectFromColumns {
+            table: table.connector_column_source()?,
+            branch: branch.clone(),
+            columns: columns.clone(),
+        },
+        _ => return None,
+    })
+}
+
 #[async_trait]
 impl ConnectorAccessControl for AccessControlManager {
     fn may_supply_policies(&self, catalog: &str) -> AccessResult<bool> {
@@ -176,6 +196,12 @@ impl ConnectorAccessControl for AccessControlManager {
             policy.check_catalog(subject, catalog, action).await?;
         }
         if let Some(policy) = (self.connector)(catalog)? {
+            if let Some(mapped) = column_action(action) {
+                return match policy.check_catalog(subject, catalog, &mapped).await {
+                    Err(AccessError::Denied(_)) => permit_catalog(false, subject, catalog, action),
+                    result => result,
+                };
+            }
             policy.check_catalog(subject, catalog, action).await?;
         }
         Ok(())
@@ -231,7 +257,24 @@ impl ConnectorAccessControl for AccessControlManager {
             columns = policy.filter_columns(subject, catalog, columns).await?;
         }
         if let Some(policy) = (self.connector)(catalog)? {
-            columns = policy.filter_columns(subject, catalog, columns).await?;
+            // Two derived tables and their base can share the same source
+            // but expose distinct columns. Keep those requests separate.
+            let mut inherited = Columns::new();
+            for (table, names) in
+                columns.extract_if(.., |table, _| table.inherits_column_permissions())
+            {
+                let base = table.connector_column_source().expect("selected source");
+                let mut visible = policy
+                    .filter_columns(subject, catalog, Columns::from([(base.clone(), names)]))
+                    .await?;
+                if let Some(allowed) = visible.remove(&base) {
+                    inherited.insert(table, allowed);
+                }
+            }
+            if !columns.is_empty() {
+                columns = policy.filter_columns(subject, catalog, columns).await?;
+            }
+            columns.extend(inherited);
         }
         Ok(columns)
     }

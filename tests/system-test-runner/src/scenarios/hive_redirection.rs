@@ -4,7 +4,7 @@
 use super::{
     connector::require_three_backends,
     hive_iceberg_fixture::{
-        Entry, NAMED, ROOT, UUID, database, declaration, lookup, put, snapshots,
+        Entry, NAMED, ROOT, UUID, database, declaration, lookup, put, reject, snapshots,
     },
     hive_scan_fixture::{Fixture, details, names, part, table},
     show_metadata_type_signatures::query,
@@ -17,7 +17,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{collections::BTreeMap, fs, path::Path, sync::Mutex};
 
 const SHOP: &str = "warehouse_reader";
@@ -34,23 +34,6 @@ fn result(actor: &TrinoClient, sql: &str, expected: i64) -> Result<()> {
         "{sql}: expected {expected}, got {rows:?}"
     );
     Ok(())
-}
-
-fn reject(actor: &TrinoClient, sql: &str, expected: &str) -> Result<Value> {
-    let pages = actor.execute(sql)?;
-    let page = pages.last().context("missing response")?;
-    let error = page.json()?["error"].clone();
-    ensure!(
-        page.next_uri()?.is_none() && error["errorName"] == expected,
-        "{sql}: expected {expected}, got {error}"
-    );
-    if expected == "TABLE_REDIRECTION_ERROR" {
-        ensure!(
-            error["errorCode"] == 104 && error["errorType"] == "USER_ERROR",
-            "wrong redirection failure: {error}"
-        );
-    }
-    Ok(error)
 }
 
 impl Scenario for Redirection {

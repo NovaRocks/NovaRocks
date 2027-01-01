@@ -3,6 +3,7 @@
 //! Read-only Hive catalogs installed by exact role-local generation.
 mod columns;
 mod discovery;
+pub mod metadata_table;
 pub mod properties;
 mod read;
 pub mod role;
