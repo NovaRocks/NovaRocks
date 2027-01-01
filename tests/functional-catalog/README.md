@@ -558,6 +558,15 @@ Predicate evaluation, coercion, and SQL three-valued filtering
 - `system-scenario:auth-g4/policy-errors` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-rewrite` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
+### `hive.hms-interop`
+
+Hive Metastore protocol interoperability across service versions
+
+**System primary**
+
+- `system-scenario:connector/hive-hms-failover` · [definition](../system-test-runner/src/scenarios/hive_hms_failover.rs)
+- `system-scenario:connector/hive-hms-protocol` · [definition](../system-test-runner/src/scenarios/hive_hms_protocol.rs)
+
 ### `iceberg.ddl`
 
 Iceberg namespace and table definition and property management
