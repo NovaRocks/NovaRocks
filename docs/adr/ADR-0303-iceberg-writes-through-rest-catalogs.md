@@ -7,7 +7,7 @@ supersedes: [ADR-0077, ADR-0196]
 superseded-by: null
 partially-supersedes:
   - id: ADR-0246
-    scope: "Registration of Parquet files without field IDs through conditional installation of a name mapping."
+    scope: "Use standard REST requirements for file registration, including the initial name mapping."
     link: "ADR-0246-iceberg-add-files-uses-read-binding-and-atomic-registration.md"
   - id: ADR-0169
     scope: "Single-writer Hadoop catalog admission."
@@ -30,7 +30,7 @@ code-anchors:
   - "novarocks/connector/iceberg/src/catalog/glue/drop.rs (Cleanup::run)"
   - "novarocks/connector/iceberg/src/catalog_config.rs (parse_catalog_configuration_with_binding_facts)"
   - "novarocks/connector/iceberg/src/catalog_control/add_files.rs (RegistrationPreparation::collect)"
-  - "novarocks-server/library/src/deployment_config/catalog_declaration.rs (prepare_iceberg_catalog_file)"
+  - "novarocks/server/process/src/deployment_config/catalog_declaration.rs (prepare_iceberg_catalog_file)"
 ---
 
 ## 问题
@@ -55,7 +55,7 @@ Hadoop catalog 曾使用固定版本文件及 hint 做发现，依赖存储服�
    按名删除没有版本条件。用户须避开同名并发修改。仅在 DeleteTable 明确成功后执行必要收尾，按原观察清理引用和适用的表目录。失答后即使查无此名也不重新删除或清理文件。文件清理失败保留已删除的目录效果。REST 删除请求显式要求服务端 purge。服务拒绝时不能改发注销、切换目录后端或在客户端清理文件。注销按原目录单独发送，不要求 purge。
 3. 受管产物使用分配后的独占物理键、普通对象写与原操作清理。创建归属按准确对象和固定读回取证。本地私有文件安装保留 inode 边界。 [ADR-0301](ADR-0301-iceberg-managed-files-own-exclusive-object-keys.md)
 4. Hadoop 固定版本文件与 hint 退出目录发现。维护继续核对当前表身份、准确元数据指针、日志与可达引用，并按原保留期逐批删除。
-5. ADD FILES 要求完整的嵌入式 Parquet 字段 ID。缺失时在准备阶段拒绝整批，保留源文件，不提交映射或快照。历史文件仍按已发布的映射读取。并发改绑的实测结果及恢复条件见 [ADR-0246](ADR-0246-iceberg-add-files-uses-read-binding-and-atomic-registration.md)。
+5. ADD FILES 允许同一批包含完整 ID 与整份无 ID 的 Parquet。每轮使用表 UUID、当前 Schema、默认分区规范和 main 条件。在表缺少映射时随追加安装，已有映射保持原文。标准 REST 条件无法阻止最后一次读取之后的单独属性修改。并发约定与读值风险见 [ADR-0246](ADR-0246-iceberg-add-files-uses-read-binding-and-atomic-registration.md)。
 
 ## 接受的妥协
 

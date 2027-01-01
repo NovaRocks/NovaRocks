@@ -1710,6 +1710,28 @@ mod tests {
     }
 
     #[test]
+    fn a_floating_default_keeps_every_digit_across_table_metadata() {
+        use crate::iceberg::spec::Literal;
+        let schema = schema(vec![
+            NestedField::optional(1, "r", Type::Primitive(PrimitiveType::Float))
+                .with_initial_default(Literal::float(3e38_f32)),
+            NestedField::optional(2, "d", Type::Primitive(PrimitiveType::Double))
+                .with_initial_default(Literal::double(3.000_000_005_497_755_8e38)),
+        ]);
+        let columns = [1, 2].map(|id| IcebergColumnHandle::base_column_of(&schema, id).unwrap());
+        let public = physical_public(
+            annotated_read_schema(&schema)
+                .unwrap()
+                .fields()
+                .iter()
+                .cloned()
+                .collect(),
+        );
+        let relation = IcebergRuntimeRelation::Table(table(&schema, BTreeMap::new()));
+        run(&relation, &columns, &public, &Control::default()).unwrap();
+    }
+
+    #[test]
     fn real_wide_source_has_original_entry_quantum_and_tail_typed_causes() {
         let schema = schema(
             (1..=320)

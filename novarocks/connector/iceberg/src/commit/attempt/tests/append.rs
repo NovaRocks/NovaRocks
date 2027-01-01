@@ -340,3 +340,39 @@ fn insert_retry_window_expiry_preserves_recorded_deadline_ownership() {
         original
     );
 }
+
+#[test]
+fn registration_attributes_retry_expiry_only_after_a_definite_conflict() {
+    let original = ConnectorMutationFailure::new(
+        ConnectorMutationFailureKind::DeadlineExceeded,
+        "Registration preparation elapsed",
+    );
+    let expired = Some(Instant::now() - Duration::from_secs(1));
+    let classify = |deadline, attempts| {
+        classify_retry_deadline(
+            CommitOperation::RegisterFiles,
+            original.clone(),
+            deadline,
+            attempts,
+        )
+    };
+    assert_eq!(classify(expired, 0), original);
+    assert_eq!(classify(None, 1), original);
+    assert_eq!(
+        classify(expired, 1).failure_fact().reason(),
+        COMMIT_TRANSACTION_CONFLICT
+    );
+    let cancelled = ConnectorMutationFailure::new(
+        ConnectorMutationFailureKind::Cancelled,
+        "Cancelled while waiting",
+    );
+    assert_eq!(
+        classify_retry_deadline(
+            CommitOperation::RegisterFiles,
+            cancelled.clone(),
+            expired,
+            1
+        ),
+        cancelled
+    );
+}

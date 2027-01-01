@@ -156,15 +156,7 @@ fn topn_site(exits: Arc<Mutex<Vec<&'static str>>>) -> AggregateTopNFilter {
 fn scan_site(exits: Arc<Mutex<Vec<&'static str>>>) -> FilterConsumerAtExpr {
     FilterConsumerAtExpr {
         expr_id: crate::fixtures::root(0, 4),
-        consumer: StaticFilterConsumer::try_new(
-            11,
-            12,
-            FilterConsumerActivation::NonBlockingLive {
-                late_apply: FilterLateApplyGranularity::Batch,
-            },
-            contract(exits),
-        )
-        .unwrap(),
+        consumer: StaticFilterConsumer::try_new(11, 12, contract(exits)).unwrap(),
     }
 }
 

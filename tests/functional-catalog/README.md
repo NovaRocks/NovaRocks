@@ -537,6 +537,7 @@ Predicate evaluation, coercion, and SQL three-valued filtering
 
 - `sql-case:complex-type/complex_binary_comparison`
 - `sql-case:complex-type/complex_in_predicate`
+- `sql-case:filter/between_symmetric`
 - `sql-case:filter/filter_basic_comparison`
 - `sql-case:filter/filter_binary_pred_child_type_coercion`
 - `sql-case:filter/filter_boolean_truth_tests`
@@ -591,6 +592,7 @@ Iceberg namespace and table definition and property management
 - `sql-case:iceberg-ddl/iceberg_rest_table_ddl`
 - `sql-case:iceberg-ddl/pkfk_property`
 - `sql-case:iceberg-ddl/table_properties_combined_reject`
+- `sql-case:iceberg-ddl/table_properties_raw_keys`
 - `sql-case:iceberg-ddl/table_properties_reject_document_prefix`
 - `sql-case:iceberg-ddl/table_properties_reject_reserved`
 - `sql-case:iceberg-ddl/table_properties_set_unset`
@@ -770,6 +772,7 @@ Iceberg insert, update, merge, and write-side value adaptation
 - `system-scenario:connector/distributed-writer-row-level` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/distributed-writer-row-level-small-slots` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
+- `system-scenario:connector/rest-table-handoff` · [definition](../system-test-runner/src/scenarios/rest_handoff.rs)
 - `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
 ### `iceberg.interop`
@@ -1421,6 +1424,7 @@ Materialized view refresh strategies and incremental result maintenance
 - `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_string`
 - `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_timestamp`
 - `sql-case:iceberg-ivm/iceberg_ivm_aggregate_nested_join`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_quoted_names`
 - `sql-case:iceberg-ivm/iceberg_ivm_base_delete_row_lineage`
 - `sql-case:iceberg-ivm/iceberg_ivm_branch_union_aggregate`
 - `sql-case:iceberg-ivm/iceberg_ivm_content_apply_bag`
@@ -2229,6 +2233,8 @@ Runtime filter generation, delivery, and safe application
 - `sql-case:runtime-filter/runtime_filter_semi_join_exists`
 - `sql-case:runtime-filter/runtime_filter_three_table_chain`
 - `sql-case:runtime-filter/runtime_filter_topn_planner_generated`
+- `sql-case:runtime-filter/runtime_filter_typed_keys`
+- `sql-case:runtime-filter/scan_waits`
 
 **System primary**
 
@@ -2238,6 +2244,7 @@ Runtime filter generation, delivery, and safe application
 - `system-scenario:runtime-filter/feedback-unavailable` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 - `system-scenario:runtime-filter/final-node-execution-diagnostics` · [definition](../system-test-runner/src/scenarios/runtime_filter/final_node_execution.rs)
 - `system-scenario:runtime-filter/foreign-attempt-rejection` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:runtime-filter/late-filter` · [definition](../system-test-runner/src/scenarios/runtime_filter/late_filter.rs)
 - `system-scenario:runtime-filter/partitioned-feedback-pruning` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 
 **System secondary**
@@ -2306,6 +2313,7 @@ String matching, pattern functions, and character operations
 - `sql-case:function/function_regex`
 - `sql-case:function/function_substr`
 - `sql-case:function/function_translate`
+- `sql-case:function/function_trim_overlay`
 - `sql-case:function/trc12_format`
 - `sql-case:project/project_locate_semantics`
 - `sql-case:project/project_string_edge_semantics`
@@ -2338,6 +2346,7 @@ Data-split placement and scan producer execution across pipelines
 
 **System primary**
 
+- `system-scenario:scan/build-before-probe` · [definition](../system-test-runner/src/scenarios/scan_order.rs)
 - `system-scenario:scan/iceberg-cache-affinity` · [definition](../system-test-runner/src/scenarios/iceberg_large_read.rs)
 - `system-scenario:scan/iceberg-cache-catalog-eligibility` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:scan/iceberg-cache-preference-off` · [definition](../system-test-runner/src/scenarios/connector.rs)
@@ -2457,6 +2466,7 @@ SQL session configuration and property semantics
 **SQL primary**
 
 - `sql-case:iceberg/partition_filter_required`
+- `sql-case:session/execution_policy`
 - `sql-case:session/iceberg_read_block_session_properties`
 - `sql-case:session/join_distribution_session_properties`
 - `sql-case:session/join_reordering_session_properties`
@@ -2544,6 +2554,7 @@ Statistics collection, publication, visibility, and cardinality estimation
 - `sql-case:statistics/collect_on_write_spark_parent`
 - `sql-case:statistics/iceberg_statistics_puffin_read_by_spark`
 - `sql-case:statistics/insert_updates_only_columns_with_ndv`
+- `sql-case:statistics/ndv_after_type_widening`
 - `sql-case:statistics/ndv_merges_from_separate_snapshots`
 - `sql-case:statistics/ndv_restarts_after_truncate`
 - `sql-case:statistics/ndv_survives_row_level_dml`
@@ -2596,6 +2607,7 @@ Subquery evaluation, cardinality checks, and correlated results
 - `sql-case:subquery/pivot_subqueries`
 - `sql-case:subquery/quantified_comparison`
 - `sql-case:subquery/scalar_subquery_multi_row_error`
+- `sql-case:subquery/unread_subquery_not_executed`
 
 **SQL secondary**
 
@@ -2918,6 +2930,12 @@ Window partitions, frames, offsets, and ranking results
 - `sql-case:analytic/topn_rank_partition_filter_tie_expand`
 - `sql-case:analytic/trino_offset_window`
 - `sql-case:analytic/window_result_domain_handoff`
+
+**SQL secondary**
+
+- `sql-case:aggregate/agg_test_count_if`
+- `sql-case:aggregate/agg_test_min_max_n`
+- `sql-case:complex-type/complex_any_value`
 
 **System primary**
 

@@ -26,7 +26,6 @@ use crate::exec::pipeline::{
     operator::{ExitReason, input_construction::try_runtime_input_construction_factory},
     operator_factory::OperatorFactory,
     pipeline::representation_construction_profile,
-    schedule::observer::Observable,
 };
 use crate::runtime::{
     execution_runtime::{ExecutionRuntime, component_worker_with_memory, test_memory_manager},
@@ -43,17 +42,15 @@ use novarocks_connector_types::ConnectorScalarValue;
 use novarocks_expression::CompiledExprSet;
 use novarocks_expression_types::RootOrdinal;
 use novarocks_local_program::{
-    BindingRequirement, BindingRequirements, CompiledProgramFacts, FilterConsumerActivation,
-    FilterConsumerAtExpr, FilterNullSemantics, LocalOperatorProvenance, LocalProgram,
-    LocalProgramGraph, ProgramChannelSite, ProgramNode, ProgramNodeId, ProgramNodeKind,
-    ProgramRootRef, ProgramUnitId, StaticFilterConsumer, StaticFilterContract,
+    BindingRequirement, BindingRequirements, CompiledProgramFacts, FilterConsumerAtExpr,
+    FilterNullSemantics, LocalProgram, LocalProgramGraph, ProgramNode, ProgramNodeId,
+    ProgramNodeKind, ProgramRootRef, ProgramUnitId, StaticFilterConsumer, StaticFilterContract,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 pub(super) struct NoControl;
 impl PureCompileControl for NoControl {
@@ -65,11 +62,8 @@ impl PureCompileControl for NoControl {
 /// Actual units and fragment facts added by one fixture author.
 #[derive(Default)]
 pub(super) struct Additions {
-    pub(super) root: Option<ProgramNodeId>,
     pub(super) units: Vec<Arc<novarocks_expression::CompiledExprSet>>,
     pub(super) requirements: Vec<BindingRequirement>,
-    pub(super) channels: Vec<(ProgramChannelSite, FunctionValueType)>,
-    pub(super) operators: Vec<LocalOperatorProvenance>,
 }
 
 /// Publish the same actual graph with real unit-table and relation facts.
@@ -86,7 +80,7 @@ pub(super) fn rebuild(
     units.extend(additions.units);
     let graph = LocalProgramGraph::try_new_with_outputs(
         nodes,
-        additions.root.unwrap_or(graph.root()),
+        graph.root(),
         &units,
         graph.profile(),
         BindingRequirements::try_new(entries).map_err(|error| format!("{error:?}"))?,
@@ -105,14 +99,12 @@ pub(super) fn rebuild(
         .channels()
         .iter()
         .map(|(site, value)| (*site, value.clone()))
-        .chain(additions.channels)
         .collect();
     let operators = program
         .provenance()
         .operators()
         .values()
         .cloned()
-        .chain(additions.operators)
         .collect::<Vec<_>>();
     let allowed = operators
         .iter()
@@ -150,6 +142,83 @@ pub(super) fn appended_root(
     root: novarocks_expression_types::RootOrdinal,
 ) -> ProgramRootRef {
     ProgramRootRef::new(ProgramUnitId::new(program.units().len() + added), root)
+}
+
+#[cfg(test)]
+pub(super) struct AuthoredInputRoot {
+    pub(super) unit: Arc<novarocks_expression::CompiledExprSet>,
+    pub(super) root: novarocks_expression_types::RootOrdinal,
+}
+
+/// Author an independent root for a Scan consumer over the original input facts.
+#[cfg(test)]
+pub(super) fn read_unit_like(program: &LocalProgram, like: ProgramRootRef) -> AuthoredInputRoot {
+    use novarocks_expression::{EvaluationEnvironment, ScopeLayouts, compile_expr_set_pure};
+    use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, ExprPort};
+    use novarocks_scalar_types::{CompileCheckpoints, EvaluationDemand, SemanticParameters};
+    let source = program.unit(like.unit).unwrap();
+    let root = source.root(like.root).unwrap();
+    assert!(matches!(
+        source.definitions().node(root.definition).unwrap().kind(),
+        novarocks_expression::StaticExprKind::Input
+    ));
+    let input = source.input(root.use_id).unwrap();
+    assert_eq!(input.scope, root.scope);
+    let scope = source.scope(input.scope).unwrap();
+    let column = scope
+        .columns()
+        .iter()
+        .find(|column| column.ordinal == input.ordinal)
+        .unwrap();
+    let ports = source
+        .scopes()
+        .iter()
+        .map(|scope| ExprPort {
+            values: scope
+                .columns()
+                .iter()
+                .map(|column| (column.value, column.ty.clone()))
+                .collect(),
+        })
+        .collect();
+    let mut work = CompileCheckpoints::try_new(&NoControl, CompilePhase::Validate).unwrap();
+    let mut draft = BoundExprSetBuilder::new();
+    let definition = draft
+        .add(None, column.ty.clone(), ExprKind::input(column.value))
+        .unwrap();
+    let root = draft
+        .root(definition, EvaluationDemand::Value, root.scope)
+        .unwrap();
+    let unit = draft
+        .seal(ports, &mut work)
+        .unwrap()
+        .finish(BTreeMap::new(), &mut work)
+        .unwrap();
+    work.finish().unwrap();
+    let pools = novarocks_physical_plan::ConstantPools::empty();
+    let parameters = SemanticParameters::try_new([]).unwrap();
+    let functions = crate::test_catalogue::random();
+    let mut work = CompileCheckpoints::try_new(&NoControl, CompilePhase::LowerProgram).unwrap();
+    let compiled = compile_expr_set_pure(
+        &unit,
+        EvaluationEnvironment {
+            constants: &pools,
+            parameters: &parameters,
+        },
+        ScopeLayouts {
+            ports: source.scopes(),
+            all_ports: source.scope(novarocks_expression_types::RootScope::AllPorts),
+        },
+        super::family_fixture::constant_policy(),
+        &functions,
+        &mut work,
+    )
+    .unwrap();
+    work.finish().unwrap();
+    AuthoredInputRoot {
+        unit: compiled,
+        root,
+    }
 }
 
 pub(super) fn scan_consumer_root(program: &LocalProgram, scan: ProgramNodeId) -> ProgramRootRef {
@@ -205,14 +274,13 @@ pub(super) fn membership(
     StaticFilterContract::membership(&declared, null_semantics).expect("membership contract")
 }
 
-pub(super) fn blocking_consumer(binding_id: u32) -> StaticFilterConsumer {
+pub(super) fn membership_consumer(binding_id: u32) -> StaticFilterConsumer {
     StaticFilterConsumer::try_new(
         binding_id,
         binding_id,
-        FilterConsumerActivation::BlockingSnapshot,
         membership(&DataType::Int64, FilterNullSemantics::NeverMatches),
     )
-    .expect("blocking membership consumer")
+    .expect("membership consumer")
 }
 
 /// An Int64 membership artifact accepting exactly `accepted`.
@@ -261,82 +329,84 @@ impl crate::runtime_filter::MembershipBatchQuery for Int64Membership {
     }
 }
 
-pub(super) fn accepting(binding_id: u32, values: &[i64]) -> execution::SnapshotAcquireOutcome {
-    execution::SnapshotAcquireOutcome::Published(Arc::new(execution::RuntimeFilterSnapshot::new(
+/// The complete set `binding_id` publishes when it accepts exactly `values`.
+pub(super) fn accepting(binding_id: u32, values: &[i64]) -> Arc<execution::RuntimeFilterSnapshot> {
+    Arc::new(execution::RuntimeFilterSnapshot::new(
         execution::RuntimeFilterBindingId::new(binding_id),
         execution::LogicalVersion::FIRST,
         [0; 32],
         crate::runtime_filter::RuntimeFilterQuery::Membership(Arc::new(Int64Membership {
             accepted: values.iter().copied().collect(),
         })),
-    )))
+    ))
 }
 
-/// A blocking subscription whose outcome the test publishes, keeping what
-/// the consumer records.
+/// A subscription to one channel whose publication and terminal the test sets.
+#[derive(Default)]
 pub(super) struct ControlledSubscription {
-    outcome: Mutex<Option<execution::SnapshotAcquireOutcome>>,
-    published: Arc<Observable>,
-    records: Mutex<Vec<&'static str>>,
+    published: Mutex<Published>,
+}
+
+#[derive(Default)]
+struct Published {
+    snapshot: Option<Arc<execution::RuntimeFilterSnapshot>>,
+    terminal: Option<execution::LiveTerminal>,
 }
 
 impl ControlledSubscription {
     pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self {
-            outcome: Mutex::new(None),
-            published: Arc::new(Observable::new()),
-            records: Mutex::new(Vec::new()),
-        })
+        Arc::new(Self::default())
     }
 
-    pub(super) fn publish(&self, outcome: execution::SnapshotAcquireOutcome) {
-        *self.outcome.lock().expect("outcome lock") = Some(outcome);
-        self.published.notify_observers();
+    /// Publishes the channel's one complete set.
+    pub(super) fn publish(&self, snapshot: Arc<execution::RuntimeFilterSnapshot>) {
+        *self.published.lock().expect("published lock") = Published {
+            snapshot: Some(snapshot),
+            terminal: Some(execution::LiveTerminal::Completed),
+        };
     }
 
-    pub(super) fn records(&self) -> Vec<&'static str> {
-        self.records.lock().expect("records lock").clone()
+    /// Ends the channel as `terminal`, retaining what it published.
+    #[cfg(test)]
+    pub(super) fn terminate(&self, terminal: execution::LiveTerminal) {
+        self.published.lock().expect("published lock").terminal = Some(terminal);
     }
 }
 
-impl execution::BlockingSnapshotSubscription for ControlledSubscription {
-    fn try_outcome(&self) -> Option<execution::SnapshotAcquireOutcome> {
-        self.outcome.lock().expect("outcome lock").clone()
-    }
-
-    fn outcome_observable(&self) -> Arc<Observable> {
-        Arc::clone(&self.published)
-    }
-
-    fn record_consumer_outcome(&self, outcome: &execution::SnapshotAcquireOutcome) {
-        self.records
-            .lock()
-            .expect("records lock")
-            .push(match outcome {
-                execution::SnapshotAcquireOutcome::Published(_) => "published",
-                execution::SnapshotAcquireOutcome::Unsupported(_) => "unsupported",
-                execution::SnapshotAcquireOutcome::Unavailable(_) => "unavailable",
-                execution::SnapshotAcquireOutcome::Cancelled => "cancelled",
-                execution::SnapshotAcquireOutcome::TimedOut => "timed_out",
-            });
-    }
-
+impl execution::RuntimeFilterSubscription for ControlledSubscription {
     fn snapshot(&self) -> Option<Arc<execution::RuntimeFilterSnapshot>> {
-        match &*self.outcome.lock().expect("outcome lock") {
-            Some(execution::SnapshotAcquireOutcome::Published(snapshot)) => {
-                Some(Arc::clone(snapshot))
+        self.published
+            .lock()
+            .expect("published lock")
+            .snapshot
+            .clone()
+    }
+
+    fn poll_after(
+        &self,
+        observed: Option<execution::LogicalVersion>,
+    ) -> execution::LivePollOutcome {
+        let published = self.published.lock().expect("published lock");
+        match &published.snapshot {
+            Some(snapshot) if observed < Some(snapshot.logical_version()) => {
+                execution::LivePollOutcome::Updated {
+                    snapshot: Arc::clone(snapshot),
+                    terminal: published.terminal,
+                }
             }
-            _ => None,
+            snapshot => execution::LivePollOutcome::Idle {
+                latest_version: snapshot.as_ref().map(|value| value.logical_version()),
+                terminal: published.terminal,
+            },
         }
     }
 }
 
-/// A Task runtime-filter session double: blocking subscriptions and
+/// A Task runtime-filter session double: controlled subscriptions and
 /// recording producers by binding, and every request it was asked.
 #[derive(Default)]
 pub(super) struct FakeSession {
     pub(super) subscriptions: BTreeMap<u32, Arc<ControlledSubscription>>,
-    pub(super) live_subscriptions: BTreeMap<u32, Arc<dyn execution::NonBlockingLiveSubscription>>,
     pub(super) producers: BTreeMap<u32, execution::SharedRuntimeFilterProducer>,
     pub(super) subscribed: Mutex<Vec<execution::RuntimeFilterConsumerContract>>,
     pub(super) opened: Mutex<Vec<execution::RuntimeFilterProducerOpenRequest>>,
@@ -391,21 +461,9 @@ impl execution::RuntimeFilterSession for FakeSession {
         &self,
         request: execution::RuntimeFilterSubscriptionRequest,
     ) -> Result<
-        execution::RuntimeFilterBindOutcome<execution::RuntimeFilterSubscriptionPin>,
+        execution::RuntimeFilterBindOutcome<execution::SharedRuntimeFilterSubscription>,
         execution::RuntimeFilterContractViolation,
     > {
-        if let Some(subscription) = self
-            .live_subscriptions
-            .get(&request.contract().binding_id().get())
-        {
-            self.subscribed
-                .lock()
-                .expect("subscribed")
-                .push(request.contract().clone());
-            return Ok(execution::RuntimeFilterBindOutcome::Bound(
-                execution::RuntimeFilterSubscriptionPin::Live(subscription.clone()),
-            ));
-        }
         let subscription = self
             .subscriptions
             .get(&request.contract().binding_id().get())
@@ -420,39 +478,24 @@ impl execution::RuntimeFilterSession for FakeSession {
             .lock()
             .expect("subscribed")
             .push(request.contract().clone());
-        Ok(execution::RuntimeFilterBindOutcome::Bound(
-            execution::RuntimeFilterSubscriptionPin::Blocking(subscription),
-        ))
+        Ok(execution::RuntimeFilterBindOutcome::Bound(subscription))
     }
 }
 
-/// A runtime state whose general runtime-filter wait is `wait`, scan wait
-/// `scan_wait`, bound to `session`.
+/// A local runtime state bound to `session`.
 pub(super) fn state_with_runtime(
     session: Option<Arc<FakeSession>>,
-    wait: Duration,
-    scan_wait: Option<Duration>,
     runtime: Arc<ExecutionRuntime>,
 ) -> Arc<RuntimeState> {
     Arc::new(
-        RuntimeState::for_local_execution(
-            Some(QueryOptions {
-                runtime_filter_wait_timeout_ms: Some(i32::try_from(wait.as_millis()).unwrap()),
-                runtime_filter_scan_wait_time_ms: scan_wait
-                    .map(|wait| i64::try_from(wait.as_millis()).unwrap()),
-                ..Default::default()
-            }),
-            None,
-            None,
-            Some(runtime),
-        )
-        .with_runtime_filter_session(
-            session.map(|session| session as execution::RuntimeFilterSessionRef),
-        ),
+        RuntimeState::for_local_execution(Some(QueryOptions::default()), None, None, Some(runtime))
+            .with_runtime_filter_session(
+                session.map(|session| session as execution::RuntimeFilterSessionRef),
+            ),
     )
 }
 
-/// Install one blocking membership consumer on the actual compiled Scan.
+/// Install one membership consumer on the actual compiled Scan.
 /// Return its output and number of source claims, first without query funding
 /// and then with a binding validated against this worker.
 pub fn run_scan_membership_for_test(
@@ -467,7 +510,7 @@ pub fn run_scan_membership_for_test(
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     let definition = appended_root(&base, 0, actual_root);
-    let consumer = blocking_consumer(7);
+    let consumer = membership_consumer(7);
     let ProgramNodeKind::Scan {
         source,
         residuals,
@@ -496,7 +539,6 @@ pub fn run_scan_membership_for_test(
         Additions {
             requirements: vec![requirement(consumer.binding_id())],
             units: vec![unit],
-            ..Default::default()
         },
     )
     .unwrap();
@@ -508,8 +550,6 @@ pub fn run_scan_membership_for_test(
         subscription.publish(accepting(7, members));
         let state = state_with_runtime(
             Some(FakeSession::consumers(&[(7, &subscription)])),
-            Duration::from_secs(5),
-            None,
             Arc::clone(&runtime),
         );
         let binding = crate::runtime::query_memory::test_query_memory_binding(
@@ -671,7 +711,6 @@ pub struct PartitionedMembershipRun {
     /// Rows entering and leaving the scan filter, one pair per evaluation.
     pub filtered: Vec<(u64, u64)>,
     pub chunks: Vec<Chunk>,
-    pub records: Vec<&'static str>,
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -799,13 +838,13 @@ pub fn run_partitioned_membership_for_test(
     .start()
     .join()
     .unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while producer.closed.lock().unwrap().is_none() {
         assert!(
             std::time::Instant::now() < deadline,
             "producer has not closed"
         );
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let values = producer.values.lock().unwrap().clone();
     let subscription = ControlledSubscription::new();
@@ -843,6 +882,5 @@ pub fn run_partitioned_membership_for_test(
         published: values,
         filtered,
         chunks: output.take_chunks(),
-        records: subscription.records(),
     }
 }

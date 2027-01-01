@@ -21,16 +21,15 @@
 //! Jobs advance on the runtime of the catalog generation, so they go on
 //! between two batches. The source itself only starts jobs and cuts files.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
-use std::time::Duration;
 
 use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitSource;
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorSplitBatch, DynamicFilterSnapshot, SplitSourceProfile,
+    ConnectorSplitBatch, DynamicFilterSnapshot, DynamicFilterTargets, SplitSourceProfile,
 };
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_connector_types::ConnectorError;
@@ -38,6 +37,7 @@ use tokio::sync::{OwnedSemaphorePermit, watch};
 use tokio::task::{JoinError, JoinSet};
 
 use super::column_handle::invalid;
+use super::table_handle::physical_domains;
 use super::{
     IcebergColumnHandle, IcebergPlannedDataFile, IcebergReadSplit, IcebergTableHandle, SplitCutter,
 };
@@ -66,7 +66,7 @@ const JOBS_PER_POLL: usize = 64;
 pub(crate) struct FileSelection {
     pub(crate) handle: IcebergTableHandle,
     pub(crate) schema: SchemaRef,
-    pub(crate) dynamic_filter_columns: BTreeSet<IcebergColumnHandle>,
+    pub(crate) dynamic_filter_targets: DynamicFilterTargets<IcebergColumnHandle>,
 }
 
 pub(crate) struct ManifestSplitSourceParams {
@@ -78,7 +78,6 @@ pub(crate) struct ManifestSplitSourceParams {
     pub(crate) runtime: IcebergCatalogRuntime,
     /// Absent where the catalog reads manifests one at a time.
     pub(crate) jobs: Option<ManifestJobs>,
-    pub(crate) initial_dynamic_filter_wait: Duration,
 }
 
 pub(crate) struct ManifestSplitSource {
@@ -86,7 +85,6 @@ pub(crate) struct ManifestSplitSource {
     context: Arc<ConnectorRequestContext>,
     runtime: IcebergCatalogRuntime,
     jobs: Option<ManifestJobs>,
-    initial_dynamic_filter_wait: Duration,
     ready_file_limit: usize,
 
     phase: Phase,
@@ -147,7 +145,6 @@ impl ManifestSplitSource {
             context,
             runtime,
             jobs,
-            initial_dynamic_filter_wait,
         } = params;
         // A column declaration that differs from the frozen relation fails
         // here rather than in the first job.
@@ -155,14 +152,13 @@ impl ManifestSplitSource {
             &selection.handle,
             &selection.schema,
             Some(projections.predicate()),
-            &selection.dynamic_filter_columns,
+            &selection.dynamic_filter_targets.columns,
         )?;
         Ok(Self {
             selection: Arc::new(selection),
             context,
             runtime,
             jobs,
-            initial_dynamic_filter_wait,
             ready_file_limit: READY_FILE_LIMIT,
             phase: Phase::Unopened(Box::new((scan, projections))),
             running: JoinSet::new(),
@@ -228,9 +224,11 @@ impl ManifestSplitSource {
                     deletes,
                     data,
                     projections,
+                    dynamic_projections,
                     pruned_static,
                     pruned_dynamic,
                 } = *selected;
+                self.cutter.keep_first_filter(dynamic_projections);
                 self.profile.manifests_selected = count(deletes.len() + data.len());
                 self.profile.manifests_pruned_static = pruned_static;
                 self.profile.manifests_pruned_dynamic = pruned_dynamic;
@@ -292,10 +290,13 @@ impl ManifestSplitSource {
                         prunes_statically: handle.allows_static_manifest_pruning()
                             && !projections.predicate().is_all(),
                         projections,
-                        dynamic_filter: Some(handle.physical_pruning_domains(
-                            dynamic_filter.current_predicate(),
-                            Some(&self.selection.schema),
-                        )?),
+                        dynamic_filter: Some(
+                            physical_domains(
+                                dynamic_filter.current_predicate(),
+                                &self.selection.schema,
+                            )?
+                            .into_owned(),
+                        ),
                     };
                     let halted = self.halted();
                     self.spawn(async move {
@@ -445,7 +446,7 @@ impl ManifestSplitSource {
         self.claim = None;
         self.ready.clear();
         self.ready_files = 0;
-        self.cutter.abandon_open_file();
+        self.cutter.abandon();
     }
 }
 
@@ -460,7 +461,7 @@ impl FileSelection {
             &self.handle,
             &self.schema,
             Some(projections.predicate()),
-            &self.dynamic_filter_columns,
+            &self.dynamic_filter_targets.columns,
         )?;
         let mut planned = files.charged_vec();
         for file in files {
@@ -490,8 +491,8 @@ impl TypedConnectorSplitSource<IcebergTypedBoundary> for ManifestSplitSource {
         }
     }
 
-    fn initial_dynamic_filter_wait_request(&self) -> Duration {
-        self.initial_dynamic_filter_wait
+    fn dynamic_filter_targets(&self) -> DynamicFilterTargets<IcebergColumnHandle> {
+        self.selection.dynamic_filter_targets.clone()
     }
 
     fn next_batch(

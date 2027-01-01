@@ -1,5 +1,22 @@
--- query 13
+-- query 12
 -- types	integer	varchar
 k1	payload
 100	hot-100
 101	hot-101
+
+-- query 20
+-- types	bigint	bigint
+files	matching
+8	2
+
+-- query 21
+-- types	integer	varchar
+k1	payload
+30	row-30
+37	row-37
+
+-- query 23
+-- types	integer	varchar
+k1	payload
+30	row-30
+37	row-37

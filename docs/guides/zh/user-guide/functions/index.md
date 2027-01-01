@@ -53,6 +53,7 @@
 | [`approx_set`](statistics.md#approx_set) | aggregate | `bigint` | `HyperLogLog` |
 | [`approx_set`](statistics.md#approx_set) | aggregate | `double` | `HyperLogLog` |
 | [`approx_set`](statistics.md#approx_set) | aggregate | `varchar(x)` | `HyperLogLog` |
+| [`arbitrary`](aggregate.md#arbitrary) | aggregate | `T` | `T` |
 | [`array_agg`](aggregate.md#array_agg) | aggregate | `T` | `array(T)` |
 | [`array_distinct`](collections.md#array_distinct) | scalar | `array(T)` | `array(T)` |
 | [`array_except`](collections.md#array_except) | scalar | `array(E), array(E)` | `array(E)` |
@@ -309,7 +310,6 @@
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
 | [`if`](../sql-language/predicates.md#if) | scalar | `boolean, T, T` | `T` |
-| [`ifnull`](../sql-language/predicates.md#ifnull) | scalar | `T, T` | `T` |
 | [`infinity`](math.md#infinity) | scalar | — | `double` |
 | [`intersection_cardinality`](statistics.md#intersection_cardinality) | scalar | `setdigest, setdigest` | `bigint` |
 | [`inverse_beta_cdf`](math.md#inverse_beta_cdf) | scalar | `double, double, double` | `double` |
@@ -405,7 +405,11 @@
 | [`lpad`](binary.md#lpad-字节) | scalar | `varbinary, bigint, varbinary` | `varbinary` |
 | [`lpad`](strings.md#lpad-文本) | scalar | `varchar(x), bigint, varchar(y)` | `varchar` |
 | [`ltrim`](strings.md#ltrim) | scalar | `char(x)` | `varchar(x)` |
+| [`ltrim`](strings.md#ltrim) | scalar | `char(x), char(y)` | `varchar(x)` |
+| [`ltrim`](strings.md#ltrim) | scalar | `char(x), varchar(y)` | `varchar(x)` |
 | [`ltrim`](strings.md#ltrim) | scalar | `varchar(x)` | `varchar(x)` |
+| [`ltrim`](strings.md#ltrim) | scalar | `varchar(x), char(y)` | `varchar(x)` |
+| [`ltrim`](strings.md#ltrim) | scalar | `varchar(x), varchar(y)` | `varchar(x)` |
 | [`luhn_check`](strings.md#luhn_check) | scalar | `varchar` | `boolean` |
 
 ## M
@@ -574,7 +578,11 @@
 | [`rpad`](binary.md#rpad-字节) | scalar | `varbinary, bigint, varbinary` | `varbinary` |
 | [`rpad`](strings.md#rpad-文本) | scalar | `varchar(x), bigint, varchar(y)` | `varchar` |
 | [`rtrim`](strings.md#rtrim) | scalar | `char(x)` | `varchar(x)` |
+| [`rtrim`](strings.md#rtrim) | scalar | `char(x), char(y)` | `varchar(x)` |
+| [`rtrim`](strings.md#rtrim) | scalar | `char(x), varchar(y)` | `varchar(x)` |
 | [`rtrim`](strings.md#rtrim) | scalar | `varchar(x)` | `varchar(x)` |
+| [`rtrim`](strings.md#rtrim) | scalar | `varchar(x), char(y)` | `varchar(x)` |
+| [`rtrim`](strings.md#rtrim) | scalar | `varchar(x), varchar(y)` | `varchar(x)` |
 
 ## S
 
@@ -679,7 +687,11 @@
 | [`transform_values`](collections.md#transform_values) | scalar | `map(K,V1), function(K,V1,V2)` | `map(K,V2)` |
 | [`translate`](strings.md#translate) | scalar | `varchar(x), varchar(y), varchar(z)` | `varchar` |
 | [`trim`](strings.md#trim) | scalar | `char(x)` | `varchar(x)` |
+| [`trim`](strings.md#trim) | scalar | `char(x), char(y)` | `varchar(x)` |
+| [`trim`](strings.md#trim) | scalar | `char(x), varchar(y)` | `varchar(x)` |
 | [`trim`](strings.md#trim) | scalar | `varchar(x)` | `varchar(x)` |
+| [`trim`](strings.md#trim) | scalar | `varchar(x), char(y)` | `varchar(x)` |
+| [`trim`](strings.md#trim) | scalar | `varchar(x), varchar(y)` | `varchar(x)` |
 | [`trim_array`](collections.md#trim_array) | scalar | `array(E), bigint` | `array(E)` |
 | [`truncate`](math.md#truncate) | scalar | `decimal(p,s)` | `decimal(rp,0)` |
 | [`truncate`](math.md#truncate) | scalar | `decimal(p,s), integer` | `decimal(p,s)` |

@@ -30,7 +30,10 @@ use novarocks_fs::{
 };
 
 use novarocks_cluster_types::ClusterRole;
-use novarocks_connector_types::ConnectorMaintenanceDuration;
+use novarocks_connector_api::connector::read_stack::ConnectorSession;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorMaintenanceDuration, ConnectorValue,
+};
 pub use novarocks_connector_types::{
     EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
     REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
@@ -172,6 +175,9 @@ pub const COLLECT_EXTENDED_STATISTICS_ON_WRITE_SESSION_PROPERTY: &str =
     "collect_extended_statistics_on_write";
 pub const INCREMENTAL_REFRESH_ENABLED: &str = "iceberg.incremental-refresh-enabled";
 pub const INCREMENTAL_REFRESH_SESSION_PROPERTY: &str = "incremental_refresh_enabled";
+pub const DYNAMIC_FILTERING_WAIT_TIMEOUT: &str = "iceberg.dynamic-filtering.wait-timeout";
+pub const DYNAMIC_FILTERING_WAIT_TIMEOUT_SESSION_PROPERTY: &str = "dynamic_filtering_wait_timeout";
+const DEFAULT_DYNAMIC_FILTERING_WAIT_TIMEOUT: &str = "1s";
 const DEFAULT_PARQUET_MAX_READ_ROWS: i32 = 8192;
 const DEFAULT_PARQUET_MAX_READ_SIZE: &str = "16MB";
 const DEFAULT_PARQUET_MAX_READ_BYTES: i64 = 16 << 20;
@@ -527,6 +533,12 @@ pub struct IcebergCatalogConfiguration {
     pub(crate) deployment_sensitivity: DeploymentSensitivity,
 }
 
+/// Parse a wait that is usable in whole milliseconds, as Trino rounds it.
+pub fn parse_dynamic_filtering_wait_timeout(text: &str) -> Option<ConnectorMaintenanceDuration> {
+    ConnectorMaintenanceDuration::parse(text)
+        .filter(|wait| wait.rounded_millis().is_some_and(|millis| millis >= 0))
+}
+
 #[derive(Clone)]
 pub struct IcebergCatalogSessionConfig {
     pub statistics_enabled: bool,
@@ -535,6 +547,7 @@ pub struct IcebergCatalogSessionConfig {
     pub query_partition_filter_required_schemas: Vec<String>,
     pub collect_extended_statistics_on_write: bool,
     pub incremental_refresh_enabled: bool,
+    pub dynamic_filtering_wait_timeout: ConnectorMaintenanceDuration,
     private_defaults: std::collections::BTreeSet<&'static str>,
 }
 
@@ -547,12 +560,45 @@ impl Default for IcebergCatalogSessionConfig {
             query_partition_filter_required_schemas: Vec::new(),
             collect_extended_statistics_on_write: true,
             incremental_refresh_enabled: true,
+            dynamic_filtering_wait_timeout: Self::default_dynamic_filtering_wait_timeout(),
             private_defaults: Default::default(),
         }
     }
 }
 
 impl IcebergCatalogSessionConfig {
+    fn default_dynamic_filtering_wait_timeout() -> ConnectorMaintenanceDuration {
+        parse_dynamic_filtering_wait_timeout(DEFAULT_DYNAMIC_FILTERING_WAIT_TIMEOUT)
+            .expect("the built-in dynamic filter wait is a valid duration")
+    }
+
+    /// The first-batch dynamic filter wait of one statement: its own override
+    /// for this catalog, or else the catalog default.
+    pub(crate) fn effective_dynamic_filtering_wait(
+        &self,
+        session: &ConnectorSession,
+    ) -> Result<std::time::Duration, ConnectorError> {
+        let invalid = || {
+            ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                format!(
+                    "Invalid Iceberg session property {DYNAMIC_FILTERING_WAIT_TIMEOUT_SESSION_PROPERTY}"
+                ),
+            )
+        };
+        let wait = match session.property(DYNAMIC_FILTERING_WAIT_TIMEOUT_SESSION_PROPERTY) {
+            Some(ConnectorValue::Varchar(text)) => {
+                parse_dynamic_filtering_wait_timeout(text).ok_or_else(invalid)?
+            }
+            Some(_) => return Err(invalid()),
+            None => self.dynamic_filtering_wait_timeout,
+        };
+        wait.rounded_millis()
+            .and_then(|millis| u64::try_from(millis).ok())
+            .map(std::time::Duration::from_millis)
+            .ok_or_else(invalid)
+    }
+
     fn filter_schemas(text: &str) -> Vec<String> {
         text.split(',')
             .map(str::trim)
@@ -579,6 +625,12 @@ impl IcebergCatalogSessionConfig {
                 .unwrap_or_default(),
             collect_extended_statistics_on_write: flag(EXTENDED_STATISTICS_COLLECT_ON_WRITE, true)?,
             incremental_refresh_enabled: flag(INCREMENTAL_REFRESH_ENABLED, true)?,
+            dynamic_filtering_wait_timeout: match properties.get(DYNAMIC_FILTERING_WAIT_TIMEOUT) {
+                Some(text) => parse_dynamic_filtering_wait_timeout(text).ok_or_else(|| {
+                    format!("{DYNAMIC_FILTERING_WAIT_TIMEOUT} requires a nonnegative duration")
+                })?,
+                None => Self::default_dynamic_filtering_wait_timeout(),
+            },
             private_defaults: Default::default(),
         })
     }
@@ -645,6 +697,10 @@ impl IcebergCatalogConfiguration {
             project(
                 INCREMENTAL_REFRESH_SESSION_PROPERTY,
                 V::Boolean(self.session.incremental_refresh_enabled),
+            ),
+            project(
+                DYNAMIC_FILTERING_WAIT_TIMEOUT_SESSION_PROPERTY,
+                V::Duration(self.session.dynamic_filtering_wait_timeout),
             ),
             (PARQUET_USE_COLUMN_INDEX_SESSION_PROPERTY, D::ExecutionNode),
         ]

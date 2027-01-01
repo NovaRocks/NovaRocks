@@ -262,6 +262,14 @@ fn fixture_columns(
             .collect(),
         offered_constraint: ConnectorReadConstraint::of_summary(TupleDomain::all()),
         split_samples: Box::default(),
+        session: novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
+            "query",
+            "user",
+            "UTC",
+            "en_US",
+            std::time::SystemTime::UNIX_EPOCH,
+        )
+        .unwrap(),
         enforced_predicate: TupleDomain::all(),
         unenforced_predicate: TupleDomain::all(),
         remaining_expression: None,
@@ -499,8 +507,13 @@ fn runtime_filter_binding_ids_agree_in_scan_deployment_and_each_fragment() {
     let control = SqlCompileControl::unbounded();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     let index = FragmentCutDerivation::try_new_observed(&plan, &mut work).unwrap();
-    let deployment =
-        AttemptRuntimeFilterFacts::from_completed(&plan, index.bindings(), &control).unwrap();
+    let deployment = AttemptRuntimeFilterFacts::from_completed(
+        &plan,
+        index.bindings(),
+        novarocks_query::sql::session::ExecutionPolicy::AllAtOnce,
+        &control,
+    )
+    .unwrap();
     let expected = [(101, 101, 1), (412, 410, 2), (412, 410, 3), (900, 101, 4)];
     assert_eq!(
         deployment
@@ -541,11 +554,16 @@ fn runtime_filter_binding_ids_agree_in_scan_deployment_and_each_fragment() {
         .iter()
         .filter(|s| !s.dynamic_filters.is_empty())
         .collect::<Vec<_>>();
-    assert_eq!(active.len(), 1);
-    assert_eq!(active[0].fragment_id, 900);
+    let column = read.assignments[0].column();
     assert_eq!(
-        active[0].dynamic_filters,
-        vec![(4, read.assignments[0].column().clone())]
+        active
+            .iter()
+            .map(|scan| (scan.fragment_id, scan.dynamic_filters.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (412, vec![(3, column.clone())]),
+            (900, vec![(4, column.clone())])
+        ]
     );
     for input in inputs.values_mut() {
         input.allow_dynamic_filters = false;

@@ -41,6 +41,7 @@ use crate::preparation::lifecycle_plan::{QueryCatalogPin, QueryInitOptions};
 use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 
 use novarocks_coordination::placement::{SchedulingPlan, TaskPlacement};
+use novarocks_coordination::split::{ScanNodeKey, supply::SplitOrder};
 use novarocks_coordination::{LiveWorkerTarget, WorkerTopologySnapshot};
 
 use crate::preparation::attempt_plan_facts::PlanOutputColumn;
@@ -621,6 +622,19 @@ impl PreparedDistributedQuery {
             .scans()
             .iter()
             .map(|scan| (scan.fragment_id, scan.plan_node_id))
+    }
+
+    /// The scans whose splits must all be placed before a scan takes any.
+    pub fn split_predecessors(&self) -> SplitOrder {
+        let key = |scan: &novarocks_physical_plan::wait_graph::OperatorRef| {
+            ScanNodeKey::new(scan.fragment.get(), scan.node.get() as i32)
+        };
+        self.plan_facts
+            .runtime_filters()
+            .split_predecessors()
+            .iter()
+            .map(|(scan, builds)| (key(scan), builds.iter().map(key).collect()))
+            .collect()
     }
 
     pub fn required_aggregate_scope_scans(

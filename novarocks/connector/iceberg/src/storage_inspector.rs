@@ -1080,6 +1080,52 @@ mod tests {
     }
 
     #[test]
+    fn visible_properties_show_raw_settings_that_the_sql_forms_do_not_accept() {
+        use novarocks_connector_types::DdlPropertyValue as Value;
+        for (key, stored, name, expected) in [
+            (
+                "write.metadata.previous-versions-max",
+                "0",
+                "max_previous_versions",
+                Value::Integer(0),
+            ),
+            (
+                "write.metadata.previous-versions-max",
+                "-1",
+                "max_previous_versions",
+                Value::Integer(-1),
+            ),
+            (
+                "write.metadata.delete-after-commit.enabled",
+                "abc",
+                "delete_after_commit_enabled",
+                Value::Boolean(false),
+            ),
+            (
+                "write.metadata.delete-after-commit.enabled",
+                "TRUE",
+                "delete_after_commit_enabled",
+                Value::Boolean(true),
+            ),
+            (
+                "write.data.path",
+                "",
+                "data_location",
+                Value::Varchar(String::new()),
+            ),
+        ] {
+            let table = metadata(HashMap::from([(key.to_owned(), stored.to_owned())]));
+            let properties =
+                crate::table_properties::table_definition_properties(&table, &context()).unwrap();
+            let (_, value) = properties
+                .iter()
+                .find(|(property, _)| property == name)
+                .expect(name);
+            assert_eq!(value, &expected, "{key}={stored}");
+        }
+    }
+
+    #[test]
     fn target_projection_preserves_field_identity_and_nullability() {
         let observed =
             target_observation(&metadata(HashMap::new()), &context()).expect("target observation");

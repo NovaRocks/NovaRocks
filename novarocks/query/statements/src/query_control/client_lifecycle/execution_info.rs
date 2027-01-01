@@ -247,6 +247,7 @@ impl std::fmt::Debug for StatementExecutionWriter {
 }
 
 use novarocks_coordination::diagnostics::profile::ProfileDiagnosticMissing;
+use novarocks_coordination::split::observation::ScanObservation;
 use novarocks_execution_types::OperationOutcome;
 
 impl novarocks_coordination::diagnostics::TaskDetails for StatementExecutionWriter {
@@ -484,6 +485,28 @@ impl StatementExecutionWriter {
         }
         graph.display = retained.ok_or(StatementDetailMissingReason::StorageUnavailable);
         Ok(())
+    }
+
+    /// Attach where the waits of this attempt's scans are read. Without room
+    /// for them the details leave them out.
+    pub fn register_scan_observation(
+        &self,
+        attempt: QueryExecutionId,
+        scans: Arc<ScanObservation>,
+    ) {
+        let mut state = self.0.lock_for_update();
+        if !state.accepts_optional_details() {
+            return;
+        }
+        // An attempt whose statistics found no room was never registered.
+        let Some(graph) = state.attempts.get_mut(&attempt) else {
+            return;
+        };
+        let retained = graph.retention.as_ref().is_some_and(|retention| {
+            let mut retention = retention.lock().unwrap();
+            retention.retain_detail(|| Some(scans.retained_bytes()))
+        });
+        graph.scans = retained.then_some(scans);
     }
 
     /// Original startup installed work whose statistics storage was refused.
@@ -1461,6 +1484,7 @@ struct AttemptObservation {
     detail_plan: Result<Arc<StatementDetailPlan>, StatementDetailMissingReason>,
     display: Result<PlanDisplay, StatementDetailMissingReason>,
     workers: Arc<[StatementDetailWorker]>,
+    scans: Option<Arc<ScanObservation>>,
     /// The public stage numbers of an execution that produces the output.
     output_numbers: Option<Range<u32>>,
     analyzed: bool,
@@ -1549,6 +1573,7 @@ impl AttemptObservation {
             detail_plan: Err(StatementDetailMissingReason::Unavailable),
             display: Err(StatementDetailMissingReason::Unavailable),
             workers: Arc::default(),
+            scans: None,
             output_numbers,
             analyzed: false,
         })
@@ -1611,6 +1636,7 @@ impl AttemptObservation {
             } else {
                 Arc::clone(&self.workers)
             },
+            scans: if pruned { None } else { self.scans.clone() },
             _retention: if pruned { None } else { self.retention.clone() },
         }
     }

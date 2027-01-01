@@ -56,15 +56,15 @@ CREATE TABLE temporal_defaults (id INTEGER) WITH (format_version = 3);
 INSERT INTO temporal_defaults VALUES ROW(1), ROW(2);
 
 -- query 8
--- @non_trino=Trino refuses this with INVALID_DEFAULT_COLUMN_VALUE.
+-- @skip_trino=Trino accepts this default. The pinned Iceberg SDK cannot encode it.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-ALTER TABLE temporal_defaults ADD COLUMN zoned TIMESTAMP(12) WITH TIME ZONE
-    DEFAULT '1969-12-31 23:59:59.9999999987 UTC';
+ALTER TABLE temporal_defaults ADD COLUMN zoned TIMESTAMP(6) WITH TIME ZONE
+    DEFAULT TIMESTAMP '1969-12-31 23:59:59.999999 UTC';
 
 -- query 9
 -- @skip_result_check=true
-ALTER TABLE temporal_defaults ADD COLUMN zoned TIMESTAMP(12) WITH TIME ZONE
-    DEFAULT '2024-01-01 00:00:00.1234567897 UTC';
+ALTER TABLE temporal_defaults ADD COLUMN zoned TIMESTAMP(3) WITH TIME ZONE
+    DEFAULT TIMESTAMP '2024-01-01 08:00:00.123456 Asia/Shanghai';
 INSERT INTO temporal_defaults (id) VALUES ROW(3);
 
 -- query 10

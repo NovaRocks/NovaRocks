@@ -44,7 +44,7 @@ SELECT [ ALL | DISTINCT ] item [, ...]
 ### WITH 和输入范围
 
 - `WITH SESSION enable_dynamic_filtering=false SELECT 1` 只给本条查询指定会话值。跨语句修改用 [SET SESSION](metadata.md)。
-- WITH 关系只在当前查询内有名字。列别名按输出位置对应，可引用前面已定义的关系。不要假定多次引用只执行一次。递归关系需要起始项和终止条件，见[递归与分页](query-forms.md#控制递归与分页)。
+- WITH 关系只在当前查询内有名字。列别名按输出位置对应，可引用前面已定义的关系。不要假定多次引用只执行一次。写了 RECURSIVE 时，列表中的每个关系都必须写出列名，不递归的也一样，否则返回 `MISSING_COLUMN_ALIASES`。递归关系还需要起始项和终止条件，见[递归与分页](query-forms.md#控制递归与分页)。
 - FROM 可接表、带别名的子查询、多个关系、[连接与展开](join.md)和[表函数](../functions/table.md)。逗号分隔的多个输入会产生组合。直接生成整数行可写 `FROM TABLE(sequence(stop => 3))`。访问历史数据时在[表引用上指定快照](../connectors/iceberg/time-travel.md)。按行抽样见[随机抽取一部分行](#随机抽取一部分行)。
 
 ### 随机抽取一部分行
@@ -143,7 +143,7 @@ FROM (VALUES 2,1) t(x) ORDER BY x;
 
 ### ORDER BY、OFFSET 和 LIMIT
 
-可以按可排序表达式、输出名或从 1 开始的输出位置排序。排序键里的名字先找输出列，再找输入列。聚合在排序前已经算完，参数不能引用输出列。例如输出 `sum(v) AS v` 时，`ORDER BY sum(v)` 会返回 `COLUMN_NOT_FOUND`，改写成 `ORDER BY v`、`ORDER BY 2` 或 `ORDER BY sum(t.v)`。输出 `k` 时，`ORDER BY grouping(k)` 也会被拒绝，返回 `INVALID_ARGUMENTS`。使用 SELECT DISTINCT 时，排序键必须是某个输出项，否则返回 `EXPRESSION_NOT_IN_DISTINCT`。多个排序键按书写顺序比较。在最后一个键并列时，哪行先出现没有保证。升序和降序都默认使用 `NULLS LAST`。需要空值排在最前时指定 `NULLS FIRST`。OFFSET 跳过指定数量的行，LIMIT 再限制输出。LIMIT ALL 不截断。`FETCH FIRST n ROWS ONLY` 与 LIMIT 作用相同，不写数量时取一行，数量小于 1 时返回 `NUMERIC_VALUE_OUT_OF_RANGE`。写成 `WITH TIES` 时，与最后一行全部排序键都相等的行也会返回，例子见[控制递归与分页](query-forms.md#控制递归与分页)。集合运算最后的排序和取行作用于整个结果，局部取行用括号明确范围。
+可以按可排序表达式、输出名或从 1 开始的输出位置排序。排序键里的名字先找输出列，再找输入列。几个输出列同名时（不分大小写），引用这个名字返回 `AMBIGUOUS_NAME`，例如 `SELECT *, x FROM t ORDER BY x`。可以改用 `t.x` 读取输入列，按位置排序，或给输出列起不同的别名。聚合在排序前已经算完，参数不能引用输出列。例如输出 `sum(v) AS v` 时，`ORDER BY sum(v)` 会返回 `COLUMN_NOT_FOUND`，改写成 `ORDER BY v`、`ORDER BY 2` 或 `ORDER BY sum(t.v)`。输出 `k` 时，`ORDER BY grouping(k)` 也会被拒绝，返回 `INVALID_ARGUMENTS`。使用 SELECT DISTINCT 时，排序键必须是某个输出项，否则返回 `EXPRESSION_NOT_IN_DISTINCT`。多个排序键按书写顺序比较。在最后一个键并列时，哪行先出现没有保证。升序和降序都默认使用 `NULLS LAST`。需要空值排在最前时指定 `NULLS FIRST`。OFFSET 跳过指定数量的行，LIMIT 再限制输出。LIMIT ALL 不截断。`FETCH FIRST n ROWS ONLY` 与 LIMIT 作用相同，不写数量时取一行，数量小于 1 时返回 `NUMERIC_VALUE_OUT_OF_RANGE`。写成 `WITH TIES` 时，与最后一行全部排序键都相等的行也会返回，例子见[控制递归与分页](query-forms.md#控制递归与分页)。集合运算最后的排序和取行作用于整个结果，局部取行用括号明确范围。
 
 只有语句最外层的 `ORDER BY` 决定返回次序。下面几处的排序没有读者能观察到，默认不执行。
 

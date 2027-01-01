@@ -30,3 +30,9 @@ group_concat_persisted_semantics = [
 
 [functional]
 primary = "aggregate"
+
+[case_functions.agg_test_count_if]
+secondary = ["window"]
+
+[case_functions.agg_test_min_max_n]
+secondary = ["window"]

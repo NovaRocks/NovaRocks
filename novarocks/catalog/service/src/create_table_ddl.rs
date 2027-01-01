@@ -17,14 +17,16 @@
 
 //! Render catalog definition facts through the Trino syntax tree.
 
+use novarocks_catalog_types::schema::ColumnDefault;
 use novarocks_connector_api::connector::ConnectorTableMetadata;
 use novarocks_connector_types::{ConnectorTableDefinitionType, DdlPropertyValue};
+use novarocks_sql::semantic::DefaultLiteral;
 use novarocks_sql_parser::{
     SYNTHETIC,
     ast::{
-        AstBox, DateTimeDataType, DateTimeType, RowDataTypeField, StatementProperty,
-        StatementSaveMode, TrinoColumnDefinition, TrinoCreateTable, TrinoTableElement, TypeKind,
-        TypeName,
+        AstBox, DateTimeDataType, DateTimeType, Expr, GenericLiteral, LiteralKind,
+        RowDataTypeField, StatementProperty, StatementSaveMode, TrinoColumnDefinition,
+        TrinoCreateTable, TrinoTableElement, TypeKind, TypeName,
     },
     build,
     printer::print_create_table_definition,
@@ -57,14 +59,21 @@ pub fn build_iceberg_create_table_ddl(
         .columns()
         .iter()
         .map(|column| {
-            let field = loaded.schema().field(column.field_ordinal() as usize);
+            let ordinal = column.field_ordinal() as usize;
+            let field = loaded.schema().field(ordinal);
             let name = build::object_name(vec![build::ident_from_catalog(field.name().as_str())])
                 .map_err(|error| error.to_string())?;
             Ok(TrinoTableElement::Column(AstBox::new(
                 TrinoColumnDefinition {
                     name,
                     data_type: definition_type_to_trino(column.data_type()),
-                    default_value: None,
+                    default_value: crate::connector::connector_write_default_at(
+                        &loaded.planning_facts,
+                        ordinal,
+                    )
+                    .map(|value| declared_default(&value))
+                    .transpose()?
+                    .flatten(),
                     nullable: column.nullable(),
                     properties: Default::default(),
                     comment: column.comment().map(str::to_owned),
@@ -86,6 +95,66 @@ pub fn build_iceberg_create_table_ddl(
         span: SYNTHETIC,
     };
     print_create_table_definition(&ddl).map_err(|error| error.to_string())
+}
+
+/// The literal that declares a stored default again. SQL has none for the
+/// collection defaults other engines write, so those columns show no default.
+fn declared_default(default: &ColumnDefault) -> Result<Option<Expr>, String> {
+    let typed = |type_name: &str, value: String| {
+        build::literal(LiteralKind::Generic(GenericLiteral {
+            type_name: type_name.to_owned(),
+            value,
+        }))
+    };
+    Ok(Some(match default {
+        ColumnDefault::Array(_) | ColumnDefault::Map(_) | ColumnDefault::Struct(_) => {
+            return Ok(None);
+        }
+        ColumnDefault::Null => build::null(),
+        ColumnDefault::Boolean(value) => build::boolean(*value),
+        ColumnDefault::Int32(value) => build::integer(i64::from(*value)),
+        ColumnDefault::Int64(value) => build::integer(*value),
+        ColumnDefault::Float32 { bits } => typed("REAL", format!("{:?}", f32::from_bits(*bits))),
+        ColumnDefault::Float64 { bits } => typed("DOUBLE", format!("{:?}", f64::from_bits(*bits))),
+        ColumnDefault::Decimal {
+            unscaled, scale, ..
+        } => build::literal(LiteralKind::Decimal(
+            novarocks_functions::decimal_text::format_decimal_with_scale(*unscaled, *scale),
+        )),
+        ColumnDefault::String(value) => build::string(value.clone()),
+        ColumnDefault::Uuid(bytes) => typed("UUID", uuid::Uuid::from_bytes(*bytes).to_string()),
+        ColumnDefault::Binary(bytes) | ColumnDefault::Fixed { bytes, .. } => {
+            build::binary_literal(bytes.clone())
+        }
+        ColumnDefault::Date { days_since_epoch } => typed(
+            "DATE",
+            arrow::temporal_conversions::date32_to_datetime(*days_since_epoch)
+                .ok_or("Date default is out of range")?
+                .date()
+                .to_string(),
+        ),
+        ColumnDefault::TimeMicros { .. }
+        | ColumnDefault::TimestampMicros { .. }
+        | ColumnDefault::TimestamptzMicros { .. }
+        | ColumnDefault::TimestampNanos { .. }
+        | ColumnDefault::TimestamptzNanos { .. } => {
+            use novarocks_functions::temporal_value::{TemporalTextFormat, format};
+            let DefaultLiteral::Temporal { data_type, value } =
+                crate::command::like_default(default)?
+            else {
+                return Err("Temporal default has no temporal value".into());
+            };
+            let mut text = String::new();
+            format(&mut text, data_type, value, TemporalTextFormat::Cast)
+                .map_err(|error| error.to_string())?;
+            let type_name = if matches!(default, ColumnDefault::TimeMicros { .. }) {
+                "TIME"
+            } else {
+                "TIMESTAMP"
+            };
+            typed(type_name, text)
+        }
+    }))
 }
 
 pub fn definition_properties(

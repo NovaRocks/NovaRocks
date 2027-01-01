@@ -1081,13 +1081,7 @@ fn lower_with_creation<
                     .ok_or(FragmentCompileError::Invalid("missing lowered join input"))
             };
             let (probe, build) = (input(join.probe)?, input(join.build)?);
-            let filters = runtime_filters.take_join(
-                source,
-                package,
-                join,
-                expressions.roots(source)?,
-                work,
-            )?;
+            let filters = runtime_filters.take_join(source, work)?;
             source_requirements.extend(filters.requirements);
             work.flush()?;
             let lowered = crate::join::lower_join_with_creation(
@@ -1110,7 +1104,6 @@ fn lower_with_creation<
                 factory,
                 filters.producers,
                 filters.build_presence,
-                filters.consumers,
                 work.control(),
                 creation,
             )?;

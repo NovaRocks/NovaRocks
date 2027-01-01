@@ -172,3 +172,73 @@ fn materialized_view_execute_limits_applicability_and_preserves_argument_errors(
         assert_eq!(user.location().is_some(), tail != "rebuild", "{source}");
     }
 }
+
+#[tokio::test]
+async fn add_files_checks_procedure_select_and_insert_on_the_same_target() {
+    use crate::service::operation_access::CommandAccess;
+    use crate::session_error::QueryServiceErrorKind;
+    use crate::sql::trino_admission::TrinoStatementPreparation as Prep;
+    use novarocks_access_control::{
+        AccessError, AccessSubject, CatalogAction, StatementAccess, TableName,
+    };
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
+    use std::sync::Arc;
+
+    let sql = "ALTER TABLE lake.sales.orders EXECUTE add_files(location => 's3://bucket/source', format => 'PARQUET')";
+    let TrinoStatement::TableExecute(node) = parse_statement(sql).unwrap() else {
+        panic!("table procedure syntax");
+    };
+    let command = Prep::TableExecute(node);
+    let subject = AccessSubject::new("alice", vec!["writers".into()]).unwrap();
+    let table = TableName::new("sales", "orders");
+    let checks = [
+        CatalogAction::ExecuteTableProcedure {
+            table: table.clone(),
+            procedure: "add_files".into(),
+        },
+        CatalogAction::SelectFromColumns {
+            table: table.clone(),
+            branch: None,
+            columns: Default::default(),
+        },
+        CatalogAction::InsertIntoTable {
+            table,
+            branch: None,
+        },
+    ]
+    .map(|action| (subject.clone(), Call::Catalog("lake".into(), action)));
+    for denied in 0..=checks.len() {
+        let policy = Arc::new(TestPolicy::default());
+        if let Some((_, rejected)) = checks.get(denied).cloned() {
+            policy.decide(move |_, call| {
+                if *call == rejected {
+                    Err(AccessError::Denied("denied operation".into()))
+                } else {
+                    Ok(())
+                }
+            });
+        }
+        let access = StatementAccess {
+            subject: subject.clone(),
+            policy: policy.clone(),
+        };
+        let result = CommandAccess {
+            access: &access,
+            catalog: Some("other"),
+            database: "default",
+        }
+        .preparation(sql, &command)
+        .await;
+        if denied < checks.len() {
+            assert_eq!(
+                result.unwrap_err().kind(),
+                QueryServiceErrorKind::PermissionDenied
+            );
+            assert_eq!(policy.calls(), checks[..=denied]);
+        } else {
+            result.unwrap();
+            assert_eq!(policy.calls(), checks);
+        }
+    }
+}

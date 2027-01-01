@@ -125,12 +125,12 @@ fn files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
 }
 
 /// Where this scenario's own servers look for the UI files.
-fn package_root(scenario_root: &Path) -> PathBuf {
+pub(super) fn package_root(scenario_root: &Path) -> PathBuf {
     installation_root(scenario_root).join("web-ui")
 }
 
 /// The smallest installation that a coordinator accepts.
-fn install_minimal(root: &Path) -> Result<()> {
+pub(super) fn install_minimal(root: &Path) -> Result<()> {
     for tree in ["assets", "static"] {
         fs::create_dir_all(root.join(tree))?;
     }
@@ -164,7 +164,7 @@ fn unpack(jar: &Path, root: &Path, deadline: Instant) -> Result<()> {
     Ok(())
 }
 
-struct Reply {
+pub(super) struct Reply {
     status: u16,
     headers: HeaderMap,
     body: Vec<u8>,
@@ -178,7 +178,7 @@ impl Reply {
             .unwrap_or_default()
     }
 
-    fn json(&self) -> Result<Value> {
+    pub(super) fn json(&self) -> Result<Value> {
         ensure!(
             self.status == 200,
             "expected JSON, got HTTP {}",
@@ -190,7 +190,7 @@ impl Reply {
 
 /// Keeps the one session cookie, as a browser would, and follows nothing.
 #[derive(Clone)]
-struct Browser {
+pub(super) struct Browser {
     client: Client,
     origin: String,
     cookie: Option<String>,
@@ -205,7 +205,7 @@ impl Browser {
         }
     }
 
-    fn plain(port: u16, deadline: Instant) -> Result<Self> {
+    pub(super) fn plain(port: u16, deadline: Instant) -> Result<Self> {
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -267,7 +267,7 @@ impl Browser {
         Ok((body, sent.len()))
     }
 
-    fn expect(&self, path: &str, status: u16) -> Result<Reply> {
+    pub(super) fn expect(&self, path: &str, status: u16) -> Result<Reply> {
         let reply = self.get(path)?;
         ensure!(
             reply.status == status,
@@ -298,7 +298,7 @@ impl Browser {
         Ok(())
     }
 
-    fn logged_in(&self, user: &str) -> Result<Self> {
+    pub(super) fn logged_in(&self, user: &str) -> Result<Self> {
         self.logged_in_with(user, None)
     }
 

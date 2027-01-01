@@ -209,24 +209,27 @@ fn offset_preflight_excludes_invalid_keys_and_replacement_points() {
             );
         },
     );
-    check(
-        OffsetText(FromUtf8Point),
-        &[
-            Arc::new(StringArray::from(vec!["", ""])),
-            messages,
-            Arc::new(Int64Array::from(vec![-1, 65])),
-        ],
-        65536,
-        Some("Invalid replacement character"),
-        |values| {
-            assert_eq!(
-                values
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .unwrap()
-                    .value(1),
-                "y"
-            );
-        },
-    );
+    let non_ascii: ArrayRef = Arc::new(BinaryArray::from(vec![&b"\xff"[..], b"y"]));
+    for (messages, codes) in [(messages, [1114112, 65]), (non_ascii, [-1, -1])] {
+        check(
+            OffsetText(FromUtf8Point),
+            &[
+                Arc::new(StringArray::from(vec!["", ""])),
+                messages,
+                Arc::new(Int64Array::from(codes.to_vec())),
+            ],
+            65536,
+            Some("Invalid replacement character"),
+            |values| {
+                assert_eq!(
+                    values
+                        .as_any()
+                        .downcast_ref::<StringArray>()
+                        .unwrap()
+                        .value(1),
+                    "y"
+                );
+            },
+        );
+    }
 }

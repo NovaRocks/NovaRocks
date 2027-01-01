@@ -130,7 +130,7 @@ fn distinct_from_retains_null_safe_operands_and_exact_operator_identities() {
 fn unsupported_predicate_profiles_precede_original_children_and_catalog_discovery() {
     let span = Span::new(7, 20);
     let unknown = || build::identifier(build::ident_at("must_not_resolve", false, span));
-    let mut cases = vec![
+    let cases = [
         (
             ast::Predicate::Overlaps(ast::OverlapsPredicate {
                 right: unknown(),
@@ -167,21 +167,6 @@ fn unsupported_predicate_profiles_precede_original_children_and_catalog_discover
             "IN predicates require a nonempty value list or a subquery",
         ),
     ];
-    for symmetry in [
-        ast::BetweenSymmetry::Symmetric,
-        ast::BetweenSymmetry::Asymmetric,
-    ] {
-        cases.push((
-            ast::Predicate::Between(ast::BetweenPredicate {
-                negated: false,
-                symmetry: Some(symmetry),
-                min: unknown(),
-                max: unknown(),
-                span,
-            }),
-            "explicit BETWEEN symmetry is not supported",
-        ));
-    }
     let control = SqlCompileControl::unbounded();
     let ctx = context(sql_catalog![Identity], &control);
     let scope = ctx.new_scope();
@@ -285,6 +270,8 @@ fn admitted_predicates_keep_original_child_bindings_and_three_valued_declaration
         ("SELECT 1 IS NULL", false),
         ("SELECT NULL IS TRUE", false),
         ("SELECT 1 BETWEEN NULL AND 2", true),
+        ("SELECT 1 BETWEEN SYMMETRIC 2 AND NULL", true),
+        ("SELECT 1 NOT BETWEEN SYMMETRIC 2 AND 0", false),
         ("SELECT 1 IN (NULL,2)", true),
         ("SELECT NULL LIKE 'a'", true),
     ] {
@@ -304,4 +291,124 @@ fn admitted_predicates_keep_original_child_bindings_and_three_valued_declaration
             if binding.function_id == novarocks_scalar_types::OperatorFunction::Like.function_id()
                 && args.len() == 2
     ));
+}
+
+/// A call without arguments. The sources below call only `random()` that way.
+fn volatile_calls(expression: &TypedExpr) -> usize {
+    let mut calls = 0;
+    crate::analysis::walk::walk_expression(expression, &mut |node| {
+        if matches!(&node.kind, ExprKind::FunctionCall { args, .. } if args.is_empty()) {
+            calls += 1;
+        }
+        crate::analysis::walk::Visit::Continue
+    });
+    calls
+}
+
+fn local(expression: &TypedExpr) -> crate::analysis::LocalBindingId {
+    let ExprKind::LocalValue(binding) = expression.kind else {
+        panic!("expected a value that is already computed: {expression:?}");
+    };
+    binding
+}
+
+/// The two locals of `low <= probe AND probe <= high`, in that order.
+fn bounds_around(
+    range: &TypedExpr,
+    probe: crate::analysis::LocalBindingId,
+) -> [crate::analysis::LocalBindingId; 2] {
+    let ExprKind::BooleanConnective { left, op, right } = &range.kind else {
+        panic!("expected one ordered range: {range:?}");
+    };
+    assert_eq!(*op, crate::common::BooleanOp::ExpandedConjunction);
+    let operands = crate::common::binary_operator::typed_operands;
+    let (lower, [low, above]) = operands(left).unwrap();
+    let (upper, [below, high]) = operands(right).unwrap();
+    assert_eq!([lower, upper], [OperatorFunction::LessThanOrEqual; 2]);
+    assert_eq!([local(above), local(below)], [probe; 2]);
+    [local(low), local(high)]
+}
+
+#[test]
+fn symmetric_between_computes_every_operand_once_before_both_orders() {
+    let control = SqlCompileControl::unbounded();
+    let ctx = context(sql_catalog![Numeric, Value, Conversion], &control);
+    let scope = ctx.new_scope();
+    let query_text = query("SELECT random() BETWEEN SYMMETRIC random() AND random()");
+    let actual = ctx.analyze_expr(projection(&query_text), &scope).unwrap();
+    assert_eq!(volatile_calls(&actual), 3);
+
+    let mut bindings = Vec::new();
+    let mut body = &actual;
+    while let ExprKind::Let {
+        binding,
+        initializer,
+        body: inner,
+    } = &body.kind
+    {
+        assert_eq!(volatile_calls(initializer), 1);
+        bindings.push(*binding);
+        body = inner;
+    }
+    let [probe, min, max] = bindings[..] else {
+        panic!("the value and both bounds are computed first: {actual:?}");
+    };
+    let ExprKind::BooleanConnective { left, op, right } = &body.kind else {
+        panic!("expected two ordered ranges: {body:?}");
+    };
+    assert_eq!(*op, crate::common::BooleanOp::Or);
+    assert_eq!(bounds_around(left, probe), [min, max]);
+    assert_eq!(bounds_around(right, probe), [max, min]);
+}
+
+#[test]
+fn asymmetric_between_is_the_default_order() {
+    let control = SqlCompileControl::unbounded();
+    let ctx = context(sql_catalog![Numeric, Value, Conversion], &control);
+    let scope = ctx.new_scope();
+    let analyze = |sql: &str| {
+        let query = query(sql);
+        ctx.analyze_expr(projection(&query), &scope).unwrap()
+    };
+    same_typed(
+        &analyze("SELECT 5 BETWEEN ASYMMETRIC 1 AND 9"),
+        &analyze("SELECT 5 BETWEEN 1 AND 9"),
+        &control,
+    );
+}
+
+#[test]
+fn a_partial_symmetric_between_reads_the_shared_case_operand() {
+    let control = SqlCompileControl::unbounded();
+    let ctx = context(sql_catalog![Numeric, Value, Conversion], &control);
+    let scope = ctx.new_scope();
+    let query = query(
+        "SELECT CASE random() WHEN BETWEEN SYMMETRIC random() AND 0e0 THEN 1 \
+         WHEN BETWEEN SYMMETRIC 1e0 AND 0e0 THEN 2 END",
+    );
+    let actual = ctx.analyze_expr(projection(&query), &scope).unwrap();
+    assert_eq!(volatile_calls(&actual), 2);
+    let ExprKind::Let {
+        binding,
+        initializer,
+        body,
+    } = &actual.kind
+    else {
+        panic!("the CASE operand is computed first: {actual:?}");
+    };
+    assert_eq!(volatile_calls(initializer), 1);
+    let ExprKind::Case {
+        operand: None,
+        when_then,
+        ..
+    } = &body.kind
+    else {
+        panic!("expected a searched CASE: {body:?}");
+    };
+    let mut reads = 0;
+    crate::analysis::walk::walk_expression(&when_then[0].0, &mut |node| {
+        reads += usize::from(matches!(node.kind, ExprKind::LocalValue(id) if id == *binding));
+        crate::analysis::walk::Visit::Continue
+    });
+    assert_eq!(reads, 4, "both orders compare the shared operand twice");
 }

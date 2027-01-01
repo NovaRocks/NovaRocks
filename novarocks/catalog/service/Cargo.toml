@@ -31,8 +31,6 @@ doctest = false
 test-support = []
 
 [dependencies]
-serde_json.workspace = true
-chrono.workspace = true
 novarocks-query-results.workspace = true
 bytes.workspace = true
 novarocks-functions.workspace = true
@@ -62,6 +60,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 url.workspace = true
 novarocks-mv.workspace = true
 novarocks-query-admission.workspace = true

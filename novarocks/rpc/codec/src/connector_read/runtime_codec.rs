@@ -30,22 +30,20 @@ use std::sync::Arc;
 use crate::operation::wire_size::{SplitPrefix, WireSizeError};
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
 use novarocks_connector_api::connector::read_stack::{
-    Assignment, ConnectorReadColumnHandle, ConnectorReadRelation, ConnectorReadSplit,
-    ConnectorReadTransactionHandle,
+    ConnectorReadColumnHandle, ConnectorReadSplit,
 };
 use novarocks_connector_api::connector::{ConnectorReadWireDecoder, ConnectorReadWireEncoder};
 use novarocks_connector_types::TupleDomain;
 use novarocks_connector_types::{
-    ConnectorCodecError, ConnectorCodecErrorKind, ConnectorReadRelationPayload,
-    ConnectorReadSplitCategory, ConnectorReadSplitPayload,
+    ConnectorCodecError, ConnectorCodecErrorKind, ConnectorReadSplitCategory,
+    ConnectorReadSplitPayload,
 };
 use novarocks_execution_types::{PlanNodeId, TaskIdentity};
 use novarocks_proto::connector_read as dto;
 
 use super::{
-    CatalogTableHandle, ConnectorTableScanSource, ScheduledSplit, ValidatedColumnHandle,
-    ValidatedConnectorSplit, ValidatedTransactionHandle, decode_tuple_domain, encode_tuple_domain,
-    encode_value_type,
+    ScheduledSplit, ValidatedColumnHandle, ValidatedConnectorSplit, decode_tuple_domain,
+    encode_tuple_domain,
 };
 
 /// A codec error keeps the original wire field path and adds the binding owner
@@ -186,20 +184,10 @@ impl std::error::Error for ConnectorReadCodecError {
 pub trait ConnectorReadEncoder: Send + Sync {
     fn owner(&self) -> &str;
 
-    fn encode_relation(
-        &self,
-        relation: &ConnectorReadRelation,
-    ) -> Result<dto::CatalogTableHandle, ConnectorReadCodecError>;
-
     fn encode_column(
         &self,
         column: &ConnectorReadColumnHandle,
     ) -> Result<dto::ColumnHandle, ConnectorReadCodecError>;
-
-    fn encode_transaction(
-        &self,
-        transaction: &ConnectorReadTransactionHandle,
-    ) -> Result<dto::ConnectorTransactionHandle, ConnectorReadCodecError>;
 
     fn encode_split(
         &self,
@@ -228,18 +216,6 @@ pub trait ConnectorReadEncoder: Send + Sync {
         ))
     }
 
-    fn encode_assignment(
-        &self,
-        assignment: &Assignment<ConnectorReadColumnHandle>,
-        _path: FieldPath,
-    ) -> Result<dto::ScanAssignment, ConnectorReadCodecError> {
-        Ok(dto::ScanAssignment {
-            variable: assignment.variable().to_owned(),
-            column: Some(self.encode_column(assignment.column())?),
-            value_type: Some(encode_value_type(assignment.value_type())),
-        })
-    }
-
     fn encode_scheduled_split(
         &self,
         sequence_id: u64,
@@ -262,57 +238,6 @@ where
         ConnectorReadWireEncoder::owner(self)
     }
 
-    fn encode_relation(
-        &self,
-        relation: &ConnectorReadRelation,
-    ) -> Result<dto::CatalogTableHandle, ConnectorReadCodecError> {
-        let payload = self
-            .encode_relation_payload(relation)
-            .map_err(|error| wire_error(self.owner(), error))?;
-        validate_encoded_relation(self.owner(), &payload)?;
-        let connector_payload = Some(crate::connector_common::encode_connector_payload_message(
-            payload.table(),
-        ));
-        let relation = match payload.kind() {
-            novarocks_connector_types::ConnectorReadRelationKind::Table => {
-                dto::catalog_table_handle::Relation::Table(dto::ConnectorTableHandle {
-                    connector_payload,
-                })
-            }
-            novarocks_connector_types::ConnectorReadRelationKind::TableFunction => {
-                dto::catalog_table_handle::Relation::TableFunction(
-                    dto::ConnectorTableFunctionHandle { connector_payload },
-                )
-            }
-            novarocks_connector_types::ConnectorReadRelationKind::ChangeWindow => {
-                dto::catalog_table_handle::Relation::ChangeWindow(
-                    dto::ConnectorChangeWindowHandle { connector_payload },
-                )
-            }
-            novarocks_connector_types::ConnectorReadRelationKind::SystemTable => {
-                dto::catalog_table_handle::Relation::SystemTable(
-                    dto::ConnectorSystemTableReference { connector_payload },
-                )
-            }
-            novarocks_connector_types::ConnectorReadRelationKind::MergeTable => {
-                dto::catalog_table_handle::Relation::MergeTable(dto::ConnectorMergeTableHandle {
-                    connector_payload,
-                })
-            }
-        };
-        Ok(dto::CatalogTableHandle {
-            catalog_handle: Some(crate::catalog::encode_catalog_handle(
-                payload.table().header().catalog(),
-            )),
-            transaction: Some(dto::ConnectorTransactionHandle {
-                connector_payload: Some(crate::connector_common::encode_connector_payload_message(
-                    payload.view(),
-                )),
-            }),
-            relation: Some(relation),
-        })
-    }
-
     fn encode_column(
         &self,
         column: &ConnectorReadColumnHandle,
@@ -321,20 +246,6 @@ where
             .encode_column_payload(column)
             .map_err(|error| wire_error(self.owner(), error))?;
         Ok(dto::ColumnHandle {
-            connector_payload: Some(crate::connector_common::encode_connector_payload_message(
-                &payload,
-            )),
-        })
-    }
-
-    fn encode_transaction(
-        &self,
-        transaction: &ConnectorReadTransactionHandle,
-    ) -> Result<dto::ConnectorTransactionHandle, ConnectorReadCodecError> {
-        let payload = self
-            .encode_transaction_payload(transaction)
-            .map_err(|error| wire_error(self.owner(), error))?;
-        Ok(dto::ConnectorTransactionHandle {
             connector_payload: Some(crate::connector_common::encode_connector_payload_message(
                 &payload,
             )),
@@ -402,23 +313,11 @@ where
 pub trait ConnectorReadDecoder: Send + Sync {
     fn owner(&self) -> &str;
 
-    fn decode_relation(
-        &self,
-        relation: &CatalogTableHandle,
-        control: &dyn novarocks_scalar_types::PureCompileControl,
-    ) -> Result<ConnectorReadRelation, ConnectorReadCodecError>;
-
     fn decode_column(
         &self,
         column: &ValidatedColumnHandle,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadColumnHandle, ConnectorReadCodecError>;
-
-    fn decode_transaction(
-        &self,
-        transaction: &ValidatedTransactionHandle,
-        control: &dyn novarocks_scalar_types::PureCompileControl,
-    ) -> Result<ConnectorReadTransactionHandle, ConnectorReadCodecError>;
 
     fn decode_split(
         &self,
@@ -450,43 +349,6 @@ pub trait ConnectorReadDecoder: Send + Sync {
         })
     }
 
-    fn decode_validated_tuple_domain(
-        &self,
-        domain: &TupleDomain<ValidatedColumnHandle>,
-        control: &dyn novarocks_scalar_types::PureCompileControl,
-    ) -> Result<TupleDomain<ConnectorReadColumnHandle>, ConnectorReadCodecError> {
-        let Some(domains) = domain.domains() else {
-            return Ok(TupleDomain::none());
-        };
-        let mut decoded = BTreeMap::new();
-        for (column, value) in domains {
-            decoded.insert(self.decode_column(column, control)?, value.clone());
-        }
-        TupleDomain::with_column_domains(decoded).map_err(|error| {
-            ConnectorReadCodecError::invalid(
-                self.owner(),
-                FieldPath::root("tuple_domain"),
-                error.to_string(),
-            )
-        })
-    }
-
-    fn decode_assignment(
-        &self,
-        assignment: &dto::ScanAssignment,
-        path: FieldPath,
-        control: &dyn novarocks_scalar_types::PureCompileControl,
-    ) -> Result<Assignment<ConnectorReadColumnHandle>, ConnectorReadCodecError> {
-        let validated = super::ScanAssignment::parse(assignment.clone(), path.clone())
-            .map_err(|error| ConnectorReadCodecError::new(self.owner(), error))?;
-        Assignment::try_new(
-            validated.variable(),
-            self.decode_column(validated.column(), control)?,
-            validated.value_type(),
-        )
-        .map_err(|error| ConnectorReadCodecError::invalid(self.owner(), path, error.to_string()))
-    }
-
     fn decode_scheduled_split(
         &self,
         scheduled: &ScheduledSplit,
@@ -507,53 +369,12 @@ where
         ConnectorReadWireDecoder::owner(self)
     }
 
-    fn decode_relation(
-        &self,
-        relation: &CatalogTableHandle,
-        control: &dyn novarocks_scalar_types::PureCompileControl,
-    ) -> Result<ConnectorReadRelation, ConnectorReadCodecError> {
-        let kind = match relation.relation_kind() {
-            super::ConnectorRelationKind::Table => {
-                novarocks_connector_types::ConnectorReadRelationKind::Table
-            }
-            super::ConnectorRelationKind::TableFunction => {
-                novarocks_connector_types::ConnectorReadRelationKind::TableFunction
-            }
-            super::ConnectorRelationKind::ChangeWindow => {
-                novarocks_connector_types::ConnectorReadRelationKind::ChangeWindow
-            }
-            super::ConnectorRelationKind::SystemTable => {
-                novarocks_connector_types::ConnectorReadRelationKind::SystemTable
-            }
-            super::ConnectorRelationKind::MergeTable => {
-                novarocks_connector_types::ConnectorReadRelationKind::MergeTable
-            }
-        };
-        let payload = ConnectorReadRelationPayload::new(
-            kind,
-            relation.relation().connector_payload().clone(),
-            relation.transaction().connector_payload().clone(),
-        );
-        validate_decoded_relation(self.owner(), relation, &payload)?;
-        self.decode_relation_payload(&payload, control)
-            .map_err(|error| wire_error(self.owner(), error))
-    }
-
     fn decode_column(
         &self,
         column: &ValidatedColumnHandle,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadColumnHandle, ConnectorReadCodecError> {
         self.decode_column_payload(column.connector_payload(), control)
-            .map_err(|error| wire_error(self.owner(), error))
-    }
-
-    fn decode_transaction(
-        &self,
-        transaction: &ValidatedTransactionHandle,
-        control: &dyn novarocks_scalar_types::PureCompileControl,
-    ) -> Result<ConnectorReadTransactionHandle, ConnectorReadCodecError> {
-        self.decode_transaction_payload(transaction.connector_payload(), control)
             .map_err(|error| wire_error(self.owner(), error))
     }
 
@@ -576,42 +397,6 @@ where
         )
         .map_err(|error| wire_error(self.owner(), error))
     }
-}
-
-fn validate_encoded_relation(
-    owner: &str,
-    payload: &ConnectorReadRelationPayload,
-) -> Result<(), ConnectorReadCodecError> {
-    let table = payload.table().header();
-    let view = payload.view().header();
-    if table.category() != novarocks_connector_types::ConnectorCodecCategory::ReadTable
-        || view.category() != novarocks_connector_types::ConnectorCodecCategory::ReadView
-        || table.connector_name() != view.connector_name()
-        || table.catalog() != view.catalog()
-    {
-        return Err(ConnectorReadCodecError::invalid(
-            owner,
-            FieldPath::root("catalog_table_handle"),
-            "connector relation payloads disagree on category or binding",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_decoded_relation(
-    owner: &str,
-    relation: &CatalogTableHandle,
-    payload: &ConnectorReadRelationPayload,
-) -> Result<(), ConnectorReadCodecError> {
-    validate_encoded_relation(owner, payload)?;
-    if relation.catalog_handle() != payload.table().header().catalog() {
-        return Err(ConnectorReadCodecError::invalid(
-            owner,
-            FieldPath::root("catalog_table_handle").field("catalog_handle"),
-            "public catalog handle does not match connector relation payloads",
-        ));
-    }
-    Ok(())
 }
 
 fn wire_error(owner: &str, error: ConnectorCodecError) -> ConnectorReadCodecError {
@@ -694,72 +479,6 @@ impl DecodedScheduledReadSplit {
 
     pub fn into_parts(self) -> (ReceivedScheduledSplit, ConnectorReadSplit) {
         (self.received, self.split)
-    }
-}
-
-/// Codec-only form of a frozen scan. Roles use this only at a protocol edge;
-/// after decoding they retain the SPI values rather than DTO-backed handles.
-#[derive(Clone, Debug)]
-pub struct DecodedConnectorReadScan {
-    relation: ConnectorReadRelation,
-    assignments: Vec<Assignment<ConnectorReadColumnHandle>>,
-    enforced_predicate: TupleDomain<ConnectorReadColumnHandle>,
-    unenforced_predicate: TupleDomain<ConnectorReadColumnHandle>,
-    remaining_expression: Option<novarocks_connector_types::ConnectorExpression>,
-}
-
-impl DecodedConnectorReadScan {
-    pub fn decode(
-        codec: &dyn ConnectorReadWireDecoder,
-        source: &ConnectorTableScanSource,
-        control: &dyn novarocks_scalar_types::PureCompileControl,
-    ) -> Result<Self, ConnectorReadCodecError> {
-        let relation = codec.decode_relation(source.table(), control)?;
-        let assignments = source
-            .assignments()
-            .iter()
-            .enumerate()
-            .map(|(index, assignment)| {
-                codec.decode_assignment(
-                    assignment.as_proto(),
-                    FieldPath::root("connector_table_scan_source")
-                        .field("assignments")
-                        .index(index),
-                    control,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
-            relation,
-            assignments,
-            enforced_predicate: codec
-                .decode_validated_tuple_domain(source.enforced_predicate(), control)?,
-            unenforced_predicate: codec
-                .decode_validated_tuple_domain(source.unenforced_predicate(), control)?,
-            remaining_expression: source.remaining_expression().cloned(),
-        })
-    }
-
-    pub const fn relation(&self) -> &ConnectorReadRelation {
-        &self.relation
-    }
-
-    pub fn assignments(&self) -> &[Assignment<ConnectorReadColumnHandle>] {
-        &self.assignments
-    }
-
-    pub const fn enforced_predicate(&self) -> &TupleDomain<ConnectorReadColumnHandle> {
-        &self.enforced_predicate
-    }
-
-    pub const fn unenforced_predicate(&self) -> &TupleDomain<ConnectorReadColumnHandle> {
-        &self.unenforced_predicate
-    }
-
-    pub const fn remaining_expression(
-        &self,
-    ) -> Option<&novarocks_connector_types::ConnectorExpression> {
-        self.remaining_expression.as_ref()
     }
 }
 

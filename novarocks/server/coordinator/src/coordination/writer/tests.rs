@@ -66,6 +66,7 @@ mod silence;
 pub(crate) mod split_bench;
 mod split_close;
 mod split_interrupt;
+mod split_order;
 mod split_sources;
 mod split_supply;
 mod split_targets;

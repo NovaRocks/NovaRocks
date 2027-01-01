@@ -503,37 +503,6 @@ impl RuntimeState {
         self.query_options.as_ref()
     }
 
-    pub(crate) fn runtime_filter_scan_wait_timeout(&self) -> Option<Duration> {
-        let opts = self.query_options.as_ref();
-        let scan_wait = opts
-            .and_then(|opts| opts.runtime_filter_scan_wait_time_ms)
-            .and_then(|v| (v >= 0).then_some(v));
-        let override_scan = self
-            .execution_runtime
-            .as_ref()
-            .and_then(|runtime| runtime.config().runtime_filter_scan_wait_time_ms_override)
-            .and_then(|v| (v >= 0).then_some(v));
-        let ms = override_scan.or(scan_wait)?;
-        Some(Duration::from_millis(ms as u64))
-    }
-
-    pub(crate) fn runtime_filter_wait_timeout(&self) -> Option<Duration> {
-        const DEFAULT_WAIT_TIMEOUT_MS: i64 = 1000;
-        let opts = self.query_options.as_ref();
-        let wait_timeout = opts
-            .and_then(|opts| opts.runtime_filter_wait_timeout_ms)
-            .and_then(|v| (v >= 0).then_some(v as i64));
-        let override_wait = self
-            .execution_runtime
-            .as_ref()
-            .and_then(|runtime| runtime.config().runtime_filter_wait_timeout_ms_override)
-            .and_then(|v| (v >= 0).then_some(v));
-        let ms = override_wait
-            .or(wait_timeout)
-            .unwrap_or(DEFAULT_WAIT_TIMEOUT_MS);
-        Some(Duration::from_millis(ms as u64))
-    }
-
     pub fn error_state(&self) -> std::sync::Arc<RuntimeErrorState> {
         std::sync::Arc::clone(&self.error_state)
     }
@@ -653,8 +622,6 @@ mod tests {
                     partitioning_buffer_bytes:
                         crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                     local_exchange_buffer_bytes: 1,
-                    runtime_filter_scan_wait_time_ms_override: None,
-                    runtime_filter_wait_timeout_ms_override: None,
                     sink_io_worker_threads: 1,
                     sink_io_max_blocking_threads: 1,
                 },

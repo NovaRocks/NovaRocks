@@ -69,7 +69,7 @@ SET SESSION enable_dynamic_filtering = off;
 
 -- query 13
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION novarocks_runtime_filter_scan_wait_time = -1;
+SET SESSION novarocks_global_runtime_filter_build_max_size = -1;
 
 -- query 14
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR

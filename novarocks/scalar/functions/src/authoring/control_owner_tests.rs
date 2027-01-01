@@ -29,7 +29,7 @@ use novarocks_scalar_types::{
 };
 use std::sync::Mutex;
 
-const NAMES: [&str; 3] = ["if", "coalesce", "ifnull"];
+const NAMES: [&str; 2] = ["if", "coalesce"];
 // Synthetic signature fixtures exercise private refinement and refusal injection.
 fn parts(name: &str) -> (ControlOperation, [Signature; 1], Nullability) {
     use crate::signature::TypeSpec::{Any, Boolean};
@@ -45,12 +45,6 @@ fn parts(name: &str) -> (ControlOperation, [Signature; 1], Nullability) {
             ControlOperation::If,
             Signature::new(vec![Boolean, Any("T"), Any("T")], Any("T")),
             Nullability::Branches,
-        ),
-        (
-            "ifnull",
-            ControlOperation::Coalesce,
-            Signature::new(vec![Any("T"), Any("T")], Any("T")),
-            Nullability::All,
         ),
         (
             "coalesce",
@@ -85,7 +79,6 @@ fn catalog() -> PureEngineFunctionCatalog {
         .seal_pure([
             record("if", "builtin.scalar/if/(bool,any<T>,any<T>)->any<T>"),
             record("coalesce", "builtin.scalar/coalesce/(any<T>...)->any<T>"),
-            record("ifnull", "builtin.scalar/ifnull/(any<T>,any<T>)->any<T>"),
         ])
         .unwrap()
 }

@@ -14,7 +14,7 @@ provenance:
   - "Trino 484, e2d50bb733e193607c44be84ad80ce2430ba1d01, TestWindow and single-node count probes"
 code-anchors:
   - "novarocks/sql/planner/src/analyzer/resolve_expr.rs (resolve_aggregate_function_call_with_order)"
-  - "novarocks/scalar/aggregate-functions/src/aggregate_distinct_key.rs (Bound::append)"
+  - "novarocks/scalar/functions/src/aggregate_distinct_key.rs (Bound::append)"
   - "novarocks/scalar/aggregate-functions/src/aggregate_window_distinct.rs (Distinct::update)"
   - "novarocks/scalar/aggregate-functions/src/aggregate_count_window/distinct.rs (Pending::schedule, Cursor::advance_frame)"
 ---

@@ -22,8 +22,7 @@
 //! optional diagnostic observer.
 
 use novarocks_execution::runtime_filter::{
-    ArtifactUnsupportedReason, LiveTerminal, LogicalVersion, RuntimeFilterBindingId,
-    UnavailableReason,
+    LiveTerminal, LogicalVersion, RuntimeFilterBindingId, UnavailableReason,
 };
 
 use super::{BackendAcceptStatus, BackendTransportFailOpenReason};
@@ -113,24 +112,6 @@ pub enum WorkerRuntimeFilterEvent {
         identity: BackendTransportEventIdentity,
         kind: BackendTransportEventKind,
         bytes: usize,
-    },
-    SubscriptionAcquired {
-        identity: BackendConsumerSubscriptionIdentity,
-        version: LogicalVersion,
-    },
-    SubscriptionTimedOut {
-        identity: BackendConsumerSubscriptionIdentity,
-    },
-    SubscriptionUnavailable {
-        identity: BackendConsumerSubscriptionIdentity,
-        reason: UnavailableReason,
-    },
-    SubscriptionUnsupported {
-        identity: BackendConsumerSubscriptionIdentity,
-        reason: ArtifactUnsupportedReason,
-    },
-    SubscriptionCancelled {
-        identity: BackendConsumerSubscriptionIdentity,
     },
     LiveSubscriptionUpdated {
         identity: BackendConsumerSubscriptionIdentity,

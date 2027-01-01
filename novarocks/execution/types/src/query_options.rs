@@ -29,8 +29,6 @@ pub struct QueryOptions {
     pub coordinator_task_concurrency: Option<i32>,
     pub query_memory_limit_per_node_bytes: Option<i64>,
     pub orc_use_column_names: bool,
-    pub runtime_filter_scan_wait_time_ms: Option<i64>,
-    pub runtime_filter_wait_timeout_ms: Option<i32>,
 
     pub enable_join_runtime_bitset_filter: Option<bool>,
     pub global_runtime_filter_build_max_size: Option<i64>,

@@ -37,7 +37,16 @@ ORDER BY x NULLS LAST;
 | 7 | true | false | true |
 | NULL | true | false | NULL |
 
-`BETWEEN` 包含上下两个端点。连续的日期区间常写 `d >= start_date AND d < next_start`，避免重复计算交界处。当前版本有一处限制，纯常量 `SELECT 4 BETWEEN 4 AND 7` 会返回 `GENERIC_INTERNAL_ERROR`。同一判断写成 `SELECT 4 >= 4 AND 4 <= 7` 得到 true。
+`BETWEEN` 包含上下两个端点。连续的日期区间常写 `d >= start_date AND d < next_start`，避免重复计算交界处。下界大于上界时，没有值满足条件。
+
+两个端点谁大谁小不确定时，写 `BETWEEN SYMMETRIC`。
+
+```sql
+SELECT 5 BETWEEN 9 AND 1, 5 BETWEEN SYMMETRIC 9 AND 1,
+       5 BETWEEN SYMMETRIC NULL AND 3;
+```
+
+结果依次为 false、true、NULL。`x BETWEEN SYMMETRIC a AND b` 相当于 `x BETWEEN a AND b OR x BETWEEN b AND a`，三个操作数各计算一次。第三项不知道另一个端点够不够大，所以是 NULL。`BETWEEN ASYMMETRIC` 与不写相同。
 
 普通比较 `9 = NULL`、`9 <> NULL` 都是 NULL。需要把两个空值看成相同时，用 `IS NOT DISTINCT FROM`。两个 NULL 互相比较时它返回 true。用作连接条件前注意两边的多行 NULL 也会互相匹配。
 
@@ -139,17 +148,11 @@ SELECT 7 / 0;
 
 `if(condition, yes, no)` 选择公共类型的一个分支。只有 TRUE 选择 yes。`if(NULL,1,2)` 得到 2。省略第三项时未命中返回 NULL，例如 `if(FALSE,7)`。两参数写法由语法处理，公开索引列出三参数重载。
 
-### `ifnull`
-
-<!-- doc:function -->
-
-`ifnull(x, replacement)` 在 x 为 NULL 时才求第二个值。`ifnull(NULL,5)` 得到 5，`ifnull(5,7/0)` 也得到 5。两个值需要可合并的结果类型。两项都缺失时仍为 NULL。
-
 ### `coalesce`
 
 <!-- doc:function -->
 
-`coalesce(x, …)` 依次选择首个非空值，全空时返回 NULL。`coalesce(CAST(NULL AS INTEGER), BIGINT '7')` 得到 BIGINT 的 7。过早补零会影响 [avg 的分母](../functions/aggregate.md)。
+`coalesce(x, …)` 至少接受两项，依次选择首个非空值，全空时返回 NULL。后面的值只在需要时计算，`coalesce(5, 7/0)` 得到 5。各项需要可合并的结果类型。`coalesce(CAST(NULL AS INTEGER), BIGINT '7')` 得到 BIGINT 的 7。过早补零会影响 [avg 的分母](../functions/aggregate.md)。
 
 ### `nullif`
 
@@ -178,9 +181,9 @@ SELECT 7 / 0;
 ### 一起验证
 
 ```sql
-SELECT IF(false,7/0,9), IF(NULL,1), ifnull(NULL,5), coalesce(1, 7/0), nullif(1,1);
+SELECT IF(false,7/0,9), IF(NULL,1), coalesce(NULL,5), coalesce(1, 7/0), nullif(1,1);
 SELECT greatest(1,3,2), least(1, NULL,3), greatest(NULL,1);
-SELECT TRY(ARRAY[1][0]), IFNULL(5,7/0), nullif(NULL,2), TRY(2147483647+1);
+SELECT TRY(ARRAY[1][0]), COALESCE(5,7/0), nullif(NULL,2), TRY(2147483647+1);
 ```
 
 第一条是 9、NULL、5、1、NULL。第二条是 3、NULL、NULL。第三条只有第二列得到 5，其余为 NULL。

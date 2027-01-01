@@ -15,10 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 use arrow::datatypes::{DataType, Field};
+use novarocks_functions::testkit::bundle_metadata;
 use novarocks_physical_plan::{
     Distribution, NodeKind, PhysicalPlan, RowMultiplicity, SetOperationKind, StagePlacementPolicy,
     ValueOrigin,
 };
+use novarocks_sql::analyze_error::AnalyzeErrorKind;
+use novarocks_sql::compiler::{SqlCompileControl, SqlCompileError};
+use novarocks_sql::testkit::NoCatalog;
 use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 
 /// The set operations of a plan, with the number of inputs and output columns.
@@ -70,6 +74,119 @@ fn all_keeps_every_input_column_and_groups_from_the_left() {
         ));
         assert_eq!(mixed.len(), 2);
         assert!(mixed.contains(&(all, 2, 1)) && mixed.contains(&(distinct, 2, 1)));
+    }
+}
+
+#[test]
+fn corresponding_aligns_one_operation_of_a_chain_by_name() {
+    let fields = [
+        Field::new("a", DataType::Int64, false),
+        Field::new("b", DataType::Boolean, false),
+    ];
+    let compile = |sql: &str| {
+        let compiled =
+            sql_source_with_declared_fields_in(crate::fixtures::without_builtins(), sql, &fields);
+        let port = compiled.plan().result_port().unwrap();
+        let output = port
+            .fields
+            .iter()
+            .map(|field| (field.name.to_string(), field.ty.data_type().clone()))
+            .collect::<Vec<_>>();
+        (output, set_nodes(compiled.plan()))
+    };
+    let both = [
+        ("a".to_string(), DataType::Int64),
+        ("b".to_string(), DataType::Boolean),
+    ];
+    // The two types have no common type, so a pairing by position cannot
+    // compile. The operations around the middle one still pair by position.
+    let (output, nodes) = compile(
+        "SELECT a, b FROM t UNION ALL SELECT a AS x, b AS y FROM t \
+         UNION ALL CORRESPONDING SELECT b, a AS extra, a FROM t \
+         UNION ALL SELECT a AS x, b AS y FROM t",
+    );
+    assert_eq!(output, both);
+    assert!(!nodes.is_empty());
+    assert!(
+        nodes
+            .iter()
+            .all(|(kind, _, width)| (*kind, *width) == (SetOperationKind::UnionAll, 2)),
+        "{nodes:?}"
+    );
+
+    let (output, nodes) = compile(
+        "SELECT a, b FROM t EXCEPT CORRESPONDING SELECT b, a AS extra, a FROM t \
+         UNION ALL SELECT a AS x, b AS y FROM t",
+    );
+    assert_eq!(output, both);
+    assert!(
+        nodes.contains(&(SetOperationKind::Except, 2, 2)),
+        "{nodes:?}"
+    );
+
+    // Each operation keeps only what its two sides share.
+    let (output, _) = compile(
+        "SELECT a, b, a AS c FROM t UNION CORRESPONDING SELECT b AS \"B\", a FROM t \
+         INTERSECT CORRESPONDING SELECT a, b, a AS c FROM t \
+         EXCEPT ALL CORRESPONDING SELECT a AS other, b FROM t",
+    );
+    assert_eq!(output, both[1..]);
+}
+
+#[test]
+fn corresponding_errors_point_at_the_set_operator() {
+    for (sql, kind, message) in [
+        (
+            "SELECT 1 AS a UNION CORRESPONDING SELECT 2 AS b",
+            AnalyzeErrorKind::MismatchedColumnAliases,
+            "No corresponding columns",
+        ),
+        // The repeated name does not have to be a shared one.
+        (
+            "SELECT 1 AS a, 2 AS \"A\", 3 AS b UNION CORRESPONDING SELECT 4 AS b",
+            AnalyzeErrorKind::AmbiguousName,
+            "Duplicate columns found when using CORRESPONDING in set operations: a",
+        ),
+        (
+            "SELECT 4 AS b UNION CORRESPONDING SELECT 1 AS a, 2 AS a, 3 AS b",
+            AnalyzeErrorKind::AmbiguousName,
+            "Duplicate columns found when using CORRESPONDING in set operations: a",
+        ),
+        (
+            "SELECT 1 AS a UNION CORRESPONDING SELECT 2 AS a, 3",
+            AnalyzeErrorKind::MissingColumnName,
+            "Anonymous columns are not allowed in set operations with CORRESPONDING",
+        ),
+        (
+            "SELECT x FROM missing UNION CORRESPONDING BY (x) SELECT 2 AS x",
+            AnalyzeErrorKind::UnsupportedExpression,
+            "CORRESPONDING with columns is unsupported",
+        ),
+    ] {
+        let error = analysis_error(sql);
+        assert_eq!(error.kind(), kind, "{sql}: {error}");
+        assert_eq!(error.message(), message, "{sql}");
+        let span = error.span().expect("the position of the operator");
+        assert_eq!(Some(span.start()), sql.find("UNION"), "{sql}");
+    }
+    let sql = "SELECT 1 AS a, 2 AS b UNION CORRESPONDING SELECT true AS b, 3 AS a";
+    let error = analysis_error(sql);
+    assert_eq!(error.kind(), AnalyzeErrorKind::TypeMismatch, "{error}");
+    let span = error.span().expect("the position of the operator");
+    assert_eq!(Some(span.start()), sql.find("UNION"));
+}
+
+fn analysis_error(sql: &str) -> novarocks_sql::analyze_error::AnalyzeError {
+    let result = crate::fixtures::analyze_query(
+        novarocks_sql_parser::parser::parse_query(sql).unwrap(),
+        &NoCatalog,
+        &bundle_metadata(&[&crate::fixtures::authors::Value]),
+        SqlCompileControl::unbounded(),
+    );
+    match result {
+        Err(SqlCompileError::Analyze(error)) => error,
+        Err(error) => panic!("{sql}: expected an analysis error, got {error:?}"),
+        Ok(_) => panic!("{sql}: query reached analysis success"),
     }
 }
 
