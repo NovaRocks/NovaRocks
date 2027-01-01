@@ -24,6 +24,7 @@ mod catalog;
 pub mod domain;
 mod file_io;
 mod history;
+pub mod hms;
 mod options;
 mod pages;
 mod pushdown;

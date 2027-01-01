@@ -51,6 +51,7 @@ impl Catalog {
             ));
         }
         request.original_operation_control().check_active()?;
+        if installation.metastore().is_some(){return Err(Error::new(Kind::Unsupported,"Paimon HMS discovery is not installed"))}
         Ok(Session {
             root: installation.warehouse().uri().to_owned(),
             io: installation.open(request.clone(), None)?,

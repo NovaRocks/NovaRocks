@@ -35,10 +35,15 @@ pub struct Storage {
     warehouse: Warehouse,
     endpoint: ObjectStoreEndpointConfig,
     secrets: ObjectStoreSecretMaterial,
+    hms: Option<crate::hms::config::Discovery>,
     cache: bool,
 }
 
 impl Storage {
+    pub fn with_metastore(mut self, catalog:crate::hms::config::Discovery)->Self{
+        self.hms=Some(catalog);
+        self
+    }
     pub fn new(
         warehouse: &str,
         endpoint: &str,
@@ -55,6 +60,7 @@ impl Storage {
         }
         Ok(Self {
             warehouse: Warehouse::parse(warehouse)?,
+            hms:None,
             endpoint: ObjectStoreEndpointConfig {
                 endpoint: novarocks_fs::normalize_s3_endpoint(endpoint)?,
                 protocol: ObjectStoreProtocol::S3,
@@ -94,6 +100,9 @@ pub struct Installation {
 }
 
 impl Installation {
+    pub(crate) fn metastore(&self)->Option<&Arc<novarocks_hive_metastore::Client>>{
+        self.storage.hms.as_ref().map(|service|&service.client)
+    }
     pub(crate) fn dependency(
         &self,
     ) -> Result<novarocks_resource_api::SharedDependency, ConnectorError> {
