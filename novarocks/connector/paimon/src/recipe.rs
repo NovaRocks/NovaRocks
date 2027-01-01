@@ -90,9 +90,7 @@ impl Recipe {
                 .options()
                 .get("path")
                 .is_some_and(|p| p != &self.location)
-            || !self
-                .location
-                .ends_with(&format!("/{}.db/{}", self.database, self.name))
+            || crate::file_io::Warehouse::parse(&self.location).is_err()
         {
             return Err(invalid());
         }
@@ -218,9 +216,14 @@ impl PaimonReadView {
     }
     pub(crate) fn table(&self, install: &Installation, io: &ManagedIo) -> Result<Table, Error> {
         let r = &self.recipe;
-        if !r.matches(install.handle())
-            || install.warehouse().relative(&r.location)? != format!("{}.db/{}", r.database, r.name)
-        {
+        let root = install.warehouse();
+        let allowed = if install.metastore().is_some() {
+            crate::hms::discovery::authorized(root, &r.location)?;
+            true
+        } else {
+            root.relative(&r.location)? == format!("{}.db/{}", r.database, r.name)
+        };
+        if !r.matches(install.handle()) || !allowed {
             return Err(Error::new(
                 Kind::PermissionDenied,
                 "Paimon scan belongs to another catalog",

@@ -141,3 +141,30 @@ tag `before_rename`. Every publication checks the tag against its snapshot and
 records the numeric ID, schema ID and UTC millisecond instant in
 `formats.json` under `history`. Use the schema-stage publication for
 historical queries. Rebuild older publications that lack this receipt.
+
+## Explicit Hive Metastore comparison
+
+Use the generated Hive and MinIO environment described in
+[the HMS protocol instructions](../iceberg-hive/README.md), including the
+4.0.1 service and offline build image. The helper starts an isolated service.
+Spark writes four disjoint tables. A fixture-only Hive administrator registers
+the locations using the standard Paimon class names and reads the descriptors
+back. This tests independent registration. Automatic registration by a
+production HMS writer needs separate coverage.
+
+```bash
+base=$(mktemp -d)
+args=(--env-file "$NOVA_ENV_REST_ENV_FILE" --run-dir "$base/service")
+python3 docker/paimon-read/hms_fixture.py prepare "${args[@]}"
+export NOVAROCKS_PAIMON_HMS_MANIFEST="$base/service/manifest.json"
+python3 docker/paimon-read/hms_fixture.py verify "${args[@]}"
+# Run connector/paimon-hms with the same access and secret key inputs.
+# For a separate live query, issue redirect only after capturing its input.
+# python3 docker/paimon-read/hms_fixture.py redirect "${args[@]}"
+python3 docker/paimon-read/hms_fixture.py cleanup "${args[@]}"
+```
+
+Retire the service even after failure. The owner is recorded before startup.
+Cleanup verifies the original environment, service owner and object inventory.
+The named catalog points at the Filesystem control table. Redirect installs a
+different table with matching field IDs and snapshot number without moving files.

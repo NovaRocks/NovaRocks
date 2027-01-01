@@ -155,10 +155,16 @@ impl Session {
                 "Paimon system reads require bounded SDK materialization and metadata column authorization",
             ));
         }
-        let location = self.location(&identity)?;
+        let location = self.location(&identity).await?;
         let manager = SchemaManager::new(self.io.sdk().clone(), location.clone());
         let ids = manager.list_all_ids().await.map_err(sdk_error)?;
         let Some((&first, &last)) = ids.first().zip(ids.last()) else {
+            if self.registration.is_some() {
+                return Err(Error::new(
+                    Kind::CorruptData,
+                    "registered Paimon table has no schema at its authorized location",
+                ));
+            }
             return Err(Error::new(Kind::NotFound, "Paimon table does not exist"));
         };
         let schema = manager.schema(last).await.map_err(sdk_error)?;

@@ -40,6 +40,7 @@ testkit = []
 arrow.workspace = true
 async-trait.workspace = true
 novarocks-fs.workspace = true
+novarocks-hive-metastore.workspace = true
 opendal.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

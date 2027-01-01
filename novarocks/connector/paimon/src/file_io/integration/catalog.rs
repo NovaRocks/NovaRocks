@@ -102,7 +102,7 @@ fn list(path: &str, stage: usize) -> String {
     xml
 }
 
-fn response(raw: &str, stage: usize) -> String {
+pub(super) fn response(raw: &str, stage: usize) -> String {
     let head = raw.starts_with("head ");
     assert!(head || raw.starts_with("get "));
     let path = raw

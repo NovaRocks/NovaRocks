@@ -40,6 +40,7 @@ use novarocks_iceberg::catalog_config::{
     IcebergCachePolicy, IcebergCatalogConfiguration, IcebergCatalogKind,
     PreparedIcebergRestDeployment,
 };
+use novarocks_paimon::hms::config as hms;
 use novarocks_paimon::role_binding::{PausedPaimonDeployment, prepare_paused_paimon_deployment};
 use novarocks_scalar_types::CanonicalFactWriter;
 use novarocks_storage_deployment::S3Deployment;
@@ -649,7 +650,9 @@ fn freeze_paimon(
             super::references::ReferenceShape::Whole => ReferenceUse::Whole,
             super::references::ReferenceShape::Mixed => ReferenceUse::Mixed,
         };
-        let sensitive = shape != ReferenceUse::Literal || is_paimon_secret(key);
+        let sensitive = shape != ReferenceUse::Literal
+            || is_paimon_secret(key)
+            || matches!(key.as_str(), hms::USER | hms::URI);
         reports.push(catalog_property_report(
             registry,
             CatalogObservation {
@@ -672,10 +675,7 @@ fn freeze_paimon(
             },
         ));
     }
-    prepare_paused_paimon_deployment(
-        values.get("paimon.catalog.type").map(String::as_str),
-        values.get("warehouse").map(String::as_str),
-    )?;
+    hms::validate(&values).map_err(anyhow::Error::msg)?;
     if !projection_only(&values) {
         for key in [
             "fs.s3.enabled",
@@ -732,15 +732,16 @@ fn prepare_paimon(
     namespaces: &EnvNamespaces,
     lookup: &mut impl FnMut(&str) -> Option<OsString>,
 ) -> Result<PreparedRoleCatalog> {
-    let mut configuration = prepare_paused_paimon_deployment(
-        values.get("paimon.catalog.type").map(String::as_str),
-        values.get("warehouse").map(String::as_str),
-    )?;
     let mut fact = CanonicalFactWriter::new("novarocks.catalog.static.paimon", 2);
-    fact.text("filesystem");
-    if projection_only(&values) {
+    fact.text(&values["paimon.catalog.type"]);
+    let configuration = if projection_only(&values) {
+        let projection = prepare_paused_paimon_deployment(
+            Some(&values["paimon.catalog.type"]),
+            Some(&values["warehouse"]),
+        )?;
         fact.text("projection");
-        fact.text(configuration.warehouse());
+        fact.text(projection.warehouse());
+        projection
     } else {
         for (key, value) in &mut values {
             if !is_paimon_secret(key) {
@@ -778,8 +779,19 @@ fn prepare_paimon(
         fact.text(&values["s3.region"]);
         fact.u32(u32::from(path_style));
         fact.u32(u32::from(cache));
-        configuration = configuration.with_storage(storage);
-    }
+        let storage = match hms::Discovery::from_properties(&values).map_err(anyhow::Error::msg)? {
+            None => storage,
+            Some(service) => {
+                fact.text(service.endpoint());
+                fact.u32(u32::from(service.namespace().is_some()));
+                if let Some(name) = service.namespace() {
+                    fact.text(name);
+                }
+                storage.with_metastore(service)
+            }
+        };
+        PausedPaimonDeployment::from_storage(storage)
+    };
     let handle = CatalogHandle::new(
         name,
         CatalogVersion::from_bytes(Sha256::digest(fact.finish()).into()),
