@@ -25,8 +25,7 @@ use novarocks_config_declaration::{
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
     CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogProperties, ConnectorError,
-    ConnectorErrorKind, ConnectorName,
-    ConnectorScanHandle, ConnectorTableHandle,
+    ConnectorErrorKind, ConnectorName, ConnectorScanHandle, ConnectorTableHandle,
     LocalConnectorBinding, LocalConnectorBindingEpoch,
 };
 use std::sync::Arc;
@@ -215,15 +214,18 @@ impl ConnectorCatalogControlFactory for PaimonControlRoleBindingFactory {
             let catalog_properties = properties.as_catalog_properties().clone();
             validate_role_properties(&catalog_properties, catalogs.as_deref())?;
             let descriptor = descriptor(catalog_properties.handle());
-            let incarnation = LocalConnectorBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes());
+            let incarnation =
+                LocalConnectorBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes());
             let generic = Arc::new(PaimonGenericControl {
                 key: novarocks_connector_types::LocalConnectorBindingKey {
                     catalog_name: descriptor.catalog_name.clone(),
                     incarnation,
                 },
-                installation: catalogs.as_ref()
+                installation: catalogs
+                    .as_ref()
                     .and_then(|map| map.get(catalog_properties.handle()))
-                    .and_then(PausedPaimonDeployment::installation).cloned(),
+                    .and_then(PausedPaimonDeployment::installation)
+                    .cloned(),
             });
             let control = ConnectorControlBinding::try_new(
                 descriptor,
@@ -418,7 +420,8 @@ fn invalid_definition(detail: impl AsRef<str>) -> ConnectorMaterializationError 
 mod suspension_tests {
     use super::*;
     use novarocks_connector_types::{
-        CatalogProperty, CatalogVersion, ConnectorScanSelection, ConnectorTableObjectSelector, ConnectorNamespaceIdentity, ConnectorReadSelector, ConnectorTableIdentity,
+        CatalogProperty, CatalogVersion, ConnectorNamespaceIdentity, ConnectorReadSelector,
+        ConnectorScanSelection, ConnectorTableIdentity, ConnectorTableObjectSelector,
     };
     use std::num::NonZeroUsize;
     use std::time::{Duration, Instant};

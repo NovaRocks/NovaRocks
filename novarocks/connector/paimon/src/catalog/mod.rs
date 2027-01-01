@@ -18,10 +18,10 @@
 //! Role-local filesystem discovery. Never construct an independent SDK catalog.
 use crate::access::{Installation, ManagedIo};
 use crate::role_binding::suspended;
-use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_connector_types::{
-    CatalogName, ConnectorError as Error, ConnectorErrorKind as Kind,
-    ConnectorTableIdentity, LocalConnectorBindingKey,
+    CatalogName, ConnectorError as Error, ConnectorErrorKind as Kind, ConnectorTableIdentity,
+    LocalConnectorBindingKey,
 };
 use std::sync::Arc;
 
@@ -45,7 +45,10 @@ impl Catalog {
     fn session(&self, name: &CatalogName, request: &ConnectorRequestContext) -> Result<Session> {
         let installation = self.installation.as_ref().ok_or_else(suspended)?;
         if name != &self.key.catalog_name || request.access_identity().is_none() {
-            return Err(Error::new(Kind::PermissionDenied, "unauthorized Paimon catalog request"));
+            return Err(Error::new(
+                Kind::PermissionDenied,
+                "unauthorized Paimon catalog request",
+            ));
         }
         request.original_operation_control().check_active()?;
         Ok(Session {
@@ -58,14 +61,16 @@ impl Catalog {
 // Reject aliases, SDK branch/system-table syntax and encoded path separators
 // before constructing a URI. Listing never turns an untrusted key into a path.
 fn ordinary(name: &str) -> bool {
-    !name.is_empty() && name.trim() == name
+    !name.is_empty()
+        && name.trim() == name
         && !name.contains(['/', '\\', '%', '?', '#', '$', '@', '.', ':'])
         && !name.chars().any(char::is_control)
 }
 
 fn component(name: &str) -> Result<&str> {
-    ordinary(name).then_some(name).ok_or_else(||
-        Error::new(Kind::Unsupported, "expected an ordinary Paimon identifier"))
+    ordinary(name)
+        .then_some(name)
+        .ok_or_else(|| Error::new(Kind::Unsupported, "expected an ordinary Paimon identifier"))
 }
 
 impl Session {
@@ -74,7 +79,11 @@ impl Session {
     }
 
     fn location(&self, table: &ConnectorTableIdentity) -> Result<String> {
-        Ok(format!("{}/{}", self.database(&table.namespace)?, component(&table.table)?))
+        Ok(format!(
+            "{}/{}",
+            self.database(&table.namespace)?,
+            component(&table.table)?
+        ))
     }
 }
 
@@ -84,7 +93,10 @@ mod tests {
 
     #[test]
     fn only_literal_single_components_can_name_objects() {
-        for bad in ["", "..", "../bad", "a%2fb", "a/b", "a\\b", "x$files", "t@dev", " s", "s?", "x#y", "t\n"] {
+        for bad in [
+            "", "..", "../bad", "a%2fb", "a/b", "a\\b", "x$files", "t@dev", " s", "s?", "x#y",
+            "t\n",
+        ] {
             assert!(component(bad).is_err());
         }
         assert_eq!(component("append_rename").unwrap(), "append_rename");

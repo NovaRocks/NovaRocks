@@ -23,7 +23,8 @@ use paimon::table::SchemaManager;
 use std::collections::BTreeSet;
 
 fn child<'a>(root: &str, path: &'a str) -> Result<&'a str> {
-    path.strip_prefix(root).and_then(|tail| tail.strip_prefix('/'))
+    path.strip_prefix(root)
+        .and_then(|tail| tail.strip_prefix('/'))
         .and_then(|tail| tail.strip_suffix('/'))
         .filter(|tail| !tail.is_empty() && !tail.contains('/'))
         .ok_or_else(|| Error::new(Kind::PermissionDenied, "invalid Paimon directory listing"))
@@ -73,9 +74,17 @@ mod tests {
     #[test]
     fn listings_are_exactly_one_level_below_the_requested_parent() {
         let root = "s3://bucket/root";
-        assert_eq!(child(root,"s3://bucket/root/db.db/").unwrap(), "db.db");
-        for path in ["s3://bucket/root2/db.db/", "s3://bucket/root//", "s3://bucket/root/db.db/t/", "s3://bucket/root/db.db"] {
-            assert_eq!(child(root,path).unwrap_err().kind(),Kind::PermissionDenied);
+        assert_eq!(child(root, "s3://bucket/root/db.db/").unwrap(), "db.db");
+        for path in [
+            "s3://bucket/root2/db.db/",
+            "s3://bucket/root//",
+            "s3://bucket/root/db.db/t/",
+            "s3://bucket/root/db.db",
+        ] {
+            assert_eq!(
+                child(root, path).unwrap_err().kind(),
+                Kind::PermissionDenied
+            );
         }
     }
 }

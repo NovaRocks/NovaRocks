@@ -87,6 +87,7 @@ const FIXTURE_PROCESS_POLL: Duration = Duration::from_millis(20);
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
+        Box::new(PaimonCatalogDiscovery),
         Box::new(PaimonReadData::default()),
         Box::new(PaimonSnapshotAndSchema::default()),
         Box::new(PaimonMergeFilterCorrectness),
@@ -94,6 +95,58 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(PaimonUnsupportedAndBinding),
         Box::new(IcebergPaimonRead::default()),
     ]
+}
+
+struct PaimonCatalogDiscovery;
+
+fn discovery_input() -> Result<(Fixture, &'static str)> {
+    let input = FIXTURE_MANIFEST_INPUT.read()?;
+    let manifest: Value = serde_json::from_slice(&fs::read(&input)?)?;
+    let (stage, column) = match manifest["last_stage"].as_str() {
+        Some("compacted") => ("compacted","old_name"),
+        Some("schema") => ("schema","name"),
+        _ => bail!("Paimon discovery requires a compacted or schema publication"),
+    };
+    let fixture = load_fixture(Path::new(&input),stage)?;
+    verify_fixture(&fixture.root)?;
+    Ok((fixture,column))
+}
+
+impl Scenario for PaimonCatalogDiscovery {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("paimon")
+    }
+    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(super::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PublishedDataset)
+            .with_heavy(PREPARED_DATASET)
+            .with_environment(&SHARED_PAIMON_INPUTS)
+    }
+    fn name(&self) -> &'static str {"connector/paimon-catalog-discovery"}
+    fn is_explicit_stage(&self) -> bool {true}
+    fn launch_config(&self, root:&Path) -> Result<ScenarioLaunchConfig> {
+        paimon_launch_config(root,"paimon_catalog",&discovery_input()?.0,None)
+    }
+    fn run(&self, context:&mut ScenarioContext) -> Result<()> {
+        require_three_backends(context)?;
+        let (_, column) = discovery_input()?;
+        let mut session = connect(context,"open Paimon discovery session")?;
+        for (sql,expected) in [("SHOW SCHEMAS FROM paimon_catalog","fixture"),
+            ("SHOW TABLES FROM paimon_catalog.fixture","append_rename")] {
+            let rows = session.execute(sql)?.rows;
+            ensure!(rows.iter().any(|row| matches!(row.first(),Some(TrinoValue::Text(name)) if name == expected)),
+                "missing expected Paimon metadata in {sql}");
+        }
+        let rows = session.execute("DESCRIBE paimon_catalog.fixture.append_rename")?.rows;
+        let names = rows.iter().map(|row|match row.first() {
+            Some(TrinoValue::Text(name)) => Ok(name.as_str()),
+            _ => bail!("DESCRIBE has no column name"),
+        }).collect::<Result<Vec<_>>>()?;
+        ensure!(names == ["id",column], "wrong Paimon field order or rename");
+        expect_error_any(session.execute("SELECT id FROM paimon_catalog.fixture.append_rename"),
+            &["suspended","no distributed read capability","no active read binding"], "Paimon data scan before reader admission")
+    }
 }
 
 #[derive(Default)]
@@ -1237,8 +1290,7 @@ fn selected_rows<T>(
 
 type QueryActor = ScanActor<Vec<i64>>;
 
-/// Catalog source retained for the paused Paimon test scenarios. Connector
-/// support and these scenarios must be restored together.
+/// Both roles resolve their own storage references from the static declaration.
 pub(super) fn dormant_paimon_catalog(
     name: &str,
     warehouse: &str,
@@ -1255,9 +1307,10 @@ pub(super) fn dormant_paimon_catalog(
             ("warehouse".into(), warehouse.into()),
             ("s3.endpoint".into(), endpoint.into()),
             ("s3.region".into(), region.into()),
-            ("s3.path.style.access".into(), "true".into()),
-            ("s3.access-key".into(), format!("${{ENV:{access_key_env}}}")),
-            ("s3.secret-key".into(), format!("${{ENV:{secret_key_env}}}")),
+            ("fs.s3.enabled".into(), "true".into()),
+            ("s3.path-style-access".into(), "true".into()),
+            ("s3.aws-access-key".into(), format!("${{ENV:{access_key_env}}}")),
+            ("s3.aws-secret-key".into(), format!("${{ENV:{secret_key_env}}}")),
         ]),
         extension: None,
         trino_compatible: false,
@@ -1330,8 +1383,9 @@ fn load_fixture(path: &Path, expected_stage: &str) -> Result<Fixture> {
     let value: Value = serde_json::from_str(&raw)
         .with_context(|| format!("decode Paimon fixture manifest {}", path.display()))?;
     ensure!(
-        value.get("fixture_kind").and_then(Value::as_str) == Some(FIXTURE_KIND),
-        "{} is not a PAI-1 fixture manifest",
+        value.get("fixture_kind").and_then(Value::as_str) == Some(FIXTURE_KIND)
+        && value.get("publication_version").and_then(Value::as_u64) == Some(2),
+        "{} is not a Paimon publication v2",
         path.display()
     );
     ensure!(
@@ -1368,8 +1422,8 @@ fn load_fixture(path: &Path, expected_stage: &str) -> Result<Fixture> {
         metadata_binding
             .get("consumer_role")
             .and_then(Value::as_str)
-            == Some("coordinator"),
-        "Paimon metadata credential binding is not coordinator-owned"
+            == Some("frontend"),
+        "Paimon metadata credential binding is not frontend-owned"
     );
     ensure!(
         data_binding.get("consumer_role").and_then(Value::as_str) == Some("backend"),
@@ -1911,8 +1965,8 @@ mod tests {
         .unwrap();
         assert!(backend.contains("connector.name=paimon"));
         assert!(backend.lines().any(|line| line.starts_with("warehouse=")));
-        assert!(backend.contains(r"s3.access-key=${ENV\:AWS_S3_ACCESS_KEY_ID}"));
-        assert!(backend.contains(r"s3.secret-key=${ENV\:AWS_S3_SECRET_ACCESS_KEY}"));
+        assert!(backend.contains(r"s3.aws-access-key=${ENV\:AWS_S3_ACCESS_KEY_ID}"));
+        assert!(backend.contains(r"s3.aws-secret-key=${ENV\:AWS_S3_SECRET_ACCESS_KEY}"));
         assert!(!backend.contains("test-access"));
         assert!(!backend.contains("test-secret"));
         assert_eq!(
