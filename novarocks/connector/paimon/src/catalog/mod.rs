@@ -25,6 +25,8 @@ use novarocks_connector_types::{
 };
 use std::sync::Arc;
 
+mod filesystem;
+
 type Result<T> = std::result::Result<T, Error>;
 
 pub(crate) struct Catalog {
