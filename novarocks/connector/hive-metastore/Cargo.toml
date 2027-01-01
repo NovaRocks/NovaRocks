@@ -11,12 +11,26 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-config-value.workspace = true
 novarocks-connector-api.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-resource-api.workspace = true
+pem.workspace = true
+pkcs8 = { workspace = true, features = ["encryption"] }
+rand.workspace = true
+rustls = { workspace = true, features = ["tls12", "ring"] }
+tokio-rustls.workspace = true
+url.workspace = true
 thrift = "=0.25.0"
 tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
+x509-parser.workspace = true
+
+[dev-dependencies]
+pkcs8 = { workspace = true, features = ["getrandom"] }
+rcgen.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

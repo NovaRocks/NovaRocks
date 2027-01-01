@@ -26,8 +26,8 @@ use novarocks_iceberg::catalog_config::declarations::{
     REST_SECURITY, S3_ENABLED, STORAGE_PROTOCOL,
 };
 use novarocks_iceberg::catalog_config::{
-    IcebergCacheConfig, IcebergCachePolicy, IcebergCatalogDefinitionValue, IcebergCatalogReference,
-    IcebergCatalogTemplateSegment, IcebergEcsStorageScopes, IcebergRestCredentialOrigins,
+    EcsStorageScopes, IcebergCacheConfig, IcebergCachePolicy, IcebergCatalogDefinitionValue,
+    IcebergCatalogReference, IcebergCatalogTemplateSegment, IcebergRestCredentialOrigins,
     IcebergSensitiveTemplateSegment, REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY,
     static_iceberg_catalog_version,
 };
@@ -48,7 +48,7 @@ pub use local::IcebergRoleInputs;
 pub struct PreparedIcebergDeclaration {
     handle: CatalogHandle,
     properties: BTreeMap<String, DeclaredProperty>,
-    ecs_scopes: Option<IcebergEcsStorageScopes>,
+    ecs_scopes: Option<EcsStorageScopes>,
     credential_origins: IcebergRestCredentialOrigins,
 }
 
@@ -57,7 +57,7 @@ impl PreparedIcebergDeclaration {
         &self.handle
     }
 
-    pub fn ecs_scopes(&self) -> Option<&IcebergEcsStorageScopes> {
+    pub fn ecs_scopes(&self) -> Option<&EcsStorageScopes> {
         self.ecs_scopes.as_ref()
     }
 
@@ -299,7 +299,7 @@ fn public_key<'a>(registry: &'a DeclarationRegistry, spelling: &'a str) -> Resul
 
 fn freeze_version(
     properties: &BTreeMap<String, DeclaredProperty>,
-    scopes: Option<&IcebergEcsStorageScopes>,
+    scopes: Option<&EcsStorageScopes>,
     origins: &IcebergRestCredentialOrigins,
 ) -> Result<novarocks_connector_types::CatalogVersion> {
     let mut definition = BTreeMap::new();

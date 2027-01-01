@@ -17,7 +17,8 @@
 
 //! Static role definition. Client construction performs no network I/O.
 use novarocks_hive_metastore::Client;
-use std::{collections::BTreeMap, sync::Arc};
+use novarocks_resource_api::ThriftServiceOrigin;
+use std::collections::BTreeMap;
 
 pub const URI: &str = "hive.metastore.uri";
 pub const NAMESPACE: &str = "hive.metastore.thrift.catalog-name";
@@ -38,7 +39,8 @@ pub fn validate(values: &BTreeMap<String, String>) -> Result<(), &'static str> {
 }
 
 pub struct Discovery {
-    pub(crate) client: Arc<Client>,
+    pub(super) client: Client,
+    pub(super) origin: ThriftServiceOrigin,
     namespace: Option<String>,
 }
 
@@ -46,7 +48,7 @@ impl Discovery {
     /// Canonical endpoint and explicit namespace participate in the generation.
     /// The local service user never crosses the role boundary.
     pub fn endpoint(&self) -> &str {
-        self.client.endpoint().as_str()
+        self.origin.as_str()
     }
     pub fn namespace(&self) -> Option<&str> {
         self.namespace.as_deref()
@@ -65,20 +67,30 @@ impl Discovery {
             .filter(|a| !a.contains([',', '+', ';']))
             .ok_or(invalid)?;
         let namespace = values.get(NAMESPACE).cloned();
-        let user = values.get(USER).cloned();
+        let user = values.get(USER).map(String::as_str);
         if namespace.as_deref().is_some_and(|s| {
             !crate::catalog::ordinary(s)
                 || s.contains(['*', '|'])
                 || s.contains(char::is_whitespace)
         }) || user
-            .as_deref()
             .is_some_and(|s| s.is_empty() || s.trim() != s || s.chars().any(char::is_control))
         {
             return Err(invalid);
         }
-        let client = Client::new(address, namespace.clone(), user).map_err(|_| invalid)?;
+        // Use the same single origin for admission, catalog identity and transport.
+        let origin = ThriftServiceOrigin::from_selected_address(address).map_err(|_| invalid)?;
+        let client = Client::from_properties(|key| match key {
+            URI => Some(origin.as_str()),
+            NAMESPACE => namespace.as_deref(),
+            USER => user,
+            // Paimon discovery keeps one attempt per method.
+            "hive.metastore.thrift.client.max-retries" => Some("0"),
+            _ => None,
+        })
+        .map_err(|_| invalid)?;
         Ok(Some(Self {
-            client: Arc::new(client),
+            client,
+            origin,
             namespace,
         }))
     }
@@ -110,9 +122,16 @@ mod tests {
         v.insert(URI.into(), "thrift://[::1]:9083".into());
         let d = Discovery::from_properties(&v).unwrap().unwrap();
         assert_eq!(d.namespace(), None);
+        assert_eq!(d.endpoint(), "thrift://[::1]:9083");
+        v.insert(URI.into(), "thrift://HMS.Example:9083".into());
         v.insert(NAMESPACE.into(), "eu".into());
         let d = Discovery::from_properties(&v).unwrap().unwrap();
         assert_eq!(d.namespace(), Some("eu"));
+        assert_eq!(d.endpoint(), "thrift://hms.example:9083");
+        assert_eq!(
+            crate::hms::discovery::Directory::endpoint(&d).as_str(),
+            d.endpoint()
+        );
         v.insert(NAMESPACE.into(), "eu#default".into());
         assert!(Discovery::from_properties(&v).is_err());
         v.insert("paimon.catalog.type".into(), "filesystem".into());
