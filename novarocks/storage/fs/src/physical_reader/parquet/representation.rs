@@ -172,6 +172,38 @@ pub(super) fn decoder_layout(
     })
 }
 
+/// Raw readers consume only the selected level streams and dense physical
+/// values. In particular, an INT96 is still twelve bytes at this boundary.
+pub(super) fn leaf_batch_rows(
+    metadata: &ParquetMetaData,
+    groups: &[usize],
+    leaves: &[usize],
+    sizing: ReaderSizing,
+) -> usize {
+    use parquet::basic::Type as Physical;
+    let schema = metadata.file_metadata().schema_descr();
+    let widths = leaves
+        .iter()
+        .map(|&index| {
+            let leaf = schema.column(index);
+            let width = match leaf.physical_type() {
+                Physical::BOOLEAN => ColumnWidth::Bits(1),
+                Physical::INT32 | Physical::FLOAT => ColumnWidth::Bits(32),
+                Physical::INT64 | Physical::DOUBLE => ColumnWidth::Bits(64),
+                Physical::INT96 => ColumnWidth::Bits(96),
+                Physical::BYTE_ARRAY | Physical::FIXED_LEN_BYTE_ARRAY => {
+                    ColumnWidth::BytesWithBacking {
+                        descriptor_bytes: size_of::<parquet::data_type::ByteArray>() as u64,
+                        backing: BackingEstimate::Plain,
+                    }
+                }
+            };
+            (index, width)
+        })
+        .collect::<Vec<_>>();
+    decoder_batch_rows(sizing, estimate_row_bits(metadata, groups, &widths))
+}
+
 fn decoder_batch_rows(sizing: ReaderSizing, row_bits: Option<u128>) -> usize {
     let max_rows = sizing.max_read_rows.get();
     match row_bits {

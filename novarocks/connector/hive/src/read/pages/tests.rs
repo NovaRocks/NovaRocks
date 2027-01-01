@@ -298,3 +298,58 @@ fn exact_name_wins_and_missing_columns_retain_the_target_layout() {
     .unwrap();
     assert_eq!(positional.leaves, [1]);
 }
+
+#[test]
+fn nested_names_are_rebound_per_footer_even_with_positional_roots() {
+    let field = |paths| FieldRead {
+        ordinal: 0,
+        name: "customer".into(),
+        paths,
+        ty: PhysicalType::File(
+            HiveType::parse(
+                "struct<id:bigint,location:struct<city:string,region:string>>",
+                "MILLISECONDS",
+            )
+            .unwrap()
+            .unwrap(),
+        ),
+    };
+    for (message, id, city, region) in [
+        (
+            "message t {optional group old {optional boolean ID; optional group Location {optional binary REGION;optional binary city;} optional int64 id;}}",
+            3,
+            2,
+            1,
+        ),
+        (
+            "message t {optional group old {optional int32 ID;optional group location {optional binary CITY;optional binary region;}}}",
+            0,
+            1,
+            2,
+        ),
+    ] {
+        let schema = SchemaDescriptor::new(Arc::new(
+            parquet::schema::parser::parse_message_type(message).unwrap(),
+        ));
+        let selected = |columns: &[FieldRead]| {
+            Projection::bind(
+                &schema,
+                Requested {
+                    by_name: false,
+                    ..requested(columns)
+                },
+            )
+            .unwrap()
+            .leaves
+        };
+        let narrow = field(vec![vec![1, 0]]);
+        assert_eq!(selected(&[narrow.clone(), narrow.clone()]), [city]);
+        assert_eq!(selected(&[field(vec![vec![0]])]), [id]);
+        let mut siblings = vec![city, region];
+        siblings.sort_unstable();
+        assert_eq!(selected(&[narrow, field(vec![vec![1]])]), siblings);
+        let mut all = vec![id, city, region];
+        all.sort_unstable();
+        assert_eq!(selected(&[field(vec![])]), all);
+    }
+}
