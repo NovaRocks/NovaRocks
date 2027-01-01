@@ -953,6 +953,100 @@ fn cache_manager_preview_reports_local_choices_capacity_and_automatic_memory() {
     }
 }
 
+const PAIMON_S3: &str = "connector.name=paimon
+paimon.catalog.type=filesystem
+warehouse=${ENV:WAREHOUSE}
+fs.s3.enabled=true
+s3.endpoint=https://s3.example.test
+s3.region=us-east-1
+s3.path-style-access=true
+s3.aws-access-key=${ENV:ID}
+s3.aws-secret-key=${ENV:SECRET}
+";
+
+#[test]
+fn paimon_generation_uses_the_resolved_warehouse_but_not_local_secrets() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "role/novarocks/catalog/lake.properties",
+        PAIMON_S3,
+    );
+    let load = |role, warehouse: &'static str, local: &'static str| {
+        let mut directory = role_directory(root.path(), role, "", true, move |key| {
+            Some(
+                match key {
+                    "WAREHOUSE" => warehouse,
+                    "ID" | "SECRET" => local,
+                    _ => panic!("unexpected lookup"),
+                }
+                .into(),
+            )
+        })
+        .unwrap();
+        prepare_plugins_and_catalogs(&mut directory).unwrap()
+    };
+    let fe = load(ClusterRole::Coordinator, "s3://lake/one", "frontend-only");
+    let be = load(ClusterRole::Worker, "s3://lake/one/", "backend-only");
+    let other = load(ClusterRole::Worker, "s3://lake/two", "backend-only");
+    assert_eq!(fe.manifest().unwrap().root(), be.manifest().unwrap().root());
+    assert_ne!(
+        fe.manifest().unwrap().root(),
+        other.manifest().unwrap().root()
+    );
+    let public = fe
+        .static_desired_state_snapshot()
+        .unwrap()
+        .unwrap()
+        .catalog_properties()
+        .unwrap();
+    assert!(public[0].execution_properties().is_empty());
+    assert!(public[0].credential_bindings().is_empty());
+}
+
+#[test]
+fn paimon_rejects_invalid_batch_before_lookup_and_requires_cache_manager() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "role/novarocks/catalog/a.properties",
+        PAIMON_S3,
+    );
+    for suffix in ["s3.credential-source=unknown", "fs.cache.enabled=wrong"] {
+        write(
+            root.path(),
+            "role/novarocks/catalog/z.properties",
+            &format!("{PAIMON_S3}{suffix}\n"),
+        );
+        let mut role = role_directory(root.path(), ClusterRole::Worker, "", true, |_| {
+            panic!("early lookup")
+        })
+        .unwrap();
+        assert!(prepare_plugins_and_catalogs(&mut role).is_err());
+    }
+    write(
+        root.path(),
+        "role/novarocks/catalog/z.properties",
+        &format!("{PAIMON_S3}fs.cache.enabled=true\n"),
+    );
+    let mut role = role_directory(root.path(), ClusterRole::Worker, "", true, |key| {
+        Some(
+            if key == "WAREHOUSE" {
+                "s3://lake/one"
+            } else {
+                "role-secret"
+            }
+            .into(),
+        )
+    })
+    .unwrap();
+    let error = prepare_plugins_and_catalogs(&mut role).err().unwrap();
+    assert!(format!("{error:#}").contains("alluxio"));
+    assert!(!format!("{error:#}").contains("role-secret"));
+}
+
+mod paimon_io;
+
 #[test]
 fn hive_catalog_identity_tracks_resolved_namespace_and_excludes_coordinator_inputs() {
     let root = tempfile::tempdir().unwrap();

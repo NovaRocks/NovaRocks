@@ -70,9 +70,9 @@ Its production runtime is the NovaRocks FE/BE role model:
     重试保留原发布证据，见 [ADR-0475](docs/adr/ADR-0475-resolve-rest-names-and-publish-native-table-transfers.md)。
   - 可选关系下推分两轮处理。逻辑改写后处理单输入，成本搜索后沿获选连接树处理完整操作。编译器只保留位置引用，FE 冻结最终读取，见 ADR-0460。
   - MySQL 使用角色本地静态目录。FE 按原语句解释元数据，BE 按冻结的关系和首批动态条件以单个 Split 流式读取。MySQL 方言与实时估计见 `novarocks/connector/mysql/src/{read/push,metadata/estimates}.rs`，目录表函数和过程经入口授权后可执行原生 SQL。默认 INSERT 和 CTAS 由 BE 批量写共享暂存表，FE 按成功标识导入。默认 CTAS 提前公开正式表，失败补偿可能删除其他会话写入的数据。精确修改可由 FE 单次执行。开启按键修改后，BE 用原主键执行变更，写入效果通过 Task 状态独立上报。查询凭据随原语句按目录选取，仅通过有认证的 TLS 通道交给实际节点。见 ADR-0458、ADR-0459、ADR-0463、ADR-0464、ADR-0465、ADR-0468。
-  - Paimon 读取已暂停：catalog 配置与投影保留，目录和读取操作明确返回 Unsupported，
-    不进入 pure catalogue。恢复须待 paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，
-    并重新满足 ADR-0138 的授权读取边界；见 ADR-0204。
+  - Paimon 通过静态 S3 Filesystem Catalog 和受控 FileIO 提供异步元数据。
+    未安装存储的投影与数据扫描仍拒绝。同步编译只使用已捕获定义。
+    paimon-rust 与 Mosaic 的临时来源和退出要求见 ADR-0483。
   - StarRocks is retired. Its source remains for reference. The server
     registers no StarRocks connector or read capability.
 
@@ -1056,9 +1056,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   - `novarocks/connector/iceberg/src/commit/write_stack/execution/cleanup.rs`：原 unsealed writer actor 持有准确 staged journal，首次清理启用现有 Connector 独立时间预算，保留原 scope、凭据与 I/O 能力；只在实际 DELETE 成功后移除原路径。Work 停止不取消已存在的清理义务，sealed 产物与 Unknown 仍保留原所有权及真实退出要求。
 
 - `novarocks/connector/paimon/**`
-  Paimon Connector 已暂停；保留配置、合约与私有 wire codec，catalog materialize 成功，
-  目录与读取入口返回带恢复条件的 Unsupported，BE bind 明确拒绝。恢复须待 paimon-rust
-  及其依赖支持 Arrow 60 与 zstd 0.14，再按 ADR-0138 恢复授权读取；见 ADR-0204。
+  静态 Filesystem Catalog 的目录和表定义由 FE 经受管 S3 读取。当前字段与 SDK 数据快照分别固定，
+  跨主体重绑只沿用首次输入，各自授权。BE 数据扫描尚未启用，见 ADR-0483 与 ADR-0484。
 
 - `novarocks/storage/fs/**`
   Connector-neutral authorized object-store access. Its process-local
@@ -1078,9 +1077,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 1. A Trino client submits SQL to the `coordinator` HTTP statement entrypoint.
 2. The frontend owns session admission, catalog resolution, planning, and
    supervised statement orchestration and common logical execution assembly.
-3. 持久表属于外部 Connector。Iceberg 拥有 catalog 与 mutation 真相；Paimon 保留注册
-   与 catalog 投影，读取已暂停。恢复须待上游闭包支持 Arrow 60 与 zstd 0.14，
-   并重新满足授权读取边界，见 ADR-0204。
+3. 持久表属于外部 Connector。Iceberg 拥有 catalog 与 mutation 真相；Paimon 仅支持静态 S3
+   Filesystem 元数据，数据扫描尚未启用。依赖与受管访问边界见 ADR-0483 和 ADR-0484。
 4. Frontend 将完成的物理计划冻结成 compiled packages，连同准确的 Connector facts
    经 gRPC 提交到一个或多个 `worker` 进程。
 5. BE hosts bind installed Connector execution instances and run Arrow batches
@@ -1327,7 +1325,7 @@ and [role deployment](docs/guides/zh/user-guide/getting-started/local-testing.md
   primary HTTP and HTTPS listeners. The client supplies the username. The original
   statement owns the effective user, groups and public URI through delivery.
   Both roles classify public probes, management reads and internal calls separately.
-  Each role installs its own catalog and credentials. Paimon read remains paused.
+  Each role installs its own catalog and credentials. Paimon currently supports filesystem metadata only.
 
 ### 7.3 Local Test Environment (Iceberg REST + MinIO + Spark)
 
@@ -1882,7 +1880,7 @@ the guide differ.
   [ADR-0370](docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)。
 
 - **Connector behavior**：读取 `novarocks/connector/**` 与 `novarocks/storage/fs/**`。
-  sealed manifest 注册 Iceberg、MySQL 和 Paimon。MySQL 支持元数据、当前读取、对象管理、分阶段写入与行级变更，Paimon 能力已暂停。
+  sealed manifest 注册 Iceberg、MySQL 和 Paimon。MySQL 支持元数据、当前读取、对象管理、分阶段写入与行级变更，Paimon 仅启用静态 S3 Filesystem 元数据。
   恢复须待上游支持 Arrow 60 与 zstd 0.14，并满足 ADR-0138，见 ADR-0204。
   StarRocks is retired and must not be restored through a local-binding config
   or runtime fallback.
