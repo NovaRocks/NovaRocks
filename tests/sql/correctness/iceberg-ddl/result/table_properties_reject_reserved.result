@@ -1,0 +1,14 @@
+-- query 15
+-- types	varchar	varchar
+key	value
+comment	kept
+owner.note	kept
+
+-- query 16
+-- types	integer
+id
+1
+
+-- query 17
+-- types	varchar
+Table

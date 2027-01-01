@@ -30,7 +30,7 @@ use crate::preparation::artifact::FragmentId;
 use crate::preparation::artifact::PreparedDistributedQuery;
 use crate::preparation::split_sampling::SplitSampling;
 use crate::split_source::RetiredSource;
-use novarocks_coordination::split::{AssignmentTarget, ScanNodeKey};
+use novarocks_coordination::split::{AssignmentTarget, ScanNodeKey, supply::SplitOrder};
 
 /// Immutable, single-scan input for one attempt source-open call.
 ///
@@ -51,6 +51,7 @@ pub struct RoundSplitSourceRecipe {
     dynamic_filters: FilterBindings,
     constraint: novarocks_connector_api::connector::read_stack::ConnectorReadConstraint,
     split_samples: Box<[f64]>,
+    session: novarocks_connector_api::connector::read_stack::ConnectorSession,
     access: Arc<crate::preparation::attempt_access::ConnectorAttemptAccessEntry>,
 }
 
@@ -68,6 +69,14 @@ impl RoundSplitSourceRecipe {
             access,
             assignments: Vec::new(),
             split_samples: Box::default(),
+            session: novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
+                "query",
+                "user",
+                "UTC",
+                "en_US",
+                std::time::SystemTime::UNIX_EPOCH,
+            )
+            .unwrap(),
             dynamic_filters,
             constraint:
                 novarocks_connector_api::connector::read_stack::ConnectorReadConstraint::of_summary(
@@ -102,6 +111,7 @@ impl RoundSplitSourceRecipe {
             dynamic_filters: scan.dynamic_filters.clone(),
             constraint: scan.constraint.clone(),
             split_samples: scan.split_samples.clone(),
+            session: scan.session.clone(),
             access,
         })
     }
@@ -158,7 +168,6 @@ impl RoundSplitSourceRecipe {
     }
     pub fn begin_split_open(
         &self,
-        session: &novarocks_connector_api::connector::read_stack::ConnectorSession,
         capabilities: &novarocks_connector_api::connector::ConnectorReadAttemptCapabilities,
         preparation: Option<
             novarocks_connector_api::connector::read_stack::ConnectorReadSplitPreparation,
@@ -169,7 +178,7 @@ impl RoundSplitSourceRecipe {
     ) -> novarocks_connector_api::connector::read_stack::ConnectorSplitOpenFuture {
         let request =
             novarocks_connector_api::connector::read_stack::ConnectorSplitOpenRequest::new(
-                session.clone(),
+                self.session.clone(),
                 capabilities.frozen().clone(),
                 self.assignments.clone(),
                 self.dynamic_filters
@@ -212,9 +221,9 @@ impl RoundSplitSourceRecipe {
 pub struct RoundSplitAssignmentPlan {
     targets: BTreeMap<ScanNodeKey, Vec<AssignmentTarget>>,
     sources: Vec<OwnedSource>,
-    initial_dynamic_filter_wait_cap: Option<std::time::Duration>,
     blocking_io: ConnectorBlockingIoSupervisor,
     deferred: DeferredSources,
+    predecessors: SplitOrder,
 }
 
 pub type DeferredSources = BTreeMap<ScanNodeKey, Box<DeferredRoundSplitSource>>;
@@ -381,16 +390,25 @@ impl RoundSplitAssignmentPlan {
     pub fn new(
         targets: BTreeMap<ScanNodeKey, Vec<AssignmentTarget>>,
         sources: Vec<OwnedSource>,
-        initial_dynamic_filter_wait_cap: impl Into<Option<std::time::Duration>>,
         blocking_io: ConnectorBlockingIoSupervisor,
     ) -> Self {
         Self {
             targets,
             sources,
-            initial_dynamic_filter_wait_cap: initial_dynamic_filter_wait_cap.into(),
             blocking_io,
             deferred: BTreeMap::new(),
+            predecessors: SplitOrder::new(),
         }
+    }
+
+    /// Which scans wait until the splits of others were placed.
+    pub fn with_predecessors(mut self, predecessors: SplitOrder) -> Self {
+        self.predecessors = predecessors;
+        self
+    }
+
+    pub fn take_predecessors(&mut self) -> SplitOrder {
+        std::mem::take(&mut self.predecessors)
     }
 
     pub fn with_deferred_sources(mut self, sources: DeferredSources) -> Self {
@@ -407,10 +425,6 @@ impl RoundSplitAssignmentPlan {
 
     pub fn take_targets(&mut self) -> BTreeMap<ScanNodeKey, Vec<AssignmentTarget>> {
         std::mem::take(&mut self.targets)
-    }
-
-    pub const fn first_wait_cap(&self) -> Option<std::time::Duration> {
-        self.initial_dynamic_filter_wait_cap
     }
 
     pub fn start_close(&mut self) -> Result<Option<SourceCloseJob>, ElasticPublishRefusal> {

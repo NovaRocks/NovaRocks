@@ -19,9 +19,9 @@
 //! retraction. Only the distinct cardinality is visible after a complete step.
 
 use super::observed;
-use crate::aggregate_distinct_key;
 use crate::aggregate_window_adapter::stream::{Retention, reserve_body};
 use crate::aggregate_window_distinct::{Change, Contribution, Distinct};
+use novarocks_functions::aggregate_distinct_key;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
 use novarocks_functions::aggregate_values::aggregate_basic::{BasicValue, read_basic_value};
 use novarocks_functions::kernel_control::{compile_failure, internal, invalid};

@@ -27,9 +27,8 @@ use std::time::Duration;
 use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::runtime_filter::{
-    ConsumerActivation, RuntimeFilterBindingId, RuntimeFilterChannelId,
-    RuntimeFilterConsumerContract, RuntimeFilterExecutionContract,
-    RuntimeFilterLateApplyGranularity, RuntimeFilterNullSemantics, RuntimeFilterProducerContract,
+    RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterConsumerContract,
+    RuntimeFilterExecutionContract, RuntimeFilterNullSemantics, RuntimeFilterProducerContract,
     contribution,
 };
 use novarocks_proto::{common, filter, plan};
@@ -306,61 +305,6 @@ pub(crate) fn decode_typed_contract_domain(
         &mut decoder,
     )?;
     Ok(contract)
-}
-
-fn decode_runtime_filter_activation(
-    wire: Option<&plan::RuntimeFilterConsumerActivation>,
-    path: FieldPath,
-) -> CodecResult<ConsumerActivation> {
-    let wire = wire.ok_or_else(|| {
-        contract_missing(
-            path.clone(),
-            "contract_missing runtime filter consumer activation",
-        )
-    })?;
-    match wire.kind.as_ref().ok_or_else(|| {
-        contract_missing(
-            path.clone().field("kind"),
-            "contract_missing runtime filter consumer activation kind",
-        )
-    })? {
-        plan::runtime_filter_consumer_activation::Kind::BlockingSnapshot(true) => {
-            Ok(ConsumerActivation::BlockingSnapshot)
-        }
-        plan::runtime_filter_consumer_activation::Kind::BlockingSnapshot(false) => {
-            Err(contract_invalid(
-                path.field("kind").field("blocking_snapshot"),
-                "runtime filter blocking activation marker must be true",
-            ))
-        }
-        plan::runtime_filter_consumer_activation::Kind::NonBlockingLive(raw) => {
-            let late_apply = match plan::RuntimeFilterLateApplyGranularity::try_from(*raw) {
-                Ok(plan::RuntimeFilterLateApplyGranularity::Row) => {
-                    RuntimeFilterLateApplyGranularity::Row
-                }
-                Ok(plan::RuntimeFilterLateApplyGranularity::Batch) => {
-                    RuntimeFilterLateApplyGranularity::Batch
-                }
-                Ok(plan::RuntimeFilterLateApplyGranularity::RowGroup) => {
-                    RuntimeFilterLateApplyGranularity::RowGroup
-                }
-                Ok(plan::RuntimeFilterLateApplyGranularity::Split) => {
-                    RuntimeFilterLateApplyGranularity::Split
-                }
-                Ok(plan::RuntimeFilterLateApplyGranularity::File) => {
-                    RuntimeFilterLateApplyGranularity::File
-                }
-                Ok(plan::RuntimeFilterLateApplyGranularity::Unspecified) | Err(_) => {
-                    return Err(error(
-                        path.field("kind").field("non_blocking_live"),
-                        ProtocolErrorKind::InvalidEnum,
-                        format!("contract_invalid runtime filter late-apply granularity={raw}"),
-                    ));
-                }
-            };
-            Ok(ConsumerActivation::NonBlockingLive { late_apply })
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1141,10 +1085,6 @@ fn decode_consumer(
         path.clone().field("binding_id"),
         "consumer binding id",
     )?;
-    let activation = decode_runtime_filter_activation(
-        wire.activation.as_ref(),
-        path.clone().field("activation"),
-    )?;
     let mut capabilities = BTreeSet::new();
     for (index, raw) in wire.capabilities.iter().copied().enumerate() {
         let item_path = path.clone().field("capabilities").index(index);
@@ -1181,31 +1121,7 @@ fn decode_consumer(
         decode_unique_id_set(&wire.expected_tasks, path.clone().field("expected_tasks"))?;
     validate_consumer_capabilities(&contract, &capabilities, &profile, path.clone())?;
     let binding_id = RuntimeFilterBindingId::new(wire.binding_id);
-    let consumer = match (contract, activation) {
-        (
-            membership @ RuntimeFilterExecutionContract::Membership(_),
-            ConsumerActivation::BlockingSnapshot,
-        ) => RuntimeFilterConsumerContract::membership_blocking(binding_id, channel_id, membership),
-        (
-            membership @ RuntimeFilterExecutionContract::Membership(_),
-            ConsumerActivation::NonBlockingLive { late_apply },
-        ) => RuntimeFilterConsumerContract::membership_live(
-            binding_id, channel_id, late_apply, membership,
-        ),
-        (
-            ordered @ RuntimeFilterExecutionContract::Ordered(_),
-            ConsumerActivation::NonBlockingLive { late_apply },
-        ) => {
-            RuntimeFilterConsumerContract::ordered_live(binding_id, channel_id, late_apply, ordered)
-        }
-        _ => {
-            return Err(contract_inconsistent(
-                path.clone(),
-                "consumer activation does not match execution contract",
-            ));
-        }
-    }
-    .map_err(|error| contract_inconsistent(path.clone(), error.to_string()))?;
+    let consumer = RuntimeFilterConsumerContract::new(binding_id, channel_id, contract);
     BackendConsumerInstall::new(consumer, profile, routes, instances)
         .map_err(|error| invalid(path, error.to_string()))
 }
@@ -2084,12 +2000,11 @@ mod tests {
         let fixture = WorkerRuntimeFilterFixture::membership();
         let producer = fixture.producer_contract();
         let consumer = BackendConsumerInstall::new(
-            RuntimeFilterConsumerContract::membership_blocking(
+            RuntimeFilterConsumerContract::new(
                 RuntimeFilterBindingId::new(70),
                 producer.channel_id(),
                 producer.contract().clone(),
-            )
-            .expect("valid consumer contract"),
+            ),
             ConsumerArtifactProfile::new(
                 BTreeSet::from([ArtifactKind::ValueSet, ArtifactKind::EmptyDomain]),
                 None,

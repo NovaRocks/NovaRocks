@@ -2892,9 +2892,11 @@ fn max_physical_column_id(node: &crate::optimizer::OptimizedOperatorNode) -> u32
 /// Immutable scan facts used by Coordinator's ordinary ANALYZE data plane.
 ///
 /// The relation is named, not synthetic: a collection measures one real table
-/// at one exact version, and `version_ordinal` is that version. The binding was
-/// admitted by Core from an exact connector lease pinned to the same version, so
-/// SQL only turns these facts into a sealed statistics distributed plan.
+/// at one exact version, and `version_ordinal` is that version. `schema_id` is
+/// the table schema that names `columns`, which can be newer than the schema
+/// the version was written with. The binding was admitted by Core from an exact
+/// connector lease pinned to the same version, so SQL only turns these facts
+/// into a sealed statistics distributed plan.
 #[derive(Clone, Debug)]
 pub struct StatisticsConnectorScan {
     pub binding: crate::binding::SqlTableBindingId,
@@ -2902,6 +2904,7 @@ pub struct StatisticsConnectorScan {
     pub namespace: String,
     pub table: String,
     pub version_ordinal: i64,
+    pub schema_id: i32,
     pub columns: Vec<novarocks_connector_types::StatisticsScanColumn>,
 }
 
@@ -2930,7 +2933,10 @@ pub fn statistics_connector_read_need(
                 &scan.namespace,
                 &scan.table,
             ),
-            version: crate::compiler::ConnectorReadVersionNeed::Snapshot(scan.version_ordinal),
+            version: crate::compiler::ConnectorReadVersionNeed::SnapshotInSchema {
+                snapshot_id: scan.version_ordinal,
+                schema_id: scan.schema_id,
+            },
         },
         scan.columns
             .iter()

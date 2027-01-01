@@ -839,9 +839,7 @@ impl<K: Send + Sync> PureFunctionMetadataOwner for ApproximateOwner<K> {
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
-        if let PureCallLifecycle::AggregateModifiers { distinct, ordered } = lifecycle
-            && (ordered || (distinct && self.binding.family != Family::Distinct))
-        {
+        if let PureCallLifecycle::AggregateModifiers { ordered: true, .. } = lifecycle {
             return Err(FunctionBindingError::UnavailableImplementation(
                 selected.overload.clone(),
             ));

@@ -81,6 +81,9 @@ pub struct FrozenReadEncoding {
     pub offered_constraint: ConnectorReadConstraint,
     /// The share of the enumerated splits that each sample keeps.
     pub split_samples: Box<[f64]>,
+    /// The session this read was negotiated under, with the properties the
+    /// statement set for its catalog. Its splits open under the same one.
+    pub session: novarocks_connector_api::connector::read_stack::ConnectorSession,
     /// What the connector guarantees. The engine may stop evaluating it.
     pub enforced_predicate: TupleDomain<ConnectorReadColumnHandle>,
     /// What the reader must still apply itself.

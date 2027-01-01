@@ -34,8 +34,7 @@ SELECT COUNT() AS cnt FROM probe_1m p JOIN build_1000 b ON p.k = b.k;
 -- @result_contains=HASH JOIN (BROADCAST, INNER
 -- @result_contains=BROADCAST EXCHANGE
 -- @result_contains=PARTITION: BROADCAST
--- @result_contains=RUNTIME FILTER GRAPH
--- @result_contains=activation = BlockingSnapshot
+-- @result_not_contains=RUNTIME FILTER GRAPH
 -- @result_not_contains=HASH JOIN (PARTITIONED
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 WITH p AS (

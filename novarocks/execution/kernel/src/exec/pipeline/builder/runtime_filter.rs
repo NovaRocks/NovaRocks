@@ -86,43 +86,9 @@ pub(super) fn runtime_filter_consumer_contract(
     let id = execution::RuntimeFilterBindingId::new(static_consumer.binding_id());
     let channel = execution::RuntimeFilterChannelId::new(static_consumer.channel_id());
     let contract = runtime_filter_contract(static_consumer.contract())?;
-    let runtime_contract = match static_consumer.activation() {
-        lp::FilterConsumerActivation::BlockingSnapshot => {
-            execution::RuntimeFilterConsumerContract::membership_blocking(id, channel, contract)
-        }
-        lp::FilterConsumerActivation::NonBlockingLive { late_apply } => {
-            let late_apply = match late_apply {
-                lp::FilterLateApplyGranularity::Row => {
-                    execution::RuntimeFilterLateApplyGranularity::Row
-                }
-                lp::FilterLateApplyGranularity::Batch => {
-                    execution::RuntimeFilterLateApplyGranularity::Batch
-                }
-                lp::FilterLateApplyGranularity::RowGroup => {
-                    execution::RuntimeFilterLateApplyGranularity::RowGroup
-                }
-                lp::FilterLateApplyGranularity::Split => {
-                    execution::RuntimeFilterLateApplyGranularity::Split
-                }
-                lp::FilterLateApplyGranularity::File => {
-                    execution::RuntimeFilterLateApplyGranularity::File
-                }
-            };
-            match contract {
-                execution::RuntimeFilterExecutionContract::Membership(_) => {
-                    execution::RuntimeFilterConsumerContract::membership_live(
-                        id, channel, late_apply, contract,
-                    )
-                }
-                execution::RuntimeFilterExecutionContract::Ordered(_) => {
-                    execution::RuntimeFilterConsumerContract::ordered_live(
-                        id, channel, late_apply, contract,
-                    )
-                }
-            }
-        }
-    }?;
-    Ok(runtime_contract)
+    Ok(execution::RuntimeFilterConsumerContract::new(
+        id, channel, contract,
+    ))
 }
 
 /// The runtime contract of one static producer. Its membership digest is

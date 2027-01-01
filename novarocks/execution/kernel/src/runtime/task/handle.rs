@@ -36,9 +36,7 @@ use crate::runtime::task::io::ExchangeFrameTransmitter;
 use crate::runtime::task::io::NoopTaskEventSink;
 use crate::runtime::task::io::TaskEventSink;
 use crate::runtime::task::resources::{LocalTaskResources, ResourceCleanupFaults};
-use crate::runtime::task::runtime_state::{
-    RuntimeStateInputs, apply_query_option_overrides, build_runtime_state,
-};
+use crate::runtime::task::runtime_state::{RuntimeStateInputs, build_runtime_state};
 use crate::runtime_filter::RuntimeFilterSessionRef;
 use novarocks_execution_types::QueryId;
 

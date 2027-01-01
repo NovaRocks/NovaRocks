@@ -18,15 +18,13 @@
 //! Collection signatures declare type relationships separately from the
 //! operations needed by a selected implementation.
 
-use super::{BindMode, Bindings, IntervalPattern, Signature, TypeSpec};
+use super::{IntervalPattern, Signature, TypeSpec};
 use crate::{
     FunctionBindingError, FunctionOverloadId, FunctionValueType,
     scalar_construction::{Failure, ScalarConstruction},
 };
 
-use novarocks_scalar_types::{
-    CompileCheckpoints, KeyRelation, TemporalType, ValueKind, ValueLogicalType,
-};
+use novarocks_scalar_types::{CompileCheckpoints, KeyRelation, ValueKind, ValueLogicalType};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TypeStep {
@@ -330,26 +328,6 @@ impl TypeSpec {
             Self::Map(key, value) => key.uses_variable(variable) || value.uses_variable(variable),
             _ => self == variable,
         }
-    }
-}
-
-impl Bindings<'_> {
-    pub(crate) fn bind_common_endpoints<E>(
-        &mut self,
-        name: &'static str,
-        left: &FunctionValueType,
-        right: &FunctionValueType,
-        creation: &mut ScalarConstruction<'_, E>,
-    ) -> Result<bool, Failure<E>> {
-        let Some(ValueKind::Temporal(TemporalType::Timestamp(precision))) =
-            novarocks_scalar_types::trino_common_scalar_kind(
-                left.value_type().kind(),
-                right.value_type().kind(),
-            )
-        else {
-            return Ok(false);
-        };
-        self.bind_temporal_precision(name, precision, BindMode::Strict, creation)
     }
 }
 

@@ -344,10 +344,19 @@ fn identity_value<'a>(
     }
 }
 
+/// Iceberg Java orders UUIDs as signed numbers, so a merged bound need not
+/// enclose the values in byte order.
+pub(super) fn has_ordered_bounds(primitive: &PrimitiveType) -> bool {
+    *primitive != PrimitiveType::Uuid
+}
+
 /// Reject each incompatible side independently. A matching carrier width
 /// says nothing about time units or whether an INT represents epoch days.
 fn bound<'a>(datum: &'a Datum, target: &PrimitiveType) -> Option<Value<'a>> {
     use PrimitiveType::{Decimal, Double, Float, Int, Long};
+    if !has_ordered_bounds(target) {
+        return None;
+    }
     match (datum.data_type(), target) {
         (source, target) if source == target => (),
         (Int, Long) | (Float, Double) => (),

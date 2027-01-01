@@ -50,11 +50,12 @@ pub(crate) fn preview_registration(
     footer: &ParquetMetadataInspection,
     table_schema: &Schema,
     version: crate::iceberg::spec::FormatVersion,
+    mapping: Option<&crate::iceberg::spec::NameMapping>,
     bound_leaf_ids: &mut Vec<i32>,
 ) -> Result<ResolvedParquetFields, RegistrationPreviewError> {
     use RegistrationPreviewError as Error;
 
-    let mut fields = resolve_parquet_fields(footer, None, |_, _| {}).map_err(Error::Identity)?;
+    let mut fields = resolve_parquet_fields(footer, mapping, |_, _| {}).map_err(Error::Identity)?;
     let physical = PhysicalIndex::build(&fields.schema).map_err(Error::Corrupt)?;
     let target_schema = annotated_read_schema(table_schema).map_err(Error::Corrupt)?;
     for target in target_schema.fields() {

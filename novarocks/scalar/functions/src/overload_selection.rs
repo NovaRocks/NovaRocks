@@ -946,26 +946,6 @@ fn value_signature_decision_with_creation<'a, H>(
         if preserve_arrays {
             continue;
         }
-        if signature.nested_rule == Some(NestedRule::Range)
-            && index < 2
-            && let TypeSpec::Timestamp(name) = signature.args[0]
-        {
-            // A leading UNKNOWN does not impose its default precision on a
-            // known endpoint. Ordinary clock templates keep their own rule.
-            if index == 0
-                && !with_resolution_creation(borrow_creator(&mut creation), work, |cx| {
-                    bindings.bind_common_endpoints(
-                        name,
-                        actual,
-                        arguments.get(1).expect("range endpoint"),
-                        cx,
-                    )
-                })?
-            {
-                return Ok(None);
-            }
-            continue;
-        }
         let spec = signature_spec_at(signature, index, arguments.len());
         if signature.json_groups.is_some() {
             // Constructors consume already lowered inputs. A typed NULL

@@ -107,6 +107,14 @@ impl Decorrelator<'_> {
             LogicalPlanKind::Sort(sort) if is_relation_order(&sort) => {
                 self.padded_rows(left, children.remove(0), key)
             }
+            LogicalPlanKind::CTEAnchor(_) if !reads(&children[0], &left_ids) => {
+                let rows = self.padded_rows(left, children.remove(1), key)?;
+                children.push(rows.input);
+                Ok(Rows {
+                    input: LogicalPlanNode::new(kind, children, None),
+                    present: rows.present,
+                })
+            }
             LogicalPlanKind::Limit(limit) => {
                 let (input, order) = limit::ordered_input(children.remove(0), &limit);
                 if consumer::at_most_one(&input) {
@@ -196,6 +204,7 @@ fn needs_key(plan: &LogicalPlanNode) -> bool {
         | LogicalPlanKind::Filter(_)
         | LogicalPlanKind::Sort(_)
         | LogicalPlanKind::Limit(_) => needs_key(&plan.children[0]),
+        LogicalPlanKind::CTEAnchor(_) => needs_key(&plan.children[1]),
         _ => !consumer::at_most_one(plan),
     }
 }

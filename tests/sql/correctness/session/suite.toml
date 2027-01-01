@@ -19,6 +19,9 @@
 explicit_only = false
 default_catalog = "default_catalog"
 
+[case_conditions.execution_policy]
+catalogs = ["ice_rest"]
+
 [case_conditions.iceberg_read_block_session_properties]
 catalogs = ["ice_rest_parquet_session"]
 

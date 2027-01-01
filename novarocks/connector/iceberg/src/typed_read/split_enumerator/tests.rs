@@ -31,15 +31,26 @@ use crate::typed_read::table_handle::tests::{
 use super::*;
 
 fn read_file(path: &str, size: i64, record_count: i64) -> IcebergReadFile {
-    use crate::delete_semantics::*;
     let schema = partitioned_schema();
     let spec = identity_partition_spec(&schema);
     let values = Struct::from_iter([Some(IcebergLiteral::string("emea"))]);
-    let domain = test_read_domain(&schema, std::slice::from_ref(&spec), 11);
+    read_partitioned_file(path, size, record_count, &schema, &spec, values)
+}
+
+fn read_partitioned_file(
+    path: &str,
+    size: i64,
+    record_count: i64,
+    schema: &crate::iceberg::spec::Schema,
+    spec: &PartitionSpec,
+    values: Struct,
+) -> IcebergReadFile {
+    use crate::delete_semantics::*;
+    let domain = test_read_domain(schema, std::slice::from_ref(spec), 11);
     let data = DataFileFact::try_new(
         path,
         DataSequenceNumber::try_new(9).unwrap(),
-        TypedPartition::bind(&spec, &schema, &values).unwrap(),
+        TypedPartition::bind(spec, schema, &values).unwrap(),
         record_count as u64,
         FileMetrics::default(),
     )
@@ -52,7 +63,7 @@ fn read_file(path: &str, size: i64, record_count: i64) -> IcebergReadFile {
         size,
         record_count: Some(record_count),
         column_stats: None,
-        partition_spec_id: Some(7),
+        partition_spec_id: Some(spec.spec_id()),
         partition_key: None,
         partition_values: Some(values),
         manifest_path: Some("m0.avro".to_string()),
@@ -1972,4 +1983,5 @@ fn dynamic_filter_preserves_null_only_and_unknown_files_but_empty_prunes_all() {
     }
 }
 
+mod first_filter;
 mod window_cursor;

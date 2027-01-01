@@ -1140,7 +1140,7 @@ pub async fn prepare_observation(
                 request: Some(
                     ConnectorReadMetadataRequest::try_new(
                         metadata_kind(*kind)?,
-                        metadata_version(*version),
+                        metadata_version(*version)?,
                     )
                     .map_err(|error| {
                         ConnectorReadError::from(error)
@@ -1746,6 +1746,7 @@ fn finish_read_from_opened(
                         assignments: assignments.clone(),
                         offered_constraint: offered_constraint(&offer),
                         split_samples: need.split_samples().into(),
+                        session: session.clone(),
                         enforced_predicate,
                         unenforced_predicate,
                         remaining_expression,
@@ -1840,7 +1841,8 @@ pub fn frozen_input(
     };
     Ok(match version {
         ConnectorReadVersionNeed::Current => QueryFrozenReadInput::Current,
-        ConnectorReadVersionNeed::Snapshot(snapshot_id) => {
+        ConnectorReadVersionNeed::Snapshot(snapshot_id)
+        | ConnectorReadVersionNeed::SnapshotInSchema { snapshot_id, .. } => {
             QueryFrozenReadInput::Snapshot(snapshot_id)
         }
     })
@@ -1974,7 +1976,7 @@ pub fn open_relation(
         ConnectorReadRelationNeed::Metadata { kind, version, .. } => {
             let request = ConnectorReadMetadataRequest::try_new(
                 metadata_kind(*kind)?,
-                metadata_version(*version),
+                metadata_version(*version)?,
             )
             .map_err(|error| {
                 ConnectorReadError::from(error).context(format!("connector read of {name}"))
@@ -2083,16 +2085,20 @@ const fn relation_version(version: ConnectorReadVersionNeed) -> ConnectorReadRel
         ConnectorReadVersionNeed::Snapshot(snapshot_id) => {
             ConnectorReadRelationVersion::SnapshotId(snapshot_id)
         }
+        ConnectorReadVersionNeed::SnapshotInSchema {
+            snapshot_id,
+            schema_id,
+        } => ConnectorReadRelationVersion::SnapshotInSchema {
+            snapshot_id,
+            schema_id,
+        },
     }
 }
 
-const fn metadata_version(version: ConnectorReadVersionNeed) -> ConnectorReadMetadataVersion {
-    match version {
-        ConnectorReadVersionNeed::Current => ConnectorReadMetadataVersion::Current,
-        ConnectorReadVersionNeed::Snapshot(snapshot_id) => {
-            ConnectorReadMetadataVersion::SnapshotId(snapshot_id)
-        }
-    }
+fn metadata_version(
+    version: ConnectorReadVersionNeed,
+) -> Result<ConnectorReadMetadataVersion, ConnectorError> {
+    relation_version(version).try_into()
 }
 
 /// The name the connector knows this relation by.

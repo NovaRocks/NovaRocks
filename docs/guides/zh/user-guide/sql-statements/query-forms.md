@@ -291,7 +291,7 @@ WITH RECURSIVE t(n) AS (
 SELECT n FROM t ORDER BY n;
 ```
 
-起始行是 1，接着产生 2、3，条件不再满足时停止。明确写出列名、起点和终止条件。展开深度受[会话属性](../configuration/session.md) `max_recursion_depth` 限制，避免用不受约束的递归生成序列。
+起始行是 1，接着产生 2、3，条件不再满足时停止。`t(n)` 中的列名不能省略，否则返回 `MISSING_COLUMN_ALIASES`。明确写出起点和终止条件。展开深度受[会话属性](../configuration/session.md) `max_recursion_depth` 限制，避免用不受约束的递归生成序列。
 
 ```sql
 SELECT * FROM (VALUES 1, 2, 3) t(x)
@@ -315,10 +315,30 @@ OFFSET 1 ROW FETCH NEXT 1 ROW WITH TIES;
 
 ## 集合运算的规则
 
-两侧按列的位置对应，列数相同，对应位置必须能共同定型。第一项决定结果列名。`UNION ALL` 保留重复，`UNION` 合并后去重。`INTERSECT` 留下两侧共有的值，`EXCEPT` 保留只在左侧出现的值，两者默认去重，加 ALL 后[按重复次数计算](#求交集与差集)。ALL 返回的是左侧原来的行。带时区的时间表示同一时刻但时区不同，或浮点零的符号不同时，各行保持自己的写法。只返回其中一部分时，不保证选中哪几行。按名称自动对齐的 CORRESPONDING 也会被拒绝，先显式排列各列。
+两侧按列的位置对应，列数相同，对应位置必须能共同定型。第一项决定结果列名。`UNION ALL` 保留重复，`UNION` 合并后去重。`INTERSECT` 留下两侧共有的值，`EXCEPT` 保留只在左侧出现的值，两者默认去重，加 ALL 后[按重复次数计算](#求交集与差集)。ALL 返回的是左侧原来的行。带时区的时间表示同一时刻但时区不同，或浮点零的符号不同时，各行保持自己的写法。只返回其中一部分时，不保证选中哪几行。要按列名对应，写 [CORRESPONDING](#按列名对应)。
 
 ```sql
 SELECT 42 AS v UNION ALL SELECT 43 INTERSECT SELECT 43 ORDER BY 1;
 ```
 
 INTERSECT 结合得更紧，结果是 42 和 43 两行。需要改变组合时使用括号。去重时重复 NULL 归为一项，详见 [VALUES 的空值例子](values.md)。
+
+### 按列名对应
+
+```sql
+SELECT 1 AS a, 2 AS b
+UNION CORRESPONDING
+SELECT 3 AS b, 4 AS a
+ORDER BY a;
+```
+
+结果是 (1,2) 和 (4,3)。`CORRESPONDING` 写在 `UNION`、`INTERSECT`、`EXCEPT` 及其 ALL 形式之后，只保留两侧都有的列，按左侧的次序和写法输出，比较列名时不区分大小写。只有一侧有的列不参与去重和比较。连续写多个集合运算时，它只作用于自己这一次。
+
+| 情况 | 错误 |
+|---|---|
+| 两侧没有相同的列名 | `MISMATCHED_COLUMN_ALIASES` |
+| 任一侧有重名的列，即使另一侧没有这个名字 | `AMBIGUOUS_NAME` |
+| 任一侧有没命名的列 | `MISSING_COLUMN_NAME` |
+| 用 `CORRESPONDING BY (列名)` 指定列 | `NOT_SUPPORTED` |
+
+递归 WITH 的定义经 `CORRESPONDING` 引用自己时返回 `NOT_SUPPORTED`。Trino 接受这种写法，但忽略 `CORRESPONDING`，仍按位置对应。物化视图的定义可以使用 `CORRESPONDING`，每次刷新都全量计算。

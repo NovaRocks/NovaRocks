@@ -78,7 +78,7 @@ pub(super) fn register(
                     .display(&[("T, bigint", "array(T)")])
                     .installed(
                         super::aggregate_n_owner::effects(),
-                        PureKernelAbi::AggregateV1,
+                        PureKernelAbi::AggregateWindowV1,
                     )?,
             ],
             definition,
@@ -92,19 +92,31 @@ pub(super) fn definition(
     declaration: FunctionBindingDeclaration,
     resolver: Arc<AggregateResolver>,
 ) -> Result<FunctionDefinition, FunctionCatalogError> {
-    let visibility = resolver.visibility();
-    let ordinary = Arc::new(super::aggregate_n_owner::NOwner::for_extrema_overload(
+    let top_n = Arc::new(super::aggregate_n_owner::NOwner::for_extrema_overload(
         name,
         declaration.clone(),
         resolver.clone(),
-    )?);
-    let owner = Arc::new(ExtremaOwner::new(name, declaration, resolver)?);
-    FunctionDefinition::try_new_pure_aggregate_overloads(name, visibility, owner, ordinary).map_err(
-        |error| FunctionCatalogError::InvalidStableIdentity {
-            subject: "builtin MIN/MAX pure owner",
-            value: error.to_string().into(),
-        },
+    ));
+    let unary = Arc::new(ExtremaOwner::new(name, declaration, resolver.clone())?);
+    let invalid = |error: PureCatalogError| FunctionCatalogError::InvalidStableIdentity {
+        subject: "builtin MIN/MAX pure owner",
+        value: error.to_string().into(),
+    };
+    let unary_key = resolver.overload_for(match unary.operation {
+        ExtremaOperation::Min => AggregateSemantics::Min,
+        ExtremaOperation::Max => AggregateSemantics::Max,
+    });
+    let routes = [
+        PureAggregateWindowRoute::try_new(unary_key, unary.clone()).map_err(invalid)?,
+        PureAggregateWindowRoute::try_new(resolver.top_n_key(), top_n).map_err(invalid)?,
+    ];
+    FunctionDefinition::try_new_pure_aggregate_window_routes(
+        name,
+        resolver.visibility(),
+        unary,
+        routes,
     )
+    .map_err(invalid)
 }
 struct ExtremaOwner {
     state_format: novarocks_functions::AggregateStateFormatIdentity,

@@ -33,7 +33,7 @@ use arrow_array::{
 use arrow_schema::DataType;
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, EvaluatedArgument, FunctionArgument, FunctionBundleContributor,
-    FunctionValueType, PureEngineFunctionCatalog,
+    FunctionId, FunctionValueType, PureEngineFunctionCatalog,
     testkit::{
         CallBinding, CallCase,
         scalar::{ExpectedRow, ScalarCase, check_scalar},
@@ -158,7 +158,10 @@ fn character_type(
 }
 
 fn binding(name: &str) -> CallBinding<'_> {
+    static OVERLAY: LazyLock<FunctionId> =
+        LazyLock::new(|| FunctionId::try_new("builtin.scalar/$overlay/v1").unwrap());
     match name {
+        "$overlay" => CallBinding::Trusted(&OVERLAY),
         "__operator_like" => CallBinding::Operator(OperatorFunction::Like),
         "__operator_not" => CallBinding::Operator(OperatorFunction::BooleanNot),
         _ => CallBinding::User(name),

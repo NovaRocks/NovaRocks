@@ -44,7 +44,7 @@ LEFT JOIN  UNNEST(
         IF(b.id = 2, ['b', 'c'], ['z'])
     )
 ) AS u(x, y) ON TRUE
-ORDER BY b.id, IFNULL(x, -1), y;
+ORDER BY b.id, COALESCE(x, -1), y;
 
 -- query 2
 -- @skip_result_check=true

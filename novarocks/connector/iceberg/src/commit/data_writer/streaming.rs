@@ -18,7 +18,7 @@
 // Design: ADR-0235 (docs/adr/ADR-0235-iceberg-write-layout-and-data-plane-capacity.md)
 
 //! One driver's real partition writers, retained across input pages and close waits.
-use super::sorted_runs::{FileSort, SortTail};
+use super::sorted_runs::{FileSort, SortBuffer, SortTail};
 use super::{
     IcebergDataFileWriterBuilder, PartitionRows, StagedDataFile, StagedPathJournal,
     StagedWriteContext, StagedWriteProgress, retag_data_file_partition_spec_id,
@@ -42,6 +42,9 @@ use std::{collections::HashMap, sync::Arc};
 // against the bytes this driver has passed to FileIO.
 const IDLE_CHECK_INTERVAL_BYTES: u64 = 256 << 20;
 const IDLE_MIN_FILE_BYTES: u64 = 16 << 20;
+// Trino's default writer sort buffer. All partitions of one driver share it,
+// because this writer has no temporary files to spill a full buffer to.
+const SORT_BUFFER_BYTES: u64 = 64 << 20;
 
 type DataWriter = <IcebergDataFileWriterBuilder as IcebergWriterBuilder>::R;
 type CloseFuture = futures::future::BoxFuture<'static, crate::iceberg::Result<Vec<DataFile>>>;
@@ -131,7 +134,8 @@ impl FailureProjection for TooManyOpenPartitions {
 }
 
 /// The whole source remains in the original BE writer while append/finish is
-/// borrowed. Input pages are consumed immediately, never accumulated here.
+/// borrowed. Input pages are written immediately unless the files are sorted.
+/// Sorted partitions hold pages up to a shared buffer size.
 pub(crate) struct StreamingStagedDataFileWriter {
     context: StagedWriteContext,
     builder: IcebergDataFileWriterBuilder,
@@ -144,6 +148,9 @@ pub(crate) struct StreamingStagedDataFileWriter {
     pending_idle_closes: Vec<Partition>,
     finishing: bool,
     file_sort: Option<FileSort>,
+    sort_buffers: HashMap<Partition, (Option<PartitionKey>, SortBuffer)>,
+    sort_buffered_bytes: u64,
+    sort_buffer_limit: u64,
 }
 impl StreamingStagedDataFileWriter {
     pub(crate) fn new(context: StagedWriteContext, journal: &StagedPathJournal) -> Result<Self> {
@@ -172,6 +179,9 @@ impl StreamingStagedDataFileWriter {
             pending_idle_closes: Vec::new(),
             finishing: false,
             file_sort: None,
+            sort_buffers: HashMap::new(),
+            sort_buffered_bytes: 0,
+            sort_buffer_limit: SORT_BUFFER_BYTES,
         })
     }
 
@@ -219,10 +229,10 @@ impl StreamingStagedDataFileWriter {
                 .split(&annotated)
                 .context("split streaming Iceberg batch")?;
             for (partition, batch) in partitioned {
-                self.write_partition(Some(partition), batch).await?;
+                self.accept(Some(partition), batch).await?;
             }
         } else {
-            self.write_partition(None, annotated).await?;
+            self.accept(None, annotated).await?;
         }
         let written = self.journal.total_accepted_bytes().wrapping_sub(before);
         self.consider_idle_close(written, IDLE_CHECK_INTERVAL_BYTES, IDLE_MIN_FILE_BYTES);
@@ -235,7 +245,10 @@ impl StreamingStagedDataFileWriter {
             return;
         }
         for (key, slot) in &mut self.writers {
-            if !slot.touched_since_check && slot.accepted_file_bytes() > min_file_bytes {
+            if !slot.touched_since_check
+                && !self.sort_buffers.contains_key(key)
+                && slot.accepted_file_bytes() > min_file_bytes
+            {
                 self.pending_idle_closes.push(key.clone());
             }
             slot.touched_since_check = false;
@@ -251,88 +264,144 @@ impl StreamingStagedDataFileWriter {
         Ok(())
     }
 
-    async fn write_partition(
-        &mut self,
-        partition: Option<PartitionKey>,
-        batch: RecordBatch,
-    ) -> Result<()> {
+    async fn accept(&mut self, partition: Option<PartitionKey>, batch: RecordBatch) -> Result<()> {
         // This context has exactly one frozen partition spec. Use its actual
         // typed tuple, including NULLs, rather than a lossy path spelling.
         let key = partition.as_ref().map(|partition| partition.data().clone());
-        let (sorted, sort_tail) = if let Some(sort) = &self.file_sort {
-            let sorted = sort.order(&batch)?;
-            let breaks_run = match self
-                .writers
-                .get(&key)
-                .and_then(|slot| slot.sort_tail.as_ref())
-            {
-                Some(previous) => sort.begins_before(&sorted, previous)?,
-                None => false,
-            };
-            let tail = sort.tail(&sorted)?;
-            // A rolling writer can cut a sorted run into multiple files.
-            // Every file inherits the order of its contiguous input slice.
-            if breaks_run {
-                self.pending_idle_closes.push(key.clone());
-                self.finish_idle_closes().await?;
-            }
-            (Some(sorted), Some(tail))
-        } else {
-            (None, None)
-        };
-        let batch = sorted.as_ref().map_or(&batch, |page| &page.batch);
-        let open = self.writers.len() as u64;
+        self.admit_partition(&key)?;
+        if self.file_sort.is_none() {
+            let rows = batch.num_rows();
+            return self
+                .write_partition(key, partition, rows, move |offset, length| {
+                    Ok(batch.slice(offset, length))
+                })
+                .await;
+        }
+        let (_, buffer) = self
+            .sort_buffers
+            .entry(key)
+            .or_insert_with(|| (partition, SortBuffer::default()));
+        self.sort_buffered_bytes += buffer.push(batch);
+        while self.sort_buffered_bytes >= self.sort_buffer_limit {
+            let largest = self
+                .sort_buffers
+                .iter()
+                .max_by_key(|(_, (_, buffer))| buffer.bytes())
+                .map(|(key, _)| key.clone())
+                .context("Iceberg sort buffer lost its partition")?;
+            self.flush_sorted(largest).await?;
+        }
+        Ok(())
+    }
+
+    /// A partition counts once, whether its rows are buffered or in a file.
+    fn admit_partition(&self, key: &Partition) -> Result<()> {
+        if self.writers.contains_key(key) || self.sort_buffers.contains_key(key) {
+            return Ok(());
+        }
+        let buffered = self
+            .sort_buffers
+            .keys()
+            .filter(|key| !self.writers.contains_key(*key))
+            .count();
+        let open = (self.writers.len() + buffered) as u64;
         let limit = self.context.max_partitions_per_writer;
+        if open >= u64::from(limit) {
+            return Err(ConnectorError::from_domain(
+                ConnectorErrorKind::ResourceExhausted,
+                TooManyOpenPartitions {
+                    limit,
+                    opening: open + 1,
+                },
+            )
+            .with_public_failure_detail()
+            .into());
+        }
+        Ok(())
+    }
+
+    async fn flush_sorted(&mut self, key: Partition) -> Result<()> {
+        let (partition, buffer) = self
+            .sort_buffers
+            .remove(&key)
+            .context("missing Iceberg sort buffer")?;
+        self.sort_buffered_bytes -= buffer.bytes();
+        let sort = self
+            .file_sort
+            .as_ref()
+            .context("missing Iceberg file sort")?;
+        let run = sort.sort(buffer)?;
+        let tail = sort.tail(&run)?;
+        let breaks_run = match self
+            .writers
+            .get(&key)
+            .and_then(|slot| slot.sort_tail.as_ref())
+        {
+            Some(previous) => sort.begins_before(&run, previous)?,
+            None => false,
+        };
+        // A rolling writer can cut a sorted run into multiple files.
+        // Every file inherits the order of its contiguous input slice.
+        if breaks_run {
+            self.close_partition(&key).await?;
+        }
+        let rows = run.num_rows();
+        self.write_partition(key.clone(), partition, rows, move |offset, length| {
+            run.slice(offset, length)
+        })
+        .await?;
+        self.writers
+            .get_mut(&key)
+            .context("missing Iceberg partition writer")?
+            .sort_tail = Some(tail);
+        Ok(())
+    }
+
+    async fn write_partition(
+        &mut self,
+        key: Partition,
+        partition: Option<PartitionKey>,
+        rows: usize,
+        slice: impl Fn(usize, usize) -> Result<RecordBatch, ConnectorError>,
+    ) -> Result<()> {
         let slot = match self.writers.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                if open >= u64::from(limit) {
-                    return Err(ConnectorError::from_domain(
-                        ConnectorErrorKind::ResourceExhausted,
-                        TooManyOpenPartitions {
-                            limit,
-                            opening: open + 1,
-                        },
-                    )
-                    .with_public_failure_detail()
-                    .into());
-                }
-                entry.insert(PartitionWriter {
-                    writer: Some(
-                        self.builder
-                            .build(partition)
-                            .await
-                            .context("open streaming Iceberg partition writer")?,
-                    ),
-                    close: None,
-                    returned: None,
-                    current_file: None,
-                    buffered_bytes: 0,
-                    touched_since_check: false,
-                    sort_tail: None,
-                })
-            }
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(PartitionWriter {
+                writer: Some(
+                    self.builder
+                        .build(partition)
+                        .await
+                        .context("open streaming Iceberg partition writer")?,
+                ),
+                close: None,
+                returned: None,
+                current_file: None,
+                buffered_bytes: 0,
+                touched_since_check: false,
+                sort_tail: None,
+            }),
         };
         let writer = slot
             .writer
             .as_mut()
             .context("streaming Iceberg partition writer is closed")?;
-        for offset in (0..batch.num_rows()).step_by(self.write_batch_rows.min(batch.num_rows())) {
-            let length = (batch.num_rows() - offset).min(self.write_batch_rows);
+        for offset in (0..rows).step_by(self.write_batch_rows.min(rows)) {
+            let length = (rows - offset).min(self.write_batch_rows);
+            let page = slice(offset, length)?;
             writer
-                .write(batch.slice(offset, length))
+                .write(page)
                 .await
                 .context("write streaming Iceberg partition page")?;
         }
-        slot.observe_append(&self.journal)?;
-        slot.sort_tail = sort_tail;
-        Ok(())
+        slot.observe_append(&self.journal)
     }
 
     pub(crate) fn buffered_bytes(&self) -> u64 {
         self.writers
             .values()
-            .fold(0, |bytes, slot| bytes.saturating_add(slot.buffered_bytes))
+            .fold(self.sort_buffered_bytes, |bytes, slot| {
+                bytes.saturating_add(slot.buffered_bytes)
+            })
     }
 
     async fn close_partition(&mut self, key: &Partition) -> Result<()> {
@@ -377,6 +446,9 @@ impl StreamingStagedDataFileWriter {
     pub(crate) async fn finish(&mut self) -> Result<Vec<StagedDataFile>> {
         self.finishing = true;
         self.finish_idle_closes().await?;
+        while let Some(key) = self.sort_buffers.keys().next().cloned() {
+            self.flush_sorted(key).await?;
+        }
         while !self.writers.is_empty() {
             let key = self.writers.keys().next().unwrap().clone();
             self.close_partition(&key).await?;
@@ -388,6 +460,8 @@ impl StreamingStagedDataFileWriter {
     /// original abort F in the same journal before the actor polls cleanup.
     pub(crate) fn close_for_abort(&mut self) {
         self.finishing = true;
+        self.sort_buffers.clear();
+        self.sort_buffered_bytes = 0;
         for slot in self.writers.values_mut() {
             drop((slot.writer.take(), slot.close.take()));
             slot.buffered_bytes = 0;
@@ -800,7 +874,99 @@ mod tests {
             contents.push(values);
         }
         contents.sort();
-        assert_eq!(contents, [vec![6, 5, 4, 3], vec![7, 2]]);
+        assert_eq!(contents, [vec![7, 6, 5, 4, 3, 2]]);
+    }
+
+    #[tokio::test]
+    async fn stored_bloom_settings_skip_columns_that_cannot_have_a_filter() {
+        use crate::commit::file_layout::FileLayout;
+        use crate::iceberg::spec::{
+            FormatVersion, NestedField, PartitionSpec, PrimitiveType, Schema, SortOrder,
+            TableMetadataBuilder, Type,
+        };
+        use arrow::array::{BooleanArray, Int32Array};
+        use parquet::file::{
+            properties::ReaderProperties,
+            reader::{FileReader, SerializedFileReader},
+            serialized_reader::ReadOptionsBuilder,
+        };
+        let table = build_local_fs_test_table("stream_stored_bloom", false).await;
+        let journal = StagedPathJournal::default();
+        let mut context = tracked_context(&table, &journal, None);
+        let schema = Schema::builder()
+            .with_fields(vec![
+                NestedField::required(1, "id", Type::Primitive(PrimitiveType::Int)).into(),
+                NestedField::optional(2, "flag", Type::Primitive(PrimitiveType::Boolean)).into(),
+                NestedField::optional(3, "amount", Type::Primitive(PrimitiveType::Int)).into(),
+            ])
+            .build()
+            .unwrap();
+        let properties = [
+            ("id", "TRUE"),
+            ("flag", "true"),
+            ("amount", "abc"),
+            ("missing", "true"),
+        ]
+        .map(|(column, value)| {
+            (
+                format!("{}{column}", crate::table_properties::layout::BLOOM),
+                value.to_owned(),
+            )
+        });
+        let metadata = TableMetadataBuilder::new(
+            schema,
+            PartitionSpec::unpartition_spec(),
+            SortOrder::unsorted_order(),
+            table.metadata().location().to_owned(),
+            FormatVersion::V2,
+            HashMap::from(properties),
+        )
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+        let schema = metadata.current_schema().clone();
+        let arrow = Arc::new(crate::iceberg::arrow::schema_to_arrow_schema(&schema).unwrap());
+        context.writer_schema = schema;
+        context.annotated_schema = arrow.clone();
+        context.layout = Arc::new(FileLayout::bind(&metadata, true, None).unwrap());
+        let io = context.file_io().clone();
+        let mut writer = StreamingStagedDataFileWriter::new(context, &journal).unwrap();
+        writer
+            .append(
+                RecordBatch::try_new(
+                    arrow,
+                    vec![
+                        Arc::new(Int32Array::from(vec![1, 2])),
+                        Arc::new(BooleanArray::from(vec![Some(true), None])),
+                        Arc::new(Int32Array::from(vec![Some(3), None])),
+                    ],
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let files = writer.finish().await.unwrap();
+        let bytes = io
+            .new_input(files[0].data_file.file_path())
+            .unwrap()
+            .read()
+            .await
+            .unwrap();
+        let reader = SerializedFileReader::new_with_options(
+            bytes,
+            ReadOptionsBuilder::new()
+                .with_reader_properties(
+                    ReaderProperties::builder()
+                        .set_read_bloom_filter(true)
+                        .build(),
+                )
+                .build(),
+        )
+        .unwrap();
+        let group = reader.get_row_group(0).unwrap();
+        let filters = [0, 1, 2].map(|column| group.get_column_bloom_filter(column).is_some());
+        assert_eq!(filters, [true, false, false]);
     }
 
     #[tokio::test]
@@ -921,12 +1087,12 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn aggregate_state_pages_open_new_sorted_run_at_a_key_inversion() {
+    /// Write pages in arrival order and return the rows of each file.
+    async fn sorted_files(name: &str, limit: Option<u64>, pages: &[&[i32]]) -> Vec<Vec<i32>> {
         use arrow::array::Int32Array;
         use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
-        let table = build_local_fs_test_table("stream_sorted_state_runs", false).await;
+        let table = build_local_fs_test_table(name, false).await;
         let journal = StagedPathJournal::default();
         let context = tracked_context(&table, &journal, None);
         let io = context.file_io().clone();
@@ -937,8 +1103,11 @@ mod tests {
                 crate::commit::write_stack::test_support::writer_resources(),
             )
             .unwrap();
-        for ids in [[3, 1], [5, 4], [6, 2]] {
-            writer.append(test_batch(&ids)).await.unwrap();
+        if let Some(limit) = limit {
+            writer.sort_buffer_limit = limit;
+        }
+        for ids in pages {
+            writer.append(test_batch(ids)).await.unwrap();
         }
 
         let files = writer.finish().await.unwrap();
@@ -967,7 +1136,56 @@ mod tests {
             contents.push(values);
         }
         contents.sort();
-        assert_eq!(contents, [vec![1, 3, 4, 5], vec![2, 6]]);
+        contents
+    }
+
+    #[tokio::test]
+    async fn sorted_pages_share_one_file_in_any_arrival_order() {
+        let pages: [&[i32]; 3] = [&[6, 2], &[5, 4], &[3, 1]];
+        let files = sorted_files("stream_sorted_state_pages", None, &pages).await;
+        assert_eq!(files, [vec![1, 2, 3, 4, 5, 6]]);
+    }
+
+    #[tokio::test]
+    async fn a_full_sort_buffer_opens_a_new_file_only_at_a_key_inversion() {
+        let pages: [&[i32]; 3] = [&[3, 1], &[5, 4], &[6, 2]];
+        let files = sorted_files("stream_sorted_state_runs", Some(1), &pages).await;
+        assert_eq!(files, [vec![1, 3, 4, 5], vec![2, 6]]);
+    }
+
+    #[tokio::test]
+    async fn sorted_partitions_share_the_buffer_and_the_partition_limit() {
+        let table = build_local_fs_test_table("stream_sorted_partitions", true).await;
+        let journal = StagedPathJournal::default();
+        let mut context = tracked_context(&table, &journal, None);
+        context.max_partitions_per_writer = 2;
+        let mut writer = StreamingStagedDataFileWriter::new(context, &journal)
+            .unwrap()
+            .with_execution_resources(
+                &[1],
+                crate::commit::write_stack::test_support::writer_resources(),
+            )
+            .unwrap();
+        writer.append(test_batch(&[0, 1])).await.unwrap();
+        assert!(writer.writers.is_empty());
+        assert!(writer.buffered_bytes() > 0);
+        // One partition has an open file and buffered rows. It counts once.
+        writer
+            .flush_sorted(writer.sort_buffers.keys().next().unwrap().clone())
+            .await
+            .unwrap();
+        writer.append(test_batch(&[1, 0])).await.unwrap();
+        let error = writer.append(test_batch(&[2])).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("limit of 2 open writers for partitions: 3")
+        );
+        let files = writer.finish().await.unwrap();
+        assert_eq!(writer.buffered_bytes(), 0);
+        assert_eq!(files.len(), 2);
+        let rows: u64 = files.iter().map(|file| file.data_file.record_count()).sum();
+        assert_eq!(rows, 4);
     }
 
     #[tokio::test]

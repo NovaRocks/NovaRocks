@@ -149,7 +149,10 @@ pub(crate) fn prepare_managed_repartition(
             updates,
             requirements,
         } = crate::catalog_control::catalog_mutation::prepare_set_table_property_entries(
-            metadata, properties, control,
+            metadata,
+            properties,
+            crate::table_properties::ExtraPropertyWrite::AlterMaterializedView,
+            control,
         )?;
         for update in &updates {
             control.check_active()?;

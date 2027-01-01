@@ -22,6 +22,7 @@
 //! execution remain application/runtime concerns.
 
 use super::VisibleAggregateOutput;
+use crate::analyzer::function_name::lookup_name;
 use novarocks_sql_parser::printer;
 use novarocks_sql_parser::{ast, build};
 
@@ -272,8 +273,10 @@ fn classify_aggregate_call(
                 .to_string(),
         );
     };
-    if function.name.parts.len() != 1
-        || function.null_treatment.is_some()
+    let Some(name) = lookup_name(&function.name) else {
+        return Err(aggregate_error());
+    };
+    if function.null_treatment.is_some()
         || function.window.is_some()
         || function.processing_mode.is_some()
         || function
@@ -285,7 +288,6 @@ fn classify_aggregate_call(
     {
         return Err(aggregate_error());
     }
-    let name = function.name.parts[0].value.to_ascii_lowercase();
     let argument_values = function
         .arguments
         .iter()

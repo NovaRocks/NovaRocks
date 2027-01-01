@@ -43,6 +43,7 @@ primary = "row-type"
 
 [case_functions.complex_any_value]
 primary = "aggregate"
+secondary = ["window"]
 
 [case_functions.complex_binary_comparison]
 primary = "filter"

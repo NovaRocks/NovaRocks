@@ -452,11 +452,12 @@ pub(super) fn empty_groups(
                     let value = if arguments == 0 {
                         i64::try_from(index).ok()
                     } else {
-                        // Every argument is absent from an empty set.
+                        // Every argument is absent from an empty set, so each low
+                        // bit is one. 63 of them are the largest BIGINT.
                         u32::try_from(arguments)
                             .ok()
-                            .and_then(|arguments| 1_i64.checked_shl(arguments))
-                            .and_then(|next| next.checked_sub(1))
+                            .and_then(|arguments| 63_u32.checked_sub(arguments))
+                            .map(|unused| i64::MAX >> unused)
                     };
                     value.map(Some).ok_or_else(|| {
                         SqlCompileError::InvalidRequest(

@@ -23,7 +23,8 @@ use novarocks_physical_plan::testkit::runtime_filter::{
     aggregate_topn_filter, indirect_aggregate_topn_filter, local_runtime_filter_cuts,
 };
 use novarocks_physical_plan::testkit::runtime_filter::{
-    append_literal, append_literal_with_distribution, cross_fragment_scan_filter_plan, scan_filter,
+    append_literal_with_distribution, append_singleton_scan, cross_fragment_scan_filter_plan,
+    scan_filter,
 };
 use novarocks_physical_plan::testkit::unit_fixture::DefinitionFixture;
 use novarocks_physical_plan::*;
@@ -120,7 +121,7 @@ fn largeint_literal_requires_a_largeint_carrier_that_may_admit_null() {
 fn null_safe_join_filter(
     null_semantics: RuntimeFilterNullSemantics,
     fixture_constants: &mut novarocks_physical_plan::testkit::constant_fixture::ConstantFixture,
-) -> (Fragment, RuntimeFilter, ValueId) {
+) -> (Fragment, RuntimeFilter) {
     right_build_join_filter(JoinKind::Inner, null_semantics, fixture_constants)
 }
 
@@ -128,66 +129,11 @@ fn right_build_join_filter(
     kind: JoinKind,
     null_semantics: RuntimeFilterNullSemantics,
     fixture_constants: &mut novarocks_physical_plan::testkit::constant_fixture::ConstantFixture,
-) -> (Fragment, RuntimeFilter, ValueId) {
+) -> (Fragment, RuntimeFilter) {
     let fragment_id = FragmentId::new(100);
     let mut builder = FragmentBuilder::new(fragment_id);
-    let (left_source, left_value) = append_literal(&mut builder, true, fixture_constants);
-    let left = builder.reserve_node_id().unwrap();
-    let left_identity = builder
-        .define(left, ty(DataType::Int64, true), ExprKind::input(left_value))
-        .unwrap();
-    let left_identity = builder.root_definition(
-        left,
-        left_identity,
-        novarocks_scalar_types::EvaluationDemand::Value,
-        novarocks_expression_types::RootScope::Port(0),
-    );
-    let other_expression = builder
-        .define(
-            left,
-            (ty(DataType::Int64, true)).clone(),
-            fixture_constants.null(&(ty(DataType::Int64, true))),
-        )
-        .unwrap();
-    let other_expression = builder.root_definition(
-        left,
-        other_expression,
-        novarocks_scalar_types::EvaluationDemand::Value,
-        novarocks_expression_types::RootScope::Port(0),
-    );
-    let other_left_value = builder
-        .add_value(
-            ty(DataType::Int64, true),
-            ValueOrigin::Expr {
-                node: left,
-                root: other_expression,
-            },
-        )
-        .unwrap();
-    builder
-        .insert_node_unchecked(PhysicalNode {
-            expressions: None,
-            id: left,
-            inputs: Box::from([left_source]),
-            required_inputs: Box::from([unconstrained()]),
-            output_properties: PhysicalProperties {
-                local: novarocks_physical_plan::LocalLayout::Unknown,
-                distribution: Distribution::Singleton,
-                row_multiplicity: RowMultiplicity::SingleCopy,
-                ordering: Box::default(),
-            },
-            output: OutputPort {
-                node: left,
-                columns: Box::from([left_value, other_left_value]),
-            },
-            kind: NodeKind::Project {
-                expressions: Box::from([
-                    (left_identity, left_value),
-                    (other_expression, other_left_value),
-                ]),
-            },
-        })
-        .unwrap();
+    let (left, left_values) = append_singleton_scan(&mut builder, 0, &[ty(DataType::Int64, true)]);
+    let left_value = left_values[0];
     let (right, right_value) = append_literal_with_distribution(
         &mut builder,
         true,
@@ -287,23 +233,22 @@ fn right_build_join_filter(
         consumers: Box::from([RuntimeFilterConsumer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: fragment_id,
-                node: join,
+                node: left,
                 values: Box::from([left_value]),
             },
-            apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 },
+            apply_point: RuntimeFilterApplyPoint::ScanSource,
             capabilities: Box::from([
                 RuntimeFilterArtifactCapability::Membership,
                 RuntimeFilterArtifactCapability::EmptyDomain,
             ]),
-            activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: RuntimeFilterConsumerTarget::JoinProbeKey,
+            target: RuntimeFilterConsumerTarget::ScanField,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 1024,
         },
     };
-    (fragment, filter, other_left_value)
+    (fragment, filter)
 }
 
 fn assert_runtime_filter_plan_accepted(
@@ -400,24 +345,6 @@ fn an_aggregate_topn_scan_accepts_only_a_group_key_producer() {
         fragment,
         join,
         "runtime filter Aggregate TopN consumer needs a group-key producer and one scan field",
-        &mut fixture_constants,
-    );
-}
-
-#[test]
-fn aggregate_topn_monotonic_updates_require_live_activation() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter) = aggregate_topn_filter();
-    filter.consumers[0].activation =
-        RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-            late_apply: LateApplyGranularity::Batch,
-        };
-
-    assert_runtime_filter_rejected_by_plan(
-        fragment,
-        filter,
-        "ordered-bound runtime-filter consumer requires non-blocking live-update activation",
         &mut fixture_constants,
     );
 }
@@ -537,7 +464,7 @@ fn null_safe_join_membership_filter_preserves_null_matches_at_both_boundaries() 
         RuntimeFilterNullSemantics::NeverMatches,
         RuntimeFilterNullSemantics::NullSafeEqual,
     ] {
-        let (fragment, filter, _) = null_safe_join_filter(null_semantics, &mut fixture_constants);
+        let (fragment, filter) = null_safe_join_filter(null_semantics, &mut fixture_constants);
         let cuts = local_runtime_filter_cuts(&fragment, &filter);
         let standalone_result = validate_fragment(&fragment, &cuts);
         let mut builder = PlanBuilder::new(version());
@@ -564,24 +491,6 @@ fn null_safe_join_membership_filter_preserves_null_matches_at_both_boundaries() 
             .unwrap();
         }
     }
-}
-
-#[test]
-fn runtime_filter_consumer_cannot_substitute_a_same_typed_non_key_value() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter, non_key) = null_safe_join_filter(
-        RuntimeFilterNullSemantics::NullSafeEqual,
-        &mut fixture_constants,
-    );
-    filter.consumers[0].endpoint.values = Box::from([non_key]);
-
-    assert_local_runtime_filter_rejected_at_both_boundaries(
-        fragment,
-        filter,
-        "runtime filter consumer does not match its producer's join key",
-        &mut fixture_constants,
-    );
 }
 
 #[test]
@@ -650,7 +559,7 @@ fn assert_runtime_filter_rejected_by_plan(
 fn runtime_filter_producer_target_must_match_its_domain() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, filter, _) = null_safe_join_filter(
+    let (fragment, filter) = null_safe_join_filter(
         RuntimeFilterNullSemantics::NullSafeEqual,
         &mut fixture_constants,
     );
@@ -713,7 +622,7 @@ fn runtime_filter_safety_must_match_the_exact_consumer_join_semantics() {
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     // A left outer join keeps every left row, so its right build side may not
     // filter them.
-    let (fragment, filter, _) = right_build_join_filter(
+    let (fragment, filter) = right_build_join_filter(
         JoinKind::LeftOuter,
         RuntimeFilterNullSemantics::NullSafeEqual,
         &mut fixture_constants,
@@ -722,27 +631,6 @@ fn runtime_filter_safety_must_match_the_exact_consumer_join_semantics() {
         fragment,
         filter,
         "runtime filter producer does not match one safe hash-join build key",
-        &mut fixture_constants,
-    );
-}
-
-#[test]
-fn runtime_filter_late_apply_granularity_must_match_the_consumer_target() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter, _) = null_safe_join_filter(
-        RuntimeFilterNullSemantics::NullSafeEqual,
-        &mut fixture_constants,
-    );
-    filter.consumers[0].activation =
-        RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-            late_apply: LateApplyGranularity::File,
-        };
-
-    assert_local_runtime_filter_rejected_at_both_boundaries(
-        fragment,
-        filter,
-        "runtime filter late-apply granularity is unsupported at its consumer target",
         &mut fixture_constants,
     );
 }

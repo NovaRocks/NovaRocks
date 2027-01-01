@@ -175,7 +175,7 @@ pub struct PreparedAsyncProfile {
 }
 
 pub struct ReadEncodingInput {
-    pub capacity: crate::admitted_query_context::QueryResultCapacityBinding,
+    pub statement: crate::preparation::physical_encoding::StatementEncoding,
     pub purpose: ReadEncodingPurpose,
     pub version: novarocks_physical_plan::PlanVersionId,
     pub options: Option<novarocks_execution_types::query_options::QueryOptions>,
@@ -688,7 +688,7 @@ impl PlanningCpuOriginal {
             access,
             &input.carrier,
             &input.control,
-            &input.capacity,
+            &input.statement,
         )
         .map_err(CoordinatorQueryCompilerError::from_encode)?;
         let prepared = encoded

@@ -32,8 +32,6 @@ pub fn decode_query_options(src: &novarocks::QueryOptions) -> QueryOptions {
         max_drivers_per_task: src.max_drivers_per_task,
         query_memory_limit_per_node_bytes: src.query_memory_limit_per_node_bytes,
         orc_use_column_names: src.orc_use_column_names,
-        runtime_filter_scan_wait_time_ms: src.runtime_filter_scan_wait_time_ms,
-        runtime_filter_wait_timeout_ms: src.runtime_filter_wait_timeout_ms,
 
         enable_join_runtime_bitset_filter: src.enable_join_runtime_bitset_filter,
         global_runtime_filter_build_max_size: (src.global_runtime_filter_build_max_size > 0)
@@ -49,14 +47,10 @@ mod tests {
     #[test]
     fn preserves_explicit_zero_and_absent_bitset() {
         let decoded = decode_query_options(&novarocks::QueryOptions {
-            runtime_filter_scan_wait_time_ms: Some(0),
-            runtime_filter_wait_timeout_ms: Some(0),
-
+            query_max_run_time_ms: Some(0),
             ..Default::default()
         });
-        assert_eq!(decoded.runtime_filter_scan_wait_time_ms(), Some(0));
-        assert_eq!(decoded.runtime_filter_wait_timeout_ms(), Some(0));
-
+        assert_eq!(decoded.query_max_run_time_ms, Some(0));
         assert_eq!(decoded.enable_join_runtime_bitset_filter(), None);
     }
 }

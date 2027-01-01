@@ -9,6 +9,10 @@ partially-supersedes:
   - id: ADR-0251
     scope: "Deferred file sorting and filtered OPTIMIZE, and equality deletes across partition specs"
     link: "ADR-0251-iceberg-maintenance-commits-by-operation.md"
+partially-superseded-by:
+  - id: ADR-0482
+    scope: "Decision 2 where each input page is sorted alone and an inversion between pages always opens a file."
+    link: "ADR-0482-sort-buffered-pages-before-writing-iceberg-files.md"
 date: 2026-12-31
 provenance:
   - "discussion: 2026-12-31 Iceberg write layout and scoped optimization"
