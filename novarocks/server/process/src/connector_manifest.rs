@@ -152,6 +152,16 @@ const CONNECTOR_BUILDERS: &[ConnectorBuilderDefinition] = &[
         staged_create_source_bytes: None,
     },
     ConnectorBuilderDefinition {
+        connector_name: novarocks_hive::CONNECTOR_NAME,
+        control: Some(build_hive_control_factory),
+        execution: Some(build_hive_execution_factory),
+        pure: None,
+        metadata_io_geometry: None,
+        write_io_geometry: None,
+        read_io_geometry: None,
+        staged_create_source_bytes: None,
+    },
+    ConnectorBuilderDefinition {
         connector_name: novarocks_paimon::CONNECTOR_NAME,
         control: Some(build_paimon_control_factory),
         execution: Some(build_paimon_execution_factory),
@@ -358,6 +368,8 @@ impl ConnectorManifest {
                 let factory: Arc<dyn CatalogPropertyDeclarationFactory> =
                     if builder.connector_name.as_str() == "iceberg" {
                         Arc::new(IcebergSessionProperties(builder.connector_name.clone()))
+                    } else if builder.connector_name.as_str() == novarocks_hive::CONNECTOR_NAME {
+                        Arc::new(HiveSessionProperties(builder.connector_name.clone()))
                     } else if builder.connector_name.as_str() == "mysql" {
                         Arc::new(MySqlSessionProperties(builder.connector_name.clone()))
                     } else {
@@ -595,6 +607,50 @@ fn mysql_pure_program(
     )
 }
 
+fn hive_factory(
+    input: &ConnectorFactoryInput<'_>,
+    coordinator: bool,
+) -> anyhow::Result<novarocks_hive::role::Factory> {
+    let mut factory = novarocks_hive::role::Factory::default();
+    if let Some(PreparedCatalogDeployment::Static(entries)) = &input.config.prepared_catalogs {
+        for entry in entries.values() {
+            let PreparedRoleCatalog::Hive {
+                handle,
+                configuration,
+            } = entry
+            else {
+                continue;
+            };
+            factory
+                .catalogs
+                .insert(handle.clone(), configuration.clone());
+            if coordinator {
+                factory.policies.insert(
+                    handle.clone(),
+                    input
+                        .access_control
+                        .get(handle)
+                        .context("Missing prepared Hive catalog access control")?
+                        .clone(),
+                );
+            }
+        }
+    }
+    Ok(factory)
+}
+
+fn build_hive_control_factory(
+    input: &ConnectorFactoryInput<'_>,
+) -> anyhow::Result<Arc<dyn ConnectorControlRoleBindingFactory>> {
+    Ok(Arc::new(hive_factory(input, true)?))
+}
+fn build_hive_execution_factory(
+    input: &ConnectorFactoryInput<'_>,
+    _scan_io: &ScanIoServices,
+) -> anyhow::Result<Arc<dyn ConnectorExecutionRoleBindingFactory>> {
+    Ok(Arc::new(hive_factory(input, false)?))
+}
+
 pub(crate) fn mysql_factory(config: &NovaRocksConfig) -> novarocks_mysql::role::Factory {
     let Some(PreparedCatalogDeployment::Static(catalogs)) = &config.prepared_catalogs else {
         return Default::default();
@@ -673,10 +729,59 @@ fn paused_paimon_catalogs(
                     handle,
                     configuration,
                 } => Some((handle.clone(), configuration.clone())),
-                PreparedRoleCatalog::Iceberg(_) | PreparedRoleCatalog::MySql { .. } => None,
+                PreparedRoleCatalog::Iceberg(_)
+                | PreparedRoleCatalog::Hive { .. }
+                | PreparedRoleCatalog::MySql { .. } => None,
             })
             .collect(),
     )
+}
+
+struct HiveSessionProperties(novarocks_connector_types::ConnectorName);
+
+impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
+    for HiveSessionProperties
+{
+    fn connector_name(&self) -> &novarocks_connector_types::ConnectorName {
+        &self.0
+    }
+
+    fn declarations_from_defaults(
+        &self,
+        _identity: &novarocks_query::sql::session::registry::CatalogPropertyIdentity,
+        defaults: &novarocks_connector_api::connector::ConnectorSessionDefaults,
+    ) -> Result<
+        Vec<novarocks_query::sql::session::registry::PropertyDeclaration>,
+        novarocks_query::sql::session::registry::SessionPropertyError,
+    > {
+        use novarocks_connector_api::connector::{
+            ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
+        };
+        use novarocks_hive::properties::{PRECISION, SESSION_PRECISION, precision};
+        use novarocks_query::sql::session::registry::{
+            PropertyDeclaration, SessionPropertyDefaultSource as Source, SessionPropertyError,
+            SessionPropertyType as T, SessionPropertyValue as V,
+        };
+        let Some(Public(Enum(default))) = defaults.get(SESSION_PRECISION) else {
+            return Err(SessionPropertyError::InvalidDeclaration {
+                detail: "Missing Hive timestamp precision",
+            });
+        };
+        Ok(vec![
+            PropertyDeclaration::catalog(
+                SESSION_PRECISION,
+                T::Varchar,
+                Some(V::Varchar((*default).into())),
+                "Precision for timestamp columns in Hive tables. Possible values: [MILLISECONDS, MICROSECONDS, NANOSECONDS]",
+                false,
+                |value| match value {
+                    V::Varchar(text) if precision(text).is_some() => Ok(()),
+                    _ => Err("Expected MILLISECONDS, MICROSECONDS or NANOSECONDS".into()),
+                },
+            )?
+            .with_default_source(Source::Deployment(PRECISION)),
+        ])
+    }
 }
 
 // The declaration port belongs to Query Application. The sealed connector

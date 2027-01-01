@@ -952,8 +952,11 @@ pub(crate) fn render_support_matrix() -> Result<String> {
                 self as iceberg, CatalogPropertySource,
             };
             let is_iceberg = catalog.connector == iceberg::DECLARATIONS.connector;
+            let is_hive = catalog.connector == novarocks_hive::CONNECTOR_NAME;
             let roles = if is_iceberg {
                 iceberg_matrix_roles(declaration.key)
+            } else if is_hive && declaration.sensitive {
+                Roles::Fe
             } else {
                 Roles::Both
             };
@@ -964,6 +967,8 @@ pub(crate) fn render_support_matrix() -> Result<String> {
                     }
                     _ => "catalog/*.properties",
                 }
+            } else if is_hive {
+                "catalog/*.properties"
             } else {
                 "novarocks/catalog/*.properties"
             };

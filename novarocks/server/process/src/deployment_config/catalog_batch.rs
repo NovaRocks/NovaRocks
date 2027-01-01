@@ -119,6 +119,10 @@ impl PreparedCatalogDeployment {
 
 #[derive(Clone)]
 pub enum PreparedRoleCatalog {
+    Hive {
+        handle: CatalogHandle,
+        configuration: std::sync::Arc<novarocks_hive::properties::Config>,
+    },
     MySql {
         handle: CatalogHandle,
         configuration: std::sync::Arc<novarocks_mysql::config::Config>,
@@ -134,14 +138,16 @@ impl PreparedRoleCatalog {
     fn storage_mut(&mut self) -> Option<&mut S3Deployment> {
         match self {
             Self::Iceberg(iceberg) => iceberg.storage.as_mut(),
-            Self::MySql { .. } | Self::PausedPaimon { .. } => None,
+            Self::Hive { .. } | Self::MySql { .. } | Self::PausedPaimon { .. } => None,
         }
     }
 
     pub fn handle(&self) -> &CatalogHandle {
         match self {
             Self::Iceberg(entry) => &entry.handle,
-            Self::MySql { handle, .. } | Self::PausedPaimon { handle, .. } => handle,
+            Self::Hive { handle, .. }
+            | Self::MySql { handle, .. }
+            | Self::PausedPaimon { handle, .. } => handle,
         }
     }
 
@@ -150,6 +156,7 @@ impl PreparedRoleCatalog {
             Self::Iceberg(_) => "iceberg",
             Self::PausedPaimon { .. } => "paimon",
             Self::MySql { .. } => "mysql",
+            Self::Hive { .. } => "hive",
         };
         ConnectorName::parse(name).expect("sealed catalog connector name")
     }
@@ -330,6 +337,7 @@ fn visible_catalog_error(
 }
 
 enum FrozenCatalog {
+    Hive(BTreeMap<String, String>, Vec<CatalogPropertyReport>),
     MySql(
         CanonicalFactWriter,
         BTreeMap<String, String>,
@@ -382,6 +390,11 @@ fn prepare_static_catalogs(
                     .with_context(|| origin(name, files))?;
                 (entry, rows)
             }
+            FrozenCatalog::Hive(values, rows) => {
+                let entry = prepare_hive(registry, name, role, values, namespaces, lookup)
+                    .with_context(|| origin(name, files))?;
+                (entry, rows)
+            }
             FrozenCatalog::MySql(mut fact, values, rows) => {
                 let configuration = prepare_mysql(values, namespaces, lookup)
                     .with_context(|| origin(name, files))?;
@@ -416,7 +429,9 @@ pub(super) fn public_catalog_supported(registry: &DeclarationRegistry, connector
     // Connector-only catalogs have a distinct directory.
     matches!(
         connector,
-        novarocks_iceberg::CONNECTOR_NAME | novarocks_mysql::CONNECTOR_NAME
+        novarocks_iceberg::CONNECTOR_NAME
+            | novarocks_mysql::CONNECTOR_NAME
+            | novarocks_hive::CONNECTOR_NAME
     ) && registry.catalog_owner(connector).is_some()
 }
 
@@ -431,6 +446,18 @@ fn freeze_catalog(
         .and_then(|value| std::str::from_utf8(&value.value).ok())
         .ok_or_else(|| anyhow!("requires literal connector.name"))?;
     match connector {
+        "hive" => {
+            if !matches!(
+                files,
+                CatalogFiles::Trino {
+                    extension: None,
+                    ..
+                }
+            ) {
+                bail!("Hive requires a Trino-format catalog without an extension file")
+            }
+            freeze_hive(registry, name, properties, files.properties())
+        }
         "mysql" => {
             if matches!(
                 files,
@@ -443,10 +470,8 @@ fn freeze_catalog(
             }
             freeze_mysql(registry, name, properties, files.properties())
         }
-        connector if public_catalog_supported(registry, connector) => {
-            prepare_iceberg_catalog_file(registry, name, files, properties)
-                .map(FrozenCatalog::Iceberg)
-        }
+        "iceberg" => prepare_iceberg_catalog_file(registry, name, files, properties)
+            .map(FrozenCatalog::Iceberg),
         "paimon" if matches!(files, CatalogFiles::NovaRocks { .. }) => {
             freeze_paimon(registry, name, properties, files.properties())
                 .map(|(entry, rows)| FrozenCatalog::Paimon(entry, rows))
@@ -524,6 +549,106 @@ fn prepare_role_iceberg(
         })),
         reports,
     ))
+}
+
+// Resolve aliases only in the selected connector. The single legacy timeout
+// setter supplies both socket timers in Trino 484.
+fn freeze_hive(
+    registry: &DeclarationRegistry,
+    name: CatalogName,
+    mut properties: BTreeMap<String, RawProperty>,
+    file: &Path,
+) -> Result<FrozenCatalog> {
+    properties.remove("connector.name");
+    let mut values = BTreeMap::new();
+    let mut reports = Vec::new();
+    for (spelling, property) in &properties {
+        let canonical = [spelling.as_str()];
+        let keys = novarocks_hive::properties::targets(spelling).unwrap_or(&canonical);
+        let value = std::str::from_utf8(&property.value)
+            .map_err(|_| anyhow!("Hive property {spelling} requires valid text"))?;
+        for &key in keys {
+            let declaration = registry.catalog_declaration("hive", key).ok_or_else(|| {
+                anyhow!(
+                    "Unsupported Hive property {spelling} at line {}",
+                    property.line
+                )
+            })?;
+            if values.insert(key.to_owned(), value.to_owned()).is_some() {
+                bail!("Duplicate Hive property {key} at line {}", property.line)
+            }
+            let shape = match References::scan(value).shape() {
+                super::references::ReferenceShape::Literal => ReferenceUse::Literal,
+                super::references::ReferenceShape::Whole => ReferenceUse::Whole,
+                super::references::ReferenceShape::Mixed => ReferenceUse::Mixed,
+            };
+            let sensitive = declaration.sensitive || shape != ReferenceUse::Literal;
+            reports.push(catalog_property_report(
+                registry,
+                CatalogObservation {
+                    catalog: name.as_str(),
+                    connector: "hive",
+                    key,
+                    source: Source {
+                        purpose: FilePurpose::Catalog,
+                        path: file.to_owned(),
+                        key: Some(spelling.clone()),
+                        line: Some(property.line),
+                    },
+                    runtime: if sensitive {
+                        RuntimeState::Redacted
+                    } else {
+                        RuntimeState::Effective(value.to_owned())
+                    },
+                    reference: Some(shape),
+                    sensitive,
+                },
+            ));
+        }
+    }
+    Ok(FrozenCatalog::Hive(values, reports))
+}
+
+fn prepare_hive(
+    registry: &DeclarationRegistry,
+    name: &CatalogName,
+    role: ClusterRole,
+    values: BTreeMap<String, String>,
+    namespaces: &EnvNamespaces,
+    lookup: &mut impl FnMut(&str) -> Option<OsString>,
+) -> Result<PreparedRoleCatalog> {
+    let coordinator = role == ClusterRole::Coordinator;
+    let mut fact = CanonicalFactWriter::new("novarocks.catalog.static.hive", 1);
+    let mut resolved = BTreeMap::new();
+    // Compare the actual public values across roles, including values from
+    // environment references. Workers never resolve coordinator credentials.
+    for (key, value) in values {
+        let local = registry
+            .catalog_declaration("hive", &key)
+            .expect("frozen declaration")
+            .sensitive;
+        if local && !coordinator {
+            continue;
+        }
+        let text = References::scan(&value)
+            .resolve(namespaces, lookup)
+            .map_err(|_| anyhow!("Cannot resolve Hive property {key}"))?
+            .into_owned();
+        if !local {
+            fact.text(&key);
+            fact.text(&text);
+        }
+        resolved.insert(key, text);
+    }
+    let configuration = novarocks_hive::properties::Config::parse(&resolved, coordinator)?;
+    let handle = CatalogHandle::new(
+        name.clone(),
+        CatalogVersion::from_bytes(Sha256::digest(fact.finish()).into()),
+    );
+    Ok(PreparedRoleCatalog::Hive {
+        handle,
+        configuration: std::sync::Arc::new(configuration),
+    })
 }
 
 fn freeze_mysql(

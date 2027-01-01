@@ -64,11 +64,17 @@ fn private_key(
     }
 }
 
+pub(crate) fn enabled<'a>(
+    get: &impl Fn(&str) -> Option<&'a str>,
+) -> Result<bool, ConfigurationError> {
+    novarocks_config_value::parse_boolean(get(ENABLED).unwrap_or("false"))
+        .map_err(|_| ConfigurationError::new(ENABLED, "expected a boolean"))
+}
+
 pub(crate) fn prepare<'a>(
     get: &impl Fn(&str) -> Option<&'a str>,
 ) -> Result<Option<Arc<ClientConfig>>, ConfigurationError> {
-    let enabled = novarocks_config_value::parse_boolean(get(ENABLED).unwrap_or("false"))
-        .map_err(|_| ConfigurationError::new(ENABLED, "expected a boolean"))?;
+    let enabled = enabled(get)?;
     let trust = get(TRUST);
     let identity = get(KEY);
     for (property, path) in [(TRUST, trust), (KEY, identity)] {

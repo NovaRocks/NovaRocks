@@ -5168,6 +5168,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-hive"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arrow-schema",
+ "futures",
+ "novarocks-access-control",
+ "novarocks-access-control-rules",
+ "novarocks-config-declaration",
+ "novarocks-config-value",
+ "novarocks-connector-api",
+ "novarocks-connector-types",
+ "novarocks-failure-types",
+ "novarocks-hive-metastore",
+ "novarocks-resource-api",
+ "novarocks-scalar-types",
+ "uuid",
+]
+
+[[package]]
 name = "novarocks-hive-metastore"
 version = "0.1.0"
 dependencies = [
@@ -5973,6 +5993,7 @@ dependencies = [
  "novarocks-file-resource-groups",
  "novarocks-fs",
  "novarocks-functions",
+ "novarocks-hive",
  "novarocks-http-access",
  "novarocks-http-security",
  "novarocks-iceberg",

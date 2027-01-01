@@ -31,6 +31,7 @@ mod glue_native_handoff;
 mod glue_native_lifecycle;
 mod glue_native_maintenance;
 mod glue_native_publication;
+mod hive_catalog_discovery;
 mod hive_hms;
 mod hive_hms_failover;
 mod hive_hms_protocol;
@@ -190,6 +191,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.extend(runtime_filter::rpc_trust_directional_scenarios());
     scenarios.extend(connector::scenarios());
     scenarios.push(Box::<aws_hms::AwsHmsRead>::default());
+    scenarios.push(Box::<hive_catalog_discovery::Discovery>::default());
     scenarios.push(Box::<hive_hms_failover::HiveHmsFailover>::default());
     scenarios.push(Box::<hive_hms_protocol::HiveHmsProtocol>::default());
     scenarios.push(Box::new(hive_storage_roles::HiveStorageRoles));

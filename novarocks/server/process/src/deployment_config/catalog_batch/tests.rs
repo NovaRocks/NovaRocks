@@ -1087,3 +1087,101 @@ fn paimon_hms_generation_separates_endpoints_and_namespaces_without_exporting_cr
         );
     }
 }
+
+#[test]
+fn hive_catalog_identity_tracks_resolved_namespace_and_excludes_coordinator_inputs() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    write(
+        dir,
+        "role/catalog/shop.properties",
+        concat!(
+            "connector.name=hive\nhive.metastore.uri=thrift://hms:9083\n",
+            "hive.metastore.thrift.catalog-name=${ENV:CAT}\nhive.metastore.username=${ENV:FIXED_USER}\n",
+            "hive.security=read-only\nhive.metastore-timeout=4s\nhive.metastore.impersonation-enabled=false\n",
+        ),
+    );
+    let load = |role, catalog: &'static str, user: &'static str| {
+        let mut directory = role_directory(dir, role, "", true, move |name| match name {
+            "CAT" => Some(catalog.into()),
+            "FIXED_USER" if role == ClusterRole::Coordinator => Some(user.into()),
+            _ => panic!("unexpected lookup {name}"),
+        })
+        .unwrap();
+        prepare_plugins_and_catalogs(&mut directory).unwrap()
+    };
+    let fe = load(ClusterRole::Coordinator, "east", "reader-a");
+    let be = load(ClusterRole::Worker, "east", "unused");
+    let root = fe.manifest().unwrap().root().to_owned();
+    assert_eq!(root, be.manifest().unwrap().root().to_owned());
+    assert_eq!(
+        root,
+        load(ClusterRole::Coordinator, "east", "reader-b")
+            .manifest()
+            .unwrap()
+            .root()
+            .to_owned()
+    );
+    assert_ne!(
+        root,
+        load(ClusterRole::Worker, "west", "unused")
+            .manifest()
+            .unwrap()
+            .root()
+            .to_owned()
+    );
+    let snapshot = fe.static_desired_state_snapshot().unwrap().unwrap();
+    let public = snapshot.catalog_properties().unwrap();
+    assert_eq!(public[0].connector_name().as_str(), "hive");
+    assert!(
+        public[0].execution_properties().is_empty() && public[0].credential_bindings().is_empty()
+    );
+    let PreparedCatalogDeployment::Static(catalogs) = fe else {
+        panic!("static")
+    };
+    let PreparedRoleCatalog::Hive { configuration, .. } =
+        &catalogs[&CatalogName::parse("shop").unwrap()]
+    else {
+        panic!("Hive")
+    };
+    assert!(matches!(
+        configuration.policy,
+        novarocks_access_control_rules::ConnectorPolicy::ReadOnly
+    ));
+}
+
+#[test]
+fn hive_workers_validate_public_settings_without_loading_coordinator_tls_files() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let prepare = |role, extra: &str| {
+        write(
+            dir,
+            "role/catalog/shop.properties",
+            &format!("connector.name=hive\nhive.metastore.uri=thrift://hms:9083\n{extra}"),
+        );
+        let mut directory = role_directory(dir, role, "", true, missing).unwrap();
+        prepare_plugins_and_catalogs(&mut directory)
+    };
+    let tls = "hive.metastore.thrift.client.ssl.enabled=true\nhive.metastore.thrift.client.ssl.trust-certificate=/coordinator-only.pem\n";
+    assert!(prepare(ClusterRole::Worker, tls).is_ok());
+    assert!(prepare(ClusterRole::Coordinator, tls).is_err());
+    for extra in [
+        "hive.metastore.thrift.impersonation.enabled=true",
+        "hive.security=file",
+        "hive.security=system",
+        "hive.metastore.authentication.type=kerberos",
+        "hive.metastore.thrift.client.read-timeout=no",
+        "hive.metastore-timeout=1s\nhive.metastore.thrift.client.connect-timeout=2s",
+        "hive.timestamp-precision=SECONDS",
+        "iceberg.catalog.type=HIVE_METASTORE",
+        "hive.unknown=private",
+    ] {
+        for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+            let error = prepare(role, extra).err().expect(extra);
+            assert!(!format!("{error:#}").contains("private"));
+        }
+    }
+}
+
+mod hive;

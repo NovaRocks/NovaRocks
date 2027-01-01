@@ -30,7 +30,7 @@ use super::*;
 mod iceberg_session_properties;
 
 #[test]
-fn sealed_fe_catalog_registry_keeps_mysql_and_iceberg_properties_separate() {
+fn sealed_fe_catalog_registry_keeps_connector_properties_separate() {
     use novarocks_connector_types::{
         CatalogName, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     };
@@ -213,6 +213,57 @@ fn sealed_fe_catalog_registry_keeps_mysql_and_iceberg_properties_separate() {
         mysql.lookup("decimal_mapping").unwrap().default_value(),
         Some(&SessionPropertyValue::Varchar("MAP_TO_NUMBER".into()))
     );
+    let hive_inventory: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tools/trino-config-inventory/hive/trino_484_reference.json"
+    )))
+    .unwrap();
+    let reference = &hive_inventory["sessions"]["timestamp_precision"];
+    for (catalog, default) in [("warehouse", "MILLISECONDS"), ("precise", "NANOSECONDS")] {
+        use novarocks_connector_api::connector::{
+            ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
+        };
+        let hive = registry
+            .bind_catalog_with_defaults(
+                catalog,
+                identity(catalog, "hive"),
+                &std::collections::BTreeMap::from([("timestamp_precision", Public(Enum(default)))]),
+            )
+            .unwrap();
+        assert_eq!(hive.declarations().count(), 1);
+        let property = hive.lookup("timestamp_precision").unwrap();
+        assert_eq!(reference["hidden"], property.hidden());
+        assert_eq!(reference["description"], property.description());
+        assert_eq!(reference["sql_type"], property.value_type().sql_name());
+        for (value, valid) in reference["samples"].as_object().unwrap() {
+            assert_eq!(
+                *valid,
+                hive.prepare_header(catalog, "timestamp_precision", value)
+                    .is_ok(),
+                "{value}"
+            );
+        }
+        assert_eq!(
+            hive.lookup("timestamp_precision").unwrap().default_value(),
+            Some(&SessionPropertyValue::Varchar(default.into()))
+        );
+        assert!(
+            hive.prepare_header(catalog, "timestamp_precision", "microseconds")
+                .is_ok()
+        );
+        assert!(
+            hive.prepare_header(catalog, "timestamp_precision", "SECONDS")
+                .is_err()
+        );
+        assert!(
+            hive.prepare_header(catalog, "decimal_mapping", "STRICT")
+                .is_err()
+        );
+        assert!(
+            hive.prepare_header(catalog, "parquet_use_column_index", "true")
+                .is_err()
+        );
+    }
     let paimon = registry
         .bind_catalog_with_defaults("other", identity("other", "paimon"), &Default::default())
         .unwrap();
@@ -559,7 +610,7 @@ fn both_role_projections_share_one_manifest() {
         .map(|factory| factory.connector_name().as_str().to_owned())
         .collect::<Vec<_>>();
 
-    assert_eq!(registered_ids, vec!["iceberg", "mysql", "paimon"]);
+    assert_eq!(registered_ids, vec!["hive", "iceberg", "mysql", "paimon"]);
     assert_eq!(control_ids, registered_ids);
     assert_eq!(execution_ids, registered_ids);
     #[cfg(novarocks_dev_controls)]

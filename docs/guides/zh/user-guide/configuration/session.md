@@ -2,7 +2,7 @@
 
 [配置说明](README.md) · 由 `tools/ci/docs-reference.sh write` 生成。
 
-公开基准值来自默认配置。部署和执行节点可以决定实际默认值，— 表示没有可公开的固定值。不列隐藏属性或用户会话覆盖。Iceberg 属性需加实际 Catalog 名，例如 `lake.incremental_refresh_enabled`。
+公开基准值来自默认配置。部署和执行节点可以决定实际默认值，— 表示没有可公开的固定值。不列隐藏属性或用户会话覆盖。Hive 和 Iceberg 属性需加实际 Catalog 名，例如 `lake.incremental_refresh_enabled`。
 
 ## 系统
 
@@ -130,6 +130,12 @@
 | `use_preferred_write_partitioning` | boolean | 无执行效果 | — | 内置 | Use preferred write partitioning. Accepted without execution effect |
 | `use_table_scan_node_partitioning` | boolean | 无执行效果 | — | 内置 | Adapt plan to node pre-partitioned tables. Accepted without execution effect |
 | `writer_scaling_min_data_processed` | varchar | 无执行效果 | — | 内置 | Minimum amount of uncompressed output data processed by writers before writer scaling can happen. Accepted without execution effect |
+
+## Hive
+
+| 属性 | 类型 | 支持情况 | 公开基准值 | 来源 | 说明 |
+|---|---|---|---|---|---|
+| [`timestamp_precision`](session-usage.md#timestamp_precision) | varchar | 生效 | `MILLISECONDS` | 部署 `hive.timestamp-precision` | Precision for timestamp columns in Hive tables. Possible values: [MILLISECONDS, MICROSECONDS, NANOSECONDS] |
 
 ## Iceberg
 

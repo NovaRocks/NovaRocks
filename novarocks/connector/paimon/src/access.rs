@@ -25,7 +25,8 @@ use novarocks_connector_types::{
 use novarocks_fs::{
     FileCancellation, FileError, FileRangeBinding, FileRangeService, FileResult, FsAccessHandle,
     FsAccessResources, ObjectStoreAccessContext, ObjectStoreEndpointConfig, ObjectStoreProtocol,
-    ObjectStoreSecretMaterial, SecretValue, file_system_cache::disk::DiskScope,
+    ObjectStoreSecretMaterial, SecretValue, StaticObjectStoreIdentity,
+    file_system_cache::disk::DiskScope,
 };
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -102,6 +103,7 @@ pub struct Installation {
     handle: CatalogHandle,
     domain: StorageAccessDomainId,
     storage: Arc<Storage>,
+    identity: StaticObjectStoreIdentity,
     resources: FsAccessResources,
     disk: Option<DiskScope>,
     ranges: Option<Arc<FileRangeService>>,
@@ -141,6 +143,7 @@ impl Installation {
             handle: handle.clone(),
             domain: StorageAccessDomainId::from_bytes(hash.finalize().into()),
             disk: storage.cache.then(|| DiskScope::installed(handle)),
+            identity: StaticObjectStoreIdentity::new(storage.secrets.clone()),
             storage,
             resources,
             ranges,
@@ -166,7 +169,7 @@ impl Installation {
         let credentials = ObjectStoreAccessContext::for_deployment_static(
             self.storage.endpoint.clone(),
             self.handle.clone(),
-            self.storage.secrets.clone(),
+            self.identity.clone(),
             self.resources.object_store_provider_pool(),
         );
         if self.disk.is_some() {
