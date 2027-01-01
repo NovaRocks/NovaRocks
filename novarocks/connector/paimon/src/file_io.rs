@@ -151,10 +151,21 @@ pub(crate) fn sdk_error(error: paimon::Error) -> ConnectorError {
         }
         cause = detail.source();
     }
-    ConnectorError::new(
-        ConnectorErrorKind::Unavailable,
-        "Paimon storage operation failed",
-    )
+    match error {
+        paimon::Error::DataInvalid { .. }
+        | paimon::Error::ConfigInvalid { .. }
+        | paimon::Error::DataTypeInvalid { .. } => {
+            ConnectorError::new(ConnectorErrorKind::CorruptData, "invalid Paimon metadata")
+        }
+        paimon::Error::Unsupported { .. } => ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            "unsupported Paimon operation",
+        ),
+        _ => ConnectorError::new(
+            ConnectorErrorKind::Unavailable,
+            "Paimon storage operation failed",
+        ),
+    }
 }
 
 struct Session {

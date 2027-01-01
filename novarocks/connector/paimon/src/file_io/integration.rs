@@ -178,3 +178,4 @@ async fn sdk_be_pins_one_condition_and_accounts_only_requested_bytes() {
     service.close_admission();
     service.drain().await.unwrap();
 }
+mod catalog;

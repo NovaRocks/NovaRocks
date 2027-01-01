@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Registered Paimon roles with explicitly suspended capabilities.
+//! Registered Paimon roles with static filesystem metadata.
 use crate::CONNECTOR_NAME;
 use futures::future::BoxFuture;
 use novarocks_config_declaration::{
@@ -25,9 +25,8 @@ use novarocks_config_declaration::{
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
     CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogProperties, ConnectorError,
-    ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorName, ConnectorNamespaceIdentity,
-    ConnectorReadReferenceFacts, ConnectorReadSelector, ConnectorScanHandle, ConnectorTableHandle,
-    ConnectorTableIdentity, LocalConnectorBinding, LocalConnectorBindingEpoch,
+    ConnectorErrorKind, ConnectorName, ConnectorScanHandle, ConnectorTableHandle,
+    LocalConnectorBinding, LocalConnectorBindingEpoch,
 };
 use std::sync::Arc;
 pub const PAIMON_CATALOG_TYPE_KEY: &str = "paimon.catalog.type";
@@ -117,7 +116,7 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
             sensitive: false,
             owner: COMPONENT,
             recovery: Some(SUSPENSION_RECOVERY),
-            description: "File-system catalog projection while execution is suspended",
+            description: "File-system metadata catalog",
         },
         CatalogPropertyDeclaration {
             key: PAIMON_WAREHOUSE_KEY,
@@ -127,7 +126,7 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
             sensitive: false,
             owner: COMPONENT,
             recovery: Some(SUSPENSION_RECOVERY),
-            description: "Warehouse declaration retained for catalog projection",
+            description: "Warehouse root for managed filesystem access",
         },
     ],
 };
@@ -140,140 +139,10 @@ pub fn suspended() -> ConnectorError {
         "Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads",
     )
 }
-struct PaimonGenericControl {
-    descriptor: CatalogConnectorBinding,
-}
-impl ConnectorMetadata for PaimonGenericControl {
-    fn catalog_name(&self) -> &CatalogName {
-        &self.descriptor.catalog_name
-    }
-    fn list_namespaces(
-        &self,
-        _request: ConnectorListNamespacesRequest,
-    ) -> Result<Vec<ConnectorNamespaceIdentity>, ConnectorError> {
-        Err(suspended())
-    }
-    fn list_namespaces_async(
-        &self,
-        _request: ConnectorListNamespacesRequest,
-    ) -> futures::future::BoxFuture<'_, Result<Vec<ConnectorNamespaceIdentity>, ConnectorError>>
-    {
-        Box::pin(async { Err(suspended()) })
-    }
-    fn namespace_exists(
-        &self,
-        _request: ConnectorNamespaceRequest,
-    ) -> Result<bool, ConnectorError> {
-        Err(suspended())
-    }
-    fn namespace_exists_async(
-        &self,
-        _request: ConnectorNamespaceRequest,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<bool, ConnectorError>> + Send + '_>,
-    > {
-        Box::pin(async { Err(suspended()) })
-    }
-    fn table_exists(&self, _request: ConnectorTableRequest) -> Result<bool, ConnectorError> {
-        Err(suspended())
-    }
-    fn table_exists_async(
-        &self,
-        _request: ConnectorTableRequest,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<bool, ConnectorError>> + Send + '_>,
-    > {
-        Box::pin(async { Err(suspended()) })
-    }
-    fn list_tables(
-        &self,
-        _request: ConnectorListTablesRequest,
-    ) -> Result<Vec<ConnectorTableIdentity>, ConnectorError> {
-        Err(suspended())
-    }
-    fn list_tables_async(
-        &self,
-        _request: ConnectorListTablesRequest,
-    ) -> futures::future::BoxFuture<'_, Result<Vec<ConnectorTableIdentity>, ConnectorError>> {
-        Box::pin(async { Err(suspended()) })
-    }
-    fn discover_table_async(
-        &self,
-        _request: ConnectorTableRequest,
-        _projection: novarocks_connector_api::connector::DiscoveryProjection,
-        _cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
-    ) -> BoxFuture<'_, Result<novarocks_connector_api::connector::DiscoveredRelation, ConnectorError>>
-    {
-        Box::pin(async { Err(suspended()) })
-    }
-
-    fn prepare_table(
-        &self,
-        _request: ConnectorTableRequest,
-    ) -> novarocks_connector_api::connector::ConnectorTablePreparationFuture<'_> {
-        Box::pin(async { Err(suspended()) })
-    }
-    fn create_prepared_table(
-        &self,
-        _preparation: novarocks_connector_api::connector::ConnectorTablePreparation,
-        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
-            '_,
-        >,
-    ) -> Result<
-        ConnectorTableMetadata,
-        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
-    > {
-        Err(suspended().into())
-    }
-    fn load_table(
-        &self,
-        _request: ConnectorTableRequest,
-        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
-            '_,
-        >,
-    ) -> Result<
-        ConnectorTableMetadata,
-        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
-    > {
-        Err(suspended().into())
-    }
-
-    fn read_reference_facts(
-        &self,
-        _request: ConnectorReadReferenceFactsRequest,
-    ) -> Result<ConnectorReadReferenceFacts, ConnectorError> {
-        Err(suspended())
-    }
-    fn read_reference_facts_async(
-        &self,
-        _request: ConnectorReadReferenceFactsRequest,
-    ) -> BoxFuture<'_, Result<ConnectorReadReferenceFacts, ConnectorError>> {
-        Box::pin(async { Err(suspended()) })
-    }
-    fn capture_table_object_binding(
-        &self,
-        _request: ConnectorTableObjectCaptureRequest,
-    ) -> Result<ConnectorTableObjectBinding, ConnectorError> {
-        Err(suspended())
-    }
-    fn capture_table_object_binding_async(
-        &self,
-        _request: ConnectorTableObjectCaptureRequest,
-    ) -> BoxFuture<'_, Result<ConnectorTableObjectBinding, ConnectorError>> {
-        Box::pin(async { Err(suspended()) })
-    }
-    fn exact_semantic_revision(
-        &self,
-        _table: &ConnectorTableHandle,
-        _selector: ConnectorReadSelector,
-    ) -> Result<ConnectorExactSemanticRevision, ConnectorError> {
-        Err(suspended())
-    }
-}
-
+use crate::catalog::Catalog as PaimonGenericControl;
 impl ConnectorScanPlanning for PaimonGenericControl {
     fn catalog_name(&self) -> &CatalogName {
-        &self.descriptor.catalog_name
+        &self.key.catalog_name
     }
     fn begin_scan(
         &self,
@@ -345,12 +214,22 @@ impl ConnectorCatalogControlFactory for PaimonControlRoleBindingFactory {
             let catalog_properties = properties.as_catalog_properties().clone();
             validate_role_properties(&catalog_properties, catalogs.as_deref())?;
             let descriptor = descriptor(catalog_properties.handle());
+            let incarnation =
+                LocalConnectorBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes());
             let generic = Arc::new(PaimonGenericControl {
-                descriptor: descriptor.clone(),
+                key: novarocks_connector_types::LocalConnectorBindingKey {
+                    catalog_name: descriptor.catalog_name.clone(),
+                    incarnation,
+                },
+                installation: catalogs
+                    .as_ref()
+                    .and_then(|map| map.get(catalog_properties.handle()))
+                    .and_then(PausedPaimonDeployment::installation)
+                    .cloned(),
             });
             let control = ConnectorControlBinding::try_new(
                 descriptor,
-                LocalConnectorBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes()),
+                incarnation,
                 novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
                     uuid::Uuid::now_v7().into_bytes(),
                 ),
@@ -541,7 +420,8 @@ fn invalid_definition(detail: impl AsRef<str>) -> ConnectorMaterializationError 
 mod suspension_tests {
     use super::*;
     use novarocks_connector_types::{
-        CatalogProperty, CatalogVersion, ConnectorScanSelection, ConnectorTableObjectSelector,
+        CatalogProperty, CatalogVersion, ConnectorNamespaceIdentity, ConnectorReadSelector,
+        ConnectorScanSelection, ConnectorTableIdentity, ConnectorTableObjectSelector,
     };
     use std::num::NonZeroUsize;
     use std::time::{Duration, Instant};
@@ -673,7 +553,7 @@ mod suspension_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn every_catalog_and_schema_entry_refuses_with_the_same_restoration_condition() {
+    async fn uninstalled_projection_refuses_all_catalog_and_schema_operations() {
         let binding = materialize(1).await;
         let metadata = binding.control().metadata();
         let context = request_context();

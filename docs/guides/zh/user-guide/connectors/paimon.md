@@ -1,92 +1,40 @@
-# Paimon Connector（读取暂停）
+# Paimon Connector
 
-Paimon Connector 当前已暂停目录与读取能力。注册、catalog 配置与投影保留，catalog
-可正常 materialize；目录和读取入口返回带暂停原因与恢复条件的 `Unsupported`，
-不提供 pure program、不进入 pure catalogue，BE bind 也明确拒绝。
+当前可以在静态 S3 Filesystem Catalog 中列库、列表和查看普通表的字段。数据扫描、历史选择、系统表和写操作尚未开放。NovaRocks 使用 paimon-rust 0.6.0 候选源码。临时依赖见 ADR-0483，存储授权见 ADR-0484。
 
-NovaRocks 暂时采用 paimon-rust 0.6.0 候选源码和 Mosaic 0.3.0 的兼容补丁。
-恢复查询前仍需满足 [ADR-0138](../../../../adr/ADR-0138-vendored-paimon-read-host-patch.md)
-的授权读取边界并验证分布式读取。依赖范围与退出条件见 [ADR-0483](../../../../adr/ADR-0483-bound-paimon-reader-dependency-patches.md)。
+## 静态配置
 
-下面保留 catalog 配置示例，以及暂停前的读取范围与语义约定。历史读取范围包括
-Filesystem Catalog、Parquet 数据文件、append-only 表，以及
-`merge-engine=deduplicate` 的主键表；这些读取能力仅在恢复并重新验收后适用。
-NovaRocks 不拥有 Paimon 写入、提交、DDL、维护或统计信息采集权限。
-
-## Catalog 配置保留
-
-在部署角色的 `novarocks/catalog/paimon_prod.properties` 声明：
+在各角色的 `novarocks/catalog/paimon_prod.properties` 中声明同一仓库，各进程独立读取自己的环境变量。请替换示例地址、区域和存储桶，并为账户提供仓库前缀内的列表与对象读取权限。
 
 ```properties
 connector.name=paimon
 paimon.catalog.type=filesystem
 warehouse=s3://company-lake/paimon
+fs.s3.enabled=true
+s3.endpoint=https://s3.us-east-1.amazonaws.com
+s3.region=us-east-1
+s3.path-style-access=false
+s3.aws-access-key=${ENV:PAIMON_ACCESS_KEY}
+s3.aws-secret-key=${ENV:PAIMON_SECRET_KEY}
+fs.cache.enabled=false
 ```
 
-配置保留 catalog 注册和展示，Paimon 目录与读取操作仍返回 `Unsupported`。本阶段仅接受 `paimon.catalog.type` 与 `warehouse` 两项 Paimon 属性。
+只有部署了 Alluxio 缓存管理器时才能启用 `fs.cache.enabled`。仅保留仓库地址的旧配置可用于展示目录，不具备存储访问能力。禁止用本地文件地址访问表。
 
-## 历史读取语义（仅恢复后适用）
+## 查看表
 
-以下记录暂停前的读取约定，供恢复时重新验收。当前目录与读取操作仍返回 `Unsupported`。
-
-- append-only 表返回当前快照中所有有效数据文件的行。
-- 主键表支持默认 `deduplicate` merge engine，包括固定 bucket 和动态 bucket。
-  NovaRocks 在 Connector 内完成跨文件 upsert/delete 合并，再把当前结果交给引擎的
-  filter、limit、join 与聚合算子。
-- 支持单个有符号整数 `sequence.field`；相同 sequence 的胜者遵循 Paimon 的确定性
-  顺序语义。
-- 查询准备阶段冻结 schema ID、snapshot ID、manifest/file set 和 merge recipe。
-  查询运行期间外部发布新快照不会改变该查询；之后的新查询会看到新快照。
-- schema evolution 依赖 Paimon field ID，支持 rename、reorder、nullable 增列与非键列
-  删除后的历史文件读取。
-- 数据文件必须是 Parquet。首期支持 uncompressed、Snappy、Zstd 和 LZ4 Raw。
-
-## 外部保留前提（仅恢复后适用）
-
-恢复读取后，NovaRocks 冻结读取视图，但不会向 Paimon 写入 tag、consumer 状态或任何保留租约，
-因此它不拥有 snapshot、manifest、schema 与数据文件的 GC/expiration 决策。外部
-Paimon writer/maintenance 的保留窗口必须覆盖 NovaRocks 最长查询时长，并留出任务
-排队、重试及运维时钟偏差的余量。在途查询所引用的对象若被外部清理，查询会明确
-失败；它不会切换到 latest snapshot、返回部分结果，或把缺失对象当成空表。
-
-恢复读取后，调整 snapshot expiration 或 orphan cleanup 前，运维方必须确认没有仍可能读取目标
-snapshot 的 NovaRocks 查询。需要跨系统保证长查询不受 GC 影响时，应由外部 Paimon
-治理建立可验证的保留策略；PAI-1 不提供此类写侧租约。
-
-## 明确不支持的能力
-
-Paimon 仍不提供写入、DDL、维护和统计采集能力。`INSERT`、Paimon 表 DDL、`ALTER TABLE ... OPTIMIZE` 和
-`ANALYZE TABLE` 会在 FE 编译或 Connector capability 边界返回错误，不会尝试降级为
-其他 connector 的实现。
-
-暂停前的读取支持矩阵还拒绝 ORC/Avro 数据文件、deletion vector、aggregation merge engine、
-postpone bucket、多个 sequence field、嵌套类型、`TIMESTAMP_LTZ`、data evolution、
-system table、change-window、procedure、named reference 和 pinned-file-set 读取。
-恢复读取后，未知且可能影响读语义的 Paimon 表属性仍须失败关闭。
-
-## 保留的手工 fixture 配方
-
-Paimon 读取能力与产品测试均已暂停；保留的是 Connector 注册、catalog 配置与投影。Paimon SQL suite、既有读取组件测试以及 13 个依赖 Paimon 的 System 场景均关闭，包含六个 connector 场景、五个 mixed catalog-planning 场景和两个 scan-readiness 场景。runner 明确拒绝选择这些场景，暂停状态不表示验收通过。
-
-仓库中的 `docker/paimon-read` 使用固定版本的 Spark/Paimon 创建外部 fixture，并用
-Spark 直接读取产生 oracle。以下保留历史配方；prepare/verify 是可手工调用的输入工具，SQL 验收命令当前被拒绝，CI 不准备 Paimon fixture。cleanup 继续可调用，用于清理匹配 run-id 的既有私有 fixture：
-
-```bash
-# Prepare the shared project as described in docker/iceberg-rest/README.md.
-source docker/iceberg-rest/runtime/local/env.sh
-export PAI_RUN_ID="paimon-local-$(date +%s)"
-export PAI_REPORT_ROOT="$PWD/reports/paimon/$PAI_RUN_ID"
-docker/paimon-read/prepare.sh \
-  --run-id "$PAI_RUN_ID" \
-  --output-dir "$PAI_REPORT_ROOT/fixture"
-
-cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
-  --config "$PAI_REPORT_ROOT/fixture/sql-runner.toml" \
-  --suite paimon --mode verify
-
-docker/paimon-read/cleanup.sh \
-  --run-id "$PAI_RUN_ID" \
-  --output-dir "$PAI_REPORT_ROOT/fixture"
+```sql
+SHOW SCHEMAS FROM paimon_prod;
+SHOW TABLES FROM paimon_prod.fixture;
+DESCRIBE paimon_prod.fixture.append_rename;
 ```
 
-保留的产品验收场景使用 `1FE+3BE`；恢复运行须先满足上述上游版本与授权读取边界，再明确并重新验证测试范围，当前无重新启用开关。
+目录按 `<database>.db/<table>` 定位，表定义与数据快照由 SDK 解释。列表中的表可能具有尚不支持的种类、选项或字段。遇到这些情况，查询会明确报错。暂不解析包含路径分隔符、分支或系统表语法的名称。
+
+同一语句保留首次选择的字段、表位置和快照。无数据的表保留为空。只改列名时，新语句可以看到新定义，快照号仍可能与旧语句相同。每个主体分别取得读取授权。
+
+外部写者须在查询与任务重试结束前保留 Schema、快照、清单和文件。NovaRocks 不写入租约或标签。Filesystem 通过受权位置与最早可读 Schema 的指纹识别对象，无法保证辨认同位置、同定义的重建。请避免在途复用路径。
+
+## 验证范围
+
+`connector/paimon-catalog-discovery` 为显式 System 场景。它消费已发布的 v2 样本，核对目录和 `compacted` 或 `schema` 阶段的字段。该场景不属于默认 CI。原有数据查询场景与 Paimon SQL 套件仍暂停。
