@@ -24,7 +24,6 @@ use crate::{
 };
 use novarocks_connector_types::{ConnectorError as Error, ConnectorErrorKind};
 
-
 pub(crate) fn unsupported() -> Error {
     Error::new(
         ConnectorErrorKind::Unsupported,
@@ -35,7 +34,10 @@ pub(crate) fn unsupported() -> Error {
 pub(crate) fn admit_split(unit: &paimon::DataSplit) -> Result<(), Error> {
     // Keep SDK order and all positional metadata, including null DV slots.
     if unit.is_streaming()
-        || unit.data_files().iter().any(|file| file.external_path.is_some())
+        || unit
+            .data_files()
+            .iter()
+            .any(|file| file.external_path.is_some())
     {
         return Err(unsupported());
     }
@@ -57,7 +59,7 @@ impl Table {
                 if f.id() == i32::MAX || f.name().eq_ignore_ascii_case(COUNT) {
                     return Err(unsupported());
                 }
-                let ty=Type::from_sdk(f.data_type())?;
+                let ty = Type::from_sdk(f.data_type())?;
                 Key::try_new(
                     f.id(),
                     f.name(),

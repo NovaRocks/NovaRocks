@@ -22,7 +22,9 @@ use crate::{
     resources::PaimonExecutionResources as Resources,
 };
 use arrow::{
-    array::{Array, ArrayRef, BinaryArray, BinaryViewArray, Int32Array, StringArray, StringViewArray},
+    array::{
+        Array, ArrayRef, BinaryArray, BinaryViewArray, Int32Array, StringArray, StringViewArray,
+    },
     record_batch::RecordBatch,
 };
 use novarocks_connector_api::connector::read_stack::{PageOutputCustody, SourcePage};
@@ -47,7 +49,10 @@ fn check(batch: &RecordBatch, columns: &[Key]) -> Result<(), Error> {
         if field.name() != c.name()
             || (!c.nullable() && a.null_count() != 0)
             || !c.data_type().accepts(a.data_type())
-            || field.metadata().get("PARQUET:field_id").is_some_and(|id| id.parse::<i32>()!=Ok(c.field_id()))
+            || field
+                .metadata()
+                .get("PARQUET:field_id")
+                .is_some_and(|id| id.parse::<i32>() != Ok(c.field_id()))
         {
             return Err(invalid());
         }
@@ -99,10 +104,11 @@ fn page(
                     .saturating_add(strings.value_data().len() as u64);
                 grow(resources, &mut fresh, estimate)?;
                 Arc::new(strings.iter().collect::<StringViewArray>())
-            } else if let Some(binary)=a.as_any().downcast_ref::<BinaryArray>(){
-                let estimate = (rows as u64).saturating_mul(17)
+            } else if let Some(binary) = a.as_any().downcast_ref::<BinaryArray>() {
+                let estimate = (rows as u64)
+                    .saturating_mul(17)
                     .saturating_add(binary.value_data().len() as u64);
-                grow(resources,&mut fresh,estimate)?;
+                grow(resources, &mut fresh, estimate)?;
                 Arc::new(binary.iter().collect::<BinaryViewArray>())
             } else {
                 let data = a.to_data();

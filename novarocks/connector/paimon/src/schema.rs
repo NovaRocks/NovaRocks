@@ -56,23 +56,35 @@ impl PaimonDataType {
             S::Date(_) => Self::Date32,
             S::Decimal(d) => Self::decimal(
                 d.precision().try_into().map_err(|_| unsupported())?,
-                d.scale().try_into().map_err(|_| unsupported())?)?,
-            S::Timestamp(t) if matches!(t.precision(), 3 | 6) => Self::timestamp(t.precision() as u8)?,
+                d.scale().try_into().map_err(|_| unsupported())?,
+            )?,
+            S::Timestamp(t) if matches!(t.precision(), 3 | 6) => {
+                Self::timestamp(t.precision() as u8)?
+            }
             _ => return Err(unsupported()),
         })
     }
 
     pub(crate) fn accepts(self, physical: &arrow::datatypes::DataType) -> bool {
-        use arrow::datatypes::{DataType as A,TimeUnit};
-        match (self,physical) {
-            (Self::Boolean,A::Boolean) | (Self::Int8,A::Int8)
-            |(Self::Int16,A::Int16)|(Self::Int32,A::Int32)|(Self::Int64,A::Int64)
-            |(Self::Float32,A::Float32)|(Self::Float64,A::Float64)
-            |(Self::Utf8,A::Utf8|A::Utf8View)|(Self::Binary,A::Binary|A::BinaryView)
-            |(Self::Date32,A::Date32)
-            |(Self::TimestampMillis{precision:3},A::Timestamp(TimeUnit::Millisecond,None))
-            |(Self::TimestampMicros{precision:6},A::Timestamp(TimeUnit::Microsecond,None)) => true,
-            (Self::Decimal128{precision,scale},A::Decimal128(p,s)) => precision==*p && i8::try_from(scale)==Ok(*s),
+        use arrow::datatypes::{DataType as A, TimeUnit};
+        match (self, physical) {
+            (Self::Boolean, A::Boolean)
+            | (Self::Int8, A::Int8)
+            | (Self::Int16, A::Int16)
+            | (Self::Int32, A::Int32)
+            | (Self::Int64, A::Int64)
+            | (Self::Float32, A::Float32)
+            | (Self::Float64, A::Float64)
+            | (Self::Utf8, A::Utf8 | A::Utf8View)
+            | (Self::Binary, A::Binary | A::BinaryView)
+            | (Self::Date32, A::Date32)
+            | (Self::TimestampMillis { precision: 3 }, A::Timestamp(TimeUnit::Millisecond, None))
+            | (Self::TimestampMicros { precision: 6 }, A::Timestamp(TimeUnit::Microsecond, None)) => {
+                true
+            }
+            (Self::Decimal128 { precision, scale }, A::Decimal128(p, s)) => {
+                precision == *p && i8::try_from(scale) == Ok(*s)
+            }
             _ => false,
         }
     }

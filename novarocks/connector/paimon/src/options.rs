@@ -17,19 +17,28 @@
 
 //! Validate references in the current schema. The SDK resolves its actual
 //! read mode, sequence ordering, aggregation and deletion vector handling.
+use crate::recipe::invalid;
 use novarocks_connector_types::ConnectorError;
 use paimon::spec::TableSchema;
-use crate::recipe::invalid;
 
-pub(crate) fn check_model(schema:&TableSchema)->Result<(),ConnectorError>{
-    let options=schema.core_options();
-    let exists=|name:&str|schema.fields().iter().any(|f| f.name()==name);
-    if schema.primary_keys().iter().chain(schema.partition_keys()).any(|name| !exists(name)){
+pub(crate) fn check_model(schema: &TableSchema) -> Result<(), ConnectorError> {
+    let options = schema.core_options();
+    let exists = |name: &str| schema.fields().iter().any(|f| f.name() == name);
+    if schema
+        .primary_keys()
+        .iter()
+        .chain(schema.partition_keys())
+        .any(|name| !exists(name))
+    {
         return Err(invalid());
     }
     if !schema.primary_keys().is_empty() {
         options.merge_engine().map_err(crate::file_io::sdk_error)?;
-        if options.sequence_fields().into_iter().any(|field| !exists(field)){
+        if options
+            .sequence_fields()
+            .into_iter()
+            .any(|field| !exists(field))
+        {
             return Err(invalid());
         }
     }
@@ -39,7 +48,7 @@ pub(crate) fn check_model(schema:&TableSchema)->Result<(),ConnectorError>{
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn model(engine:&str,sequence:&str)->TableSchema{
+    fn model(engine: &str, sequence: &str) -> TableSchema {
         serde_json::from_value(serde_json::json!({
             "version":3,"id":2,"fields":[{"id":0,"name":"id","type":"INT NOT NULL"},{"id":4,"name":"seq","type":"INT"}],
             "highestFieldId":4,"partitionKeys":[],"primaryKeys":["id"],
@@ -47,11 +56,17 @@ mod tests {
         })).unwrap()
     }
     #[test]
-    fn sdk_engines_and_sequence_names_are_checked_independently(){
-        for engine in ["deduplicate","first-row","partial-update","aggregation","sparse-update"] {
-            check_model(&model(engine,"id,seq")).unwrap();
+    fn sdk_engines_and_sequence_names_are_checked_independently() {
+        for engine in [
+            "deduplicate",
+            "first-row",
+            "partial-update",
+            "aggregation",
+            "sparse-update",
+        ] {
+            check_model(&model(engine, "id,seq")).unwrap();
         }
-        assert!(check_model(&model("deduplicate","seq,missing")).is_err());
-        assert!(check_model(&model("unknown","seq")).is_err());
+        assert!(check_model(&model("deduplicate", "seq,missing")).is_err());
+        assert!(check_model(&model("unknown", "seq")).is_err());
     }
 }

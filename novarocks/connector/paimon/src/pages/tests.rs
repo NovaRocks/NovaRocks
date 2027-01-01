@@ -16,9 +16,9 @@
 // under the License.
 
 use super::*;
+use crate::read_layout::count;
 use crate::schema::PaimonDataType as Type;
 use arrow::datatypes::DataType;
-use crate::read_layout::count;
 use novarocks_connector_api::connector::{
     ConnectorExecutionResources, ConnectorReservationBackend, ConnectorResourceCheckpoint,
     ConnectorResourceClass, ConnectorResourceLedger,
@@ -121,34 +121,68 @@ fn zero_projection_preserves_rows_and_denial_returns_no_page() {
 
 #[test]
 fn scalar_channels_keep_decimal_scale_negative_micros_nulls_and_binary() {
-    use arrow::array::{Decimal128Array,TimestampMicrosecondArray};
-    let stop=StopSource::new();
-    let resources=resources(&stop,u64::MAX);
-    let values=vec![
-        Arc::new(Decimal128Array::from(vec![Some(-100),None]).with_precision_and_scale(38,2).unwrap()) as ArrayRef,
-        Arc::new(TimestampMicrosecondArray::from(vec![Some(-1),None])),
-        Arc::new(BinaryArray::from(vec![Some(&[0,255][..]),None])),
+    use arrow::array::{Decimal128Array, TimestampMicrosecondArray};
+    let stop = StopSource::new();
+    let resources = resources(&stop, u64::MAX);
+    let values = vec![
+        Arc::new(
+            Decimal128Array::from(vec![Some(-100), None])
+                .with_precision_and_scale(38, 2)
+                .unwrap(),
+        ) as ArrayRef,
+        Arc::new(TimestampMicrosecondArray::from(vec![Some(-1), None])),
+        Arc::new(BinaryArray::from(vec![Some(&[0, 255][..]), None])),
     ];
-    let batch=RecordBatch::try_from_iter(["d","ts","b"].into_iter().zip(values)).unwrap();
-    let mut keys=vec![
-        Key::try_new(11,"d",Type::decimal(38,2).unwrap(),true,0).unwrap(),
-        Key::try_new(22,"ts",Type::timestamp(6).unwrap(),true,1).unwrap(),
-        Key::try_new(33,"b",Type::Binary,true,2).unwrap(),
+    let batch = RecordBatch::try_from_iter(["d", "ts", "b"].into_iter().zip(values)).unwrap();
+    let mut keys = vec![
+        Key::try_new(11, "d", Type::decimal(38, 2).unwrap(), true, 0).unwrap(),
+        Key::try_new(22, "ts", Type::timestamp(6).unwrap(), true, 1).unwrap(),
+        Key::try_new(33, "b", Type::Binary, true, 2).unwrap(),
     ];
-    let out=page(batch.clone(), &keys,&keys,&resources).unwrap();
-    assert_eq!(out.block(0).unwrap().as_any().downcast_ref::<Decimal128Array>().unwrap().value(0),-100);
-    assert_eq!(out.block(1).unwrap().as_any().downcast_ref::<TimestampMicrosecondArray>().unwrap().value(0),-1);
-    assert_eq!(out.block(2).unwrap().as_any().downcast_ref::<BinaryViewArray>().unwrap().value(0),&[0,255]);
-    for n in 0..3 { assert!(out.block(n).unwrap().is_null(1)); }
-    keys[0]=Key::try_new(11,"d",Type::decimal(38,1).unwrap(),true,0).unwrap();
-    assert!(check(&batch,&keys).is_err());
+    let out = page(batch.clone(), &keys, &keys, &resources).unwrap();
+    assert_eq!(
+        out.block(0)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Decimal128Array>()
+            .unwrap()
+            .value(0),
+        -100
+    );
+    assert_eq!(
+        out.block(1)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<TimestampMicrosecondArray>()
+            .unwrap()
+            .value(0),
+        -1
+    );
+    assert_eq!(
+        out.block(2)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<BinaryViewArray>()
+            .unwrap()
+            .value(0),
+        &[0, 255]
+    );
+    for n in 0..3 {
+        assert!(out.block(n).unwrap().is_null(1));
+    }
+    keys[0] = Key::try_new(11, "d", Type::decimal(38, 1).unwrap(), true, 0).unwrap();
+    assert!(check(&batch, &keys).is_err());
 }
 #[test]
 fn mismatched_field_id_fails_even_when_name_and_type_match() {
-    use arrow::datatypes::{Field,Schema};
-    let (batch,keys)=data();
-    let field=Field::new("id",DataType::Int32,true).with_metadata(
-        [("PARQUET:field_id".into(),"3".into())].into());
-    let bad=RecordBatch::try_new(Arc::new(Schema::new(vec![field])),vec![batch.column(0).clone()]).unwrap();
-    assert!(check(&bad,&keys[..1]).is_err());
+    use arrow::datatypes::{Field, Schema};
+    let (batch, keys) = data();
+    let field = Field::new("id", DataType::Int32, true)
+        .with_metadata(std::collections::HashMap::from([("PARQUET:field_id".to_string(), "3".to_string())]));
+    let bad = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![field])),
+        vec![batch.column(0).clone()],
+    )
+    .unwrap();
+    assert!(check(&bad, &keys[..1]).is_err());
 }

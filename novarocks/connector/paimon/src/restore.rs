@@ -124,3 +124,15 @@ pub(crate) fn start(
         .map_err(sdk_error)?;
     Ok((batches.map(|result| result.map_err(sdk_error)).boxed(), io))
 }
+
+/// Unfiltered reference scan over the very same pinned table, for the
+/// explicit fixture test only. No projection, host Split codec or grouping.
+#[cfg(feature="testkit")]
+pub async fn sdk_reference(installation:&Arc<Installation>,request:ConnectorRequestContext,view:&PaimonReadView)->Result<Batches,Error>{
+    let io=installation.open(request,None)?;
+    let table=view.table(installation,&io)?;
+    let builder=table.new_read_builder();
+    let plan=builder.new_scan().plan().await.map_err(sdk_error)?;
+    let stream=builder.new_read().map_err(sdk_error)?.to_arrow(plan.splits()).map_err(sdk_error)?;
+    Ok(stream.map(move |result| {let _keep=&io; result.map_err(sdk_error)}).boxed())
+}

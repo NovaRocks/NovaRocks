@@ -59,10 +59,13 @@ pub(crate) fn typed(
     creation: &mut Creation<'_>,
 ) -> Created<(Field, FunctionValueType)> {
     creation.work(field.name().len() + 1)?;
-    let logical=crate::schema::PaimonDataType::from_sdk(field.data_type()).map_err(|_|unsupported())?;
+    let logical =
+        crate::schema::PaimonDataType::from_sdk(field.data_type()).map_err(|_| unsupported())?;
     let arrow = paimon::arrow::paimon_type_to_arrow_field(field.name(), field.data_type())
         .map_err(|_| unsupported())?;
-    if !logical.accepts(arrow.data_type()){return Err(unsupported().into());}
+    if !logical.accepts(arrow.data_type()) {
+        return Err(unsupported().into());
+    }
     creation.request(ValueTypeRef::storage_allocation_layout().map_err(|_| unsupported())?)?;
     let semantic = ValueTypeRef::try_from_external_field(&arrow, creation.storage())
         .map_err(|_| unsupported())?;
