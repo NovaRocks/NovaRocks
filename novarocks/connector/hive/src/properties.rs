@@ -128,12 +128,28 @@ pub fn extension(key: &str) -> bool {
 pub fn targets(key: &str) -> Option<&'static [&'static str]> {
     match key {
         "fs.native-s3.enabled" => Some(&["fs.s3.enabled"]),
+        FILE_COUNT => Some(&[FILE_BYTES]),
+        QUERY_FILE_COUNT => Some(&[QUERY_FILE_BYTES]),
         GLACIER_ALIAS => Some(&[GLACIER]),
         TIMEOUT_ALIAS => Some(&[CONNECT, READ]),
         IMPERSONATION_ALIAS => Some(&[IMPERSONATION]),
         _ => None,
     }
 }
+/// Interpret the original setter only after role-local references have been
+/// resolved. Both legacy HiveConfig counters budget one KiB per entry.
+pub fn canonical_value(spelling: &str, value: String) -> Result<String> {
+    if !matches!(spelling, FILE_COUNT | QUERY_FILE_COUNT) {
+        return Ok(value);
+    }
+    let count = value
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n >= 0 && n.checked_mul(1024).is_some())
+        .ok_or_else(|| anyhow::anyhow!("Invalid Hive cache size for {spelling}"))?;
+    Ok(format!("{count}kB"))
+}
+
 pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: crate::CONNECTOR_NAME,
     owner: OWNER,

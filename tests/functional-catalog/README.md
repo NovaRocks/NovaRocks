@@ -162,6 +162,7 @@ Catalog attachment, role-local installation, versions, and restart
 - `system-scenario:connector/catalog-read-write-runtime` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/catalog-ready-lifecycle` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/catalog-version-drain` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/hive-cache-flush` · [definition](../system-test-runner/src/scenarios/hive_cache_flush.rs)
 - `system-scenario:connector/hive-hms-cache` · [definition](../system-test-runner/src/scenarios/hive_hms_cache.rs)
 
 **System secondary**
@@ -1689,6 +1690,7 @@ Object-store access and object read, write, and delete behavior
 
 **System secondary**
 
+- `system-scenario:connector/hive-cache-flush` · [definition](../system-test-runner/src/scenarios/hive_cache_flush.rs)
 - `system-scenario:connector/hive-hms-cache` · [definition](../system-test-runner/src/scenarios/hive_hms_cache.rs)
 - `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
 - `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
@@ -2103,6 +2105,7 @@ Query result layout, delivery, replay, and retention
 
 **System secondary**
 
+- `system-scenario:connector/hive-cache-flush` · [definition](../system-test-runner/src/scenarios/hive_cache_flush.rs)
 - `system-scenario:connector/hive-file-discovery` · [definition](../system-test-runner/src/scenarios/hive_file_discovery.rs)
 - `system-scenario:connector/hive-hms-cache` · [definition](../system-test-runner/src/scenarios/hive_hms_cache.rs)
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
@@ -2156,6 +2159,7 @@ Native role settings, directories, and startup readiness
 - `system-scenario:auth-g1/insecure` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/query-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:connector/hive-cache-flush` · [definition](../system-test-runner/src/scenarios/hive_cache_flush.rs)
 - `system-scenario:connector/hive-hms-cache` · [definition](../system-test-runner/src/scenarios/hive_hms_cache.rs)
 - `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
@@ -2927,6 +2931,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-insert` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
+- `system-scenario:connector/hive-cache-flush` · [definition](../system-test-runner/src/scenarios/hive_cache_flush.rs)
 - `system-scenario:connector/hive-incremental-splits` · [definition](../system-test-runner/src/scenarios/hive_incremental_splits.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)

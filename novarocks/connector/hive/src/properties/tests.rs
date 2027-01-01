@@ -208,21 +208,23 @@ fn file_status_sharing_is_opt_in_with_explicit_exclusions() {
         (FILE_EXCLUDED, "sales.items.sub"),
         (FILE_TTL, "-1m"),
         (QUERY_FILE_BYTES, "zero"),
-        (FILE_COUNT, "-1"),
-        (QUERY_FILE_COUNT, "9223372036854775807"),
     ] {
         let mut bad = values.clone();
         bad.insert(key.into(), text.into());
         assert!(Config::parse(&bad, false).is_err(), "{key}={text}");
     }
-    values.insert(FILE_COUNT.into(), "3".into());
-    values.insert(QUERY_FILE_COUNT.into(), "4".into());
+    assert!(canonical_value(FILE_COUNT, "-1".into()).is_err());
+    assert!(canonical_value(QUERY_FILE_COUNT, i64::MAX.to_string()).is_err());
+    values.insert(
+        FILE_BYTES.into(),
+        canonical_value(FILE_COUNT, "3".into()).unwrap(),
+    );
+    values.insert(
+        QUERY_FILE_BYTES.into(),
+        canonical_value(QUERY_FILE_COUNT, "4".into()).unwrap(),
+    );
     let old = parse(&values);
     assert_eq!((old.shared_bytes, old.query_bytes), (3072, 4096));
-    values.insert(FILE_BYTES.into(), "3kB".into());
-    assert!(Config::parse(&values, true).is_err());
-    values.remove(FILE_COUNT);
-    values.remove(QUERY_FILE_COUNT);
     values.insert(QUERY_FILE_BYTES.into(), "0MB".into());
     values.insert(FILE_TTL.into(), "0s".into());
     let disabled = parse(&values);

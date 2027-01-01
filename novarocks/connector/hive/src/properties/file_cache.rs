@@ -51,27 +51,15 @@ impl FileCacheSettings {
                 .map(|item| Pattern::parse(key, item))
                 .collect::<Result<Vec<_>>>()
         };
-        // Airlift resolves references before applying the legacy long setter.
-        // HiveConfig budgets one KiB per entry for both legacy count settings.
-        let size = |key: &str, count: &str, default: &str| -> Result<usize> {
-            let bytes = match (values.get(key), values.get(count)) {
-                (Some(_), Some(_)) => anyhow::bail!("Duplicate Hive property {key}"),
-                (None, Some(text)) => text
-                    .parse::<i64>()
-                    .ok()
-                    .filter(|n| *n >= 0)
-                    .and_then(|n| n.checked_mul(1024))
-                    .ok_or_else(|| anyhow::anyhow!("Invalid Hive cache size for {count}"))?
-                    as u64,
-                (value, None) => parse_data_size(value.map_or(default, String::as_str))
-                    .map_err(|_| anyhow::anyhow!("Invalid Hive cache size for {key}"))?,
-            };
+        let size = |key: &str, default: &str| -> Result<usize> {
+            let bytes = parse_data_size(values.get(key).map_or(default, String::as_str))
+                .map_err(|_| anyhow::anyhow!("Invalid Hive cache size for {key}"))?;
             Ok(usize::try_from(bytes)?)
         };
         Ok(Self {
             ttl,
-            shared_bytes: size(FILE_BYTES, FILE_COUNT, "1GB")?,
-            query_bytes: size(QUERY_FILE_BYTES, QUERY_FILE_COUNT, "100MB")?,
+            shared_bytes: size(FILE_BYTES, "1GB")?,
+            query_bytes: size(QUERY_FILE_BYTES, "100MB")?,
             included: patterns(FILE_TABLES)?,
             excluded: patterns(FILE_EXCLUDED)?,
         })
