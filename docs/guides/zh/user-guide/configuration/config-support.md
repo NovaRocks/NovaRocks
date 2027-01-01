@@ -1692,6 +1692,11 @@
 | `dynamic-filtering.wait-timeout` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Wait for the first dynamic filter |
 | `experimental.join-pushdown.automatic.max-join-to-tables-ratio` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Exclusive automatic join size ratio |
 | `experimental.join-pushdown.automatic.max-table-size` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Maximum automatic join input size |
+| `fs.cache.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-paimon | Use the installed alluxio page store |
+| `fs.s3.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-paimon | Enable role-local S3 reads |
+| `hive.metastore.thrift.catalog-name` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-paimon | Explicit Hive Metastore catalog |
+| `hive.metastore.uri` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-paimon | Single Hive Metastore Thrift endpoint |
+| `hive.metastore.username` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-paimon | Role-local metastore service user |
 | `insert.non-transactional-insert.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Write INSERT batches directly to the target |
 | `jdbc-types-mapped-to-varchar` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Read specific types as text |
 | `join-pushdown.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Allow joins in this catalog |
@@ -1708,6 +1713,11 @@
 | `paimon.catalog.type` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads after verifying authorized paimon-rust I/O and distributed reads (ADR-0483) |
 | `password-credential-name` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Extra credential key for the MySQL password |
 | `query.comment-format` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Remote query comment template |
+| `s3.aws-access-key` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-paimon | Local S3 key |
+| `s3.aws-secret-key` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-paimon | Local S3 secret |
+| `s3.endpoint` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-paimon | Object store endpoint |
+| `s3.path-style-access` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-paimon | Use path-style addressing |
+| `s3.region` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-paimon | S3 signing region |
 | `statistics.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Read current table estimates |
 | `topn-pushdown.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Allow TopN pushdown |
 | `unsupported-type-handling` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Unsupported column policy |
