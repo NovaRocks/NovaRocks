@@ -1,0 +1,368 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Unstable execution bridge for the repository's language bindings and benchmarks.
+//!
+//! Source plans are the public input to search readers. Candidate and scoring
+//! requests below are internal execution stages: Core owns their ordering and
+//! global result coordination. Writer adapters forward their existing commit
+//! identifiers through the same bridge. This module is available only with `internal-api`.
+
+mod split_output;
+pub use split_output::{split_output_requirements, SplitOutputRequirements};
+
+pub use super::search_task::{SearchTask, SearchTaskExecutor, SearchTaskResult};
+use super::{
+    BatchVectorRead, CommitMessage, GlobalIndexResult, HybridSearchBuilder, SystemRead, Table,
+    TableWrite, VectorRead, VectorScanPlan,
+};
+
+/// Read system metadata using the catalog URI for managed file paths when the
+/// binding decoded the table location for FileIO.
+pub fn new_system_read_with_catalog_location(
+    table: &Table,
+    name: &str,
+    catalog_location: &str,
+) -> crate::Result<SystemRead> {
+    SystemRead::new(table.clone(), name, Some(catalog_location))
+}
+
+/// Final location of a staged Format Table file. Ordinary manifest messages
+/// have no single publication target.
+pub fn format_target_path(message: &CommitMessage) -> Option<&str> {
+    message
+        .format_file
+        .as_ref()
+        .map(|file| file.target_path.as_str())
+}
+
+/// Opaque same-version state for transferring a prepared Format Table write
+/// to a worker. Java's manifest message serializer cannot encode a staged file.
+pub fn format_message_state(message: &CommitMessage) -> crate::Result<Vec<u8>> {
+    let file = message
+        .format_file
+        .as_ref()
+        .ok_or_else(|| crate::Error::DataInvalid {
+            message: "Expected a Format Table commit message".into(),
+            source: None,
+        })?;
+    serde_json::to_vec(&(&message.partition, file)).map_err(|err| crate::Error::DataInvalid {
+        message: format!("Cannot serialize Format Table message: {err}"),
+        source: None,
+    })
+}
+
+/// Restore the file, including the abort decision shared by commit message clones.
+pub fn format_message_from_state(state: &[u8], location: &str) -> crate::Result<CommitMessage> {
+    let (partition, file): (Vec<u8>, super::commit_message::FormatFileCommit) =
+        serde_json::from_slice(state).map_err(|err| crate::Error::DataInvalid {
+            message: format!("Invalid Format Table message: {err}"),
+            source: None,
+        })?;
+    let root = location.trim_end_matches('/');
+    if !file.staged_path.starts_with(&format!("{root}/_temporary/"))
+        || !file.target_path.starts_with(&format!("{root}/"))
+        || [&file.staged_path, &file.target_path]
+            .iter()
+            .any(|path| path.split(['/', '\\']).any(|part| part == ".."))
+    {
+        return Err(crate::Error::DataInvalid {
+            message: "Format Table message does not belong to this table".into(),
+            source: None,
+        });
+    }
+    let mut message = CommitMessage::new(partition, 0, vec![]);
+    message.format_file = Some(file);
+    Ok(message)
+}
+
+/// Resolve the specified scan selectors with the loaded table's metadata managers.
+/// An empty selector set leaves the choice of a default snapshot to the caller.
+pub async fn snapshot_for_scan(
+    table: &Table,
+    selectors: &std::collections::HashMap<String, String>,
+) -> crate::Result<Option<crate::spec::Snapshot>> {
+    let options = crate::spec::CoreOptions::new(selectors);
+    options.validate_scan_options()?;
+    let snapshots = table.snapshot_manager();
+    if options.scan_creation_time_millis()?.is_some()
+        || options.scan_file_creation_time_millis()?.is_some()
+    {
+        let head = snapshots.get_latest_snapshot().await?;
+        return Ok(
+            super::time_travel::apply_creation_time(table, options, head)
+                .await?
+                .0,
+        );
+    }
+    super::time_travel::travel_to_snapshot(&snapshots, &table.tag_manager(), selectors).await
+}
+
+/// Validate a branch override before resolving snapshot paths. Keep the shared
+/// hint when the lookup stays on the table's current branch.
+pub fn snapshot_manager_for_branch(
+    table: &Table,
+    branch: Option<&str>,
+) -> crate::Result<super::SnapshotManager> {
+    let manager = table.snapshot_manager();
+    match branch {
+        Some(name) if name != table.branch() => {
+            crate::catalog::validate_branch_name(name)?;
+            Ok(manager.with_branch(name))
+        }
+        _ => Ok(manager),
+    }
+}
+
+/// Resolve consumer paths relative to the original table, even on a branch handle.
+pub fn consumer_manager_for_branch(
+    table: &Table,
+    branch: Option<&str>,
+) -> crate::Result<super::ConsumerManager> {
+    if branch.is_none_or(|name| name == table.branch()) {
+        return Ok(table.consumer_manager());
+    }
+    let snapshots = snapshot_manager_for_branch(table, branch)?;
+    Ok(super::ConsumerManager::new(
+        table.file_io().clone(),
+        snapshots.branch_path(),
+    ))
+}
+
+/// Resolve a tag's snapshot using the filesystem catalog's retained-tag fallback.
+pub async fn resolve_tag_snapshot(
+    table: &Table,
+    snapshot_id: Option<i64>,
+) -> crate::Result<crate::spec::Snapshot> {
+    crate::catalog::resolve_tag_snapshot(table, snapshot_id).await
+}
+
+/// Preserve the loaded table's schema cache only when staying on its branch.
+pub fn schema_manager_for_branch(
+    table: &Table,
+    branch: Option<&str>,
+) -> crate::Result<super::SchemaManager> {
+    match branch {
+        Some(name) if name != table.branch() => {
+            let snapshots = snapshot_manager_for_branch(table, Some(name))?;
+            Ok(super::SchemaManager::new(
+                table.file_io().clone(),
+                snapshots.branch_path(),
+            ))
+        }
+        _ => Ok(table.schema_manager().clone()),
+    }
+}
+
+/// Low-level packed video encoder for language bindings. The caller owns the
+/// output stream and publication; table writers should use the normal write API.
+pub struct PackedVideoWriter {
+    inner: Option<Box<crate::arrow::format::video::writer::VideoFormatWriter>>,
+}
+
+impl PackedVideoWriter {
+    pub const DEFAULT_COPY_BUFFER_SIZE: usize =
+        crate::spec::CoreOptions::DEFAULT_BLOB_COPY_BUFFER_SIZE;
+
+    pub fn new(
+        output: Box<dyn crate::io::FileWrite>,
+        file_io: Option<crate::io::FileIO>,
+        uri_reader_factory: Option<std::sync::Arc<dyn crate::io::UriReaderFactory>>,
+        copy_buffer_size: usize,
+    ) -> crate::Result<Self> {
+        Ok(Self {
+            inner: Some(Box::new(
+                crate::arrow::format::video::writer::VideoFormatWriter::new(
+                    output,
+                    file_io,
+                    uri_reader_factory,
+                    copy_buffer_size,
+                )?,
+            )),
+        })
+    }
+
+    pub async fn write(&mut self, batch: &arrow_array::RecordBatch) -> crate::Result<()> {
+        use crate::arrow::format::FormatFileWriter;
+        self.inner
+            .as_mut()
+            .ok_or_else(|| crate::Error::DataInvalid {
+                message: "Video writer is closed".into(),
+                source: None,
+            })?
+            .write(batch)
+            .await
+    }
+
+    pub fn num_bytes(&self) -> usize {
+        use crate::arrow::format::FormatFileWriter;
+        self.inner.as_ref().map_or(0, |writer| writer.num_bytes())
+    }
+
+    pub async fn close(&mut self) -> crate::Result<u64> {
+        use crate::arrow::format::FormatFileWriter;
+        let writer = self.inner.take().ok_or_else(|| crate::Error::DataInvalid {
+            message: "Video writer is closed".into(),
+            source: None,
+        })?;
+        Ok(writer.close().await?.file_size)
+    }
+
+    pub async fn abort(&mut self) -> crate::Result<()> {
+        if let Some(writer) = self.inner.take() {
+            writer.abort().await?;
+        }
+        Ok(())
+    }
+}
+
+pub async fn execute_search_task(
+    table: &Table,
+    task: &[u8],
+    context: &[u8],
+) -> crate::Result<Vec<u8>> {
+    table.execute_search_task(task, context).await
+}
+
+pub async fn read_vector_with_executor(
+    reader: &VectorRead,
+    plan: VectorScanPlan,
+    executor: &dyn SearchTaskExecutor,
+) -> crate::Result<GlobalIndexResult> {
+    reader.read_with_executor(plan, executor).await
+}
+
+pub async fn read_batch_vector_with_executor(
+    reader: &BatchVectorRead,
+    plan: VectorScanPlan,
+    executor: &dyn SearchTaskExecutor,
+) -> crate::Result<Vec<GlobalIndexResult>> {
+    reader.read_with_executor(plan, executor).await
+}
+
+pub async fn read_full_text_with_executor(
+    reader: &super::FullTextRead,
+    plan: super::FullTextScanPlan,
+    executor: &dyn SearchTaskExecutor,
+) -> crate::Result<GlobalIndexResult> {
+    reader.read_with_executor(plan, executor).await
+}
+
+/// Run the exhaustive reference collector for benchmarks without a table option.
+pub async fn read_full_text_exhaustive(
+    reader: &super::FullTextRead,
+    plan: super::FullTextScanPlan,
+) -> crate::Result<GlobalIndexResult> {
+    reader.read_exhaustive(plan, None).await
+}
+
+pub async fn execute_hybrid_with_executor(
+    builder: &HybridSearchBuilder<'_>,
+    executor: &dyn SearchTaskExecutor,
+) -> crate::Result<GlobalIndexResult> {
+    builder.execute_with_executor(executor).await
+}
+
+/// Forward an identifier already supplied by the batch or stream facade.
+pub async fn prepare_commit_with_identifier(
+    writer: &mut TableWrite,
+    commit_identifier: i64,
+) -> crate::Result<Vec<CommitMessage>> {
+    writer
+        .prepare_commit_with_identifier(commit_identifier)
+        .await
+}
+
+/// Resolve named partitions with the schema and options used by the scan.
+/// Only the resulting values travel with a split, never a table or its credentials.
+#[derive(Clone)]
+pub struct SplitPartitions(Option<crate::spec::PartitionComputer>);
+
+impl SplitPartitions {
+    pub fn new(schema: &crate::spec::TableSchema) -> crate::Result<Self> {
+        if schema.partition_keys().is_empty() {
+            return Ok(Self(None));
+        }
+        let options = schema.core_options();
+        Ok(Self(Some(crate::spec::PartitionComputer::new(
+            schema.partition_keys(),
+            schema.fields(),
+            options.partition_default_name(),
+            options.legacy_partition_name(),
+        )?)))
+    }
+
+    pub fn capture(&self, split: &mut super::DataSplit) -> crate::Result<()> {
+        if let Some(computer) = &self.0 {
+            split.partition_spec = Some(computer.generate_part_values(split.partition())?.into());
+        } else if split.partition().arity() != 0 {
+            return Err(crate::Error::DataInvalid {
+                message: "Partitioned split requires a partitioned schema".into(),
+                source: None,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn capture_plan(&self, mut plan: super::Plan) -> crate::Result<super::Plan> {
+        if self.0.is_some() {
+            for split in &mut plan.splits {
+                self.capture(split)?;
+            }
+        }
+        Ok(plan)
+    }
+}
+
+/// Java split frames carry the binary row without partition field names or types.
+pub fn split_partition(split: &super::DataSplit) -> Option<&[(String, String)]> {
+    if split.partition().arity() == 0 {
+        Some(&[])
+    } else {
+        split.partition_spec.as_deref()
+    }
+}
+
+// Only primary-key search sources expose a nested data split.
+fn capture_search_partitions(
+    table: &Table,
+    sources: &mut [super::SearchScanSplit],
+) -> crate::Result<()> {
+    let partitions = SplitPartitions::new(table.schema())?;
+    for source in sources {
+        if let super::SearchScanSplit::PrimaryKey { data_split, .. } = source {
+            partitions.capture(data_split)?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn plan_vector_with_partitions(
+    scan: &super::VectorScan,
+) -> crate::Result<VectorScanPlan> {
+    let mut plan = scan.plan().await?;
+    capture_search_partitions(&scan.table, &mut plan.splits)?;
+    Ok(plan)
+}
+
+pub async fn plan_full_text_with_partitions(
+    scan: &super::FullTextScan,
+) -> crate::Result<super::FullTextScanPlan> {
+    let mut plan = scan.scan().await?;
+    capture_search_partitions(&scan.table, &mut plan.splits)?;
+    Ok(plan)
+}

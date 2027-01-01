@@ -32,34 +32,6 @@ ignore = [
     { id = "RUSTSEC-2024-0437", reason = "protobuf 2.28 is reached through prometheus 0.13; the observability owner exits through the prometheus 0.14 major upgrade as a separate task" },
     { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.37.5 is reached through reqsign 0.16.5, a direct novarocks-fs dependency (OpenDAL 0.58 and reqsign 3 use patched lines); the fs owner exits by migrating off reqsign 0.16" },
     { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.37.5 is reached through reqsign 0.16.5, a direct novarocks-fs dependency (OpenDAL 0.58 and reqsign 3 use patched lines); the fs owner exits by migrating off reqsign 0.16" },
-
-    # zstd 0.13.3 / zstd-safe 7.2.4 advisories. The remaining old Rust dependency
-    # consumers are vendored Iceberg and apache-avro (DEP-SEC-3). Remove this group
-    # only when the last affected consumer is gone. Rust API fixes are in zstd
-    # >= 0.14.3 and zstd-safe >= 8.2.0; this does not isolate their C decoder.
-    # Released Iceberg 0.11.0 and Avro disable their zstd default features.
-    # Arrow/Parquet and first-party Iceberg's zstd 0.14 edges also disable
-    # defaults, and both Rust lines share one zstd-sys. The retired mysql 25
-    # client no longer requests the old-line arrays/legacy/zdict_builder features.
-    # Declared old-line features are zstd with none and zstd-safe with std;
-    # arrays, legacy, zdict_builder, experimental, seekable and zstdmt are off.
-    # Confirm the resolved feature closure after dependency changes; declarations
-    # alone do not prove which C library a deployed binary actually links.
-    # Enabling any of those, changing the C library source or adding a low-level
-    # caller requires re-review; manual review is due 2026-11-26.
-    { id = "RUSTSEC-2026-0391", reason = "raw Encoder/Decoder::with_context exists; the dangerous reuse of a context after an abandoned operation is not yet confirmed absent; DEP-SEC-3 owns the exit" },
-    { id = "RUSTSEC-2026-0395", reason = "CCtx::set_parameter exists but the StableInBuffer variant is gated by the experimental feature, which is excluded; DEP-SEC-3 owns the exit" },
-    { id = "RUSTSEC-2026-0396", reason = "the seekable module is gated by the seekable feature, which is excluded; DEP-SEC-3 owns the exit" },
-    { id = "RUSTSEC-2026-0397", reason = "OutBuffer::around_pos exists; the dangerous initialized-Vec and position inputs are not yet confirmed absent; DEP-SEC-3 owns the exit" },
-    { id = "RUSTSEC-2026-0398", reason = "the seekable module is not compiled; adding the seekable feature requires re-review; DEP-SEC-3 owns the exit" },
-    { id = "RUSTSEC-2026-0399", reason = "init_using_cdict/ddict are gated by the experimental feature, which is excluded; DEP-SEC-3 owns the exit" },
-    { id = "RUSTSEC-2026-0400", reason = "the API exists; mixing an unfinished stream with one-shot calls is not yet confirmed absent; DEP-SEC-3 owns the exit" },
-    { id = "RUSTSEC-2026-0401", reason = "zdict_builder is excluded, so train_from_buffer is not compiled; adding that feature requires re-review; DEP-SEC-3 owns the exit" },
-    { id = "RUSTSEC-2026-0402", reason = "CCtx::try_clone is gated by the experimental feature, which is excluded; the advisory also requires multithreading; DEP-SEC-3 owns the exit" },
-    { id = "RUSTSEC-2026-0403", reason = "legacy is excluded by declared edges; low-level decompress_stream still exists, so write::Decoder and low-level callers retain per-consumer review and linked C-library confirmation; DEP-SEC-3 owns the exit" },
-    { id = "RUSTSEC-2026-0404", reason = "DCtx::try_clone is gated by the experimental feature, which is excluded; DEP-SEC-3 owns the exit" },
-    { id = "RUSTSEC-2026-0405", reason = "SeekableCStream belongs to the seekable module, which is not compiled; DEP-SEC-3 owns the exit" },
-    { id = "RUSTSEC-2026-0406", reason = "the method and the NbWorkers variant exist; zstdmt is off, but ZSTD_SYS_USE_PKG_CONFIG can change the linked C library, so Rust features alone do not exclude every binary; DEP-SEC-3 owns the exit" },
 ]
 
 [licenses]
@@ -90,6 +62,12 @@ crate = "r-efi@5.3.0"
 [[licenses.exceptions]]
 allow = ["LGPL-2.1-or-later"]
 crate = "r-efi@6.0.0"
+
+# Paimon reads bzip2 data directly and through Avro. Keep this grant
+# specific to the unmodified Rust codec release reviewed for those reads.
+[[licenses.exceptions]]
+allow = ["bzip2-1.0.6"]
+crate = "libbz2-rs-sys@0.2.5"
 
 [bans]
 multiple-versions = "deny"
@@ -158,20 +136,37 @@ skip = [
     { crate = "rand_core@0.9.3", reason = "transitive through rand 0.9" },
     { crate = "rand_core@0.10.1", reason = "transitive through rand 0.10" },
 
+    # Paimon and its full-text stack have distinct public type and codec
+    # families. Recheck these versions when replacing the SDK (ADR-0483).
+    { crate = "core-foundation@0.9.4", reason = "reqwest system-configuration uses 0.9 while security-framework uses 0.10" },
+    { crate = "datasketches@0.2.0", reason = "Paimon and Tantivy use 0.2 while the host uses 0.5" },
+    { crate = "itertools@0.14.0", reason = "Tantivy uses 0.14 while Iceberg uses 0.13" },
+    { crate = "lru@0.16.4", reason = "Tantivy uses 0.16 while the host and Paimon use 0.18" },
+    { crate = "lz4_flex@0.13.1", reason = "Tantivy uses 0.13 while Arrow, ORC and Paimon use 0.14" },
+    { crate = "ordered-float@5.3.0", reason = "tantivy-query-grammar uses 5 while Iceberg uses 4" },
+    { crate = "phf@0.13.1", reason = "jieba-rs uses 0.13 while chrono-tz uses 0.12" },
+    { crate = "phf_shared@0.13.1", reason = "shared implementation of phf 0.13" },
+    { crate = "snafu@0.9.2", reason = "Paimon uses 0.9 while orc-rust uses 0.8" },
+    { crate = "snafu-derive@0.9.2", reason = "derive macros for snafu 0.9" },
+    { crate = "synstructure@0.14.0", reason = "yoke-derive uses 0.14 while zerofrom-derive uses 0.13" },
+    { crate = "typed-builder@0.19.1", reason = "Paimon uses 0.19 while Iceberg uses 0.20" },
+    { crate = "typed-builder-macro@0.19.1", reason = "derive macros for typed-builder 0.19" },
+
     # Storage and wire providers retain their upstream protocol/version families.
     { crate = "prost@0.14.3", reason = "transitive through the HDFS provider" },
     { crate = "prost-derive@0.14.3", reason = "transitive through prost 0.14" },
     { crate = "prost-types@0.14.3", reason = "transitive through the HDFS provider" },
     { crate = "quick-xml@0.37.5", reason = "transitive through reqsign" },
-    { crate = "roaring@0.11.3", reason = "vendored Iceberg 0.11 retains roaring 0.11; first-party Iceberg and Functions retain roaring 0.10" },
+    { crate = "roaring@0.11.5", reason = "Paimon and Iceberg use roaring 0.11; first-party Iceberg and Functions retain roaring 0.10" },
     { crate = "socket2@0.5.10", reason = "transitive through tonic" },
     { crate = "tower@0.4.13", reason = "transitive through tonic 0.12" },
 
-    { crate = "zstd@0.13.3", reason = "vendored Iceberg 0.11 and apache-avro 0.21 retain zstd 0.13; DEP-SEC-3 owns migration; remove when the last 0.13 consumer leaves" },
-    { crate = "zstd-safe@7.2.4", reason = "zstd 0.13 retains zstd-safe 7 for vendored Iceberg and apache-avro; DEP-SEC-3 owns migration; remove when the last zstd-safe 7 consumer leaves" },
+    { crate = "zstd@0.13.5", reason = "Iceberg, apache-avro, include-flate-compress and tantivy-sstable retain zstd 0.13; DEP-SEC-3 owns migration; remove when the last 0.13 consumer leaves" },
+    { crate = "zstd-safe@7.4.1", reason = "zstd 0.13.5 requires zstd-safe 7; DEP-SEC-3 owns migration; remove when the last zstd-safe 7 consumer leaves" },
 
     # Windows support crates are split by upstream minimum-version ranges.
     { crate = "windows-sys@0.52.0", reason = "transitive through ring and socket2 0.5" },
+    { crate = "windows-sys@0.59.0", reason = "Tantivy filesystem locks use fs4 with windows-sys 0.59" },
     { crate = "windows-sys@0.60.2", reason = "transitive through dns-lookup" },
     { crate = "windows-targets@0.52.6", reason = "transitive through windows-sys 0.52" },
     { crate = "windows_aarch64_gnullvm@0.52.6", reason = "transitive through windows-targets 0.52" },

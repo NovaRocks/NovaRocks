@@ -755,9 +755,13 @@ fn listing_options_never_resolve_reference_inputs() {
 #[test]
 fn paused_and_unknown_feature_runs_do_not_bind_runtime_inputs() {
     let cli = Cli::parse(["--feature", "paimon"].map(str::to_owned)).unwrap();
-    run_dispatch_with_reference_resolver(
+    run_with_registry(
         cli,
         crate::build_information::BuildInformation::fixture(),
+        &[Box::new(FeatureFixture {
+            name: "connector/paimon-read-data",
+            features: ScenarioFeatures::primary("paimon"),
+        })],
         |_, _| panic!("paused feature selection must not resolve reference inputs"),
     )
     .unwrap();
