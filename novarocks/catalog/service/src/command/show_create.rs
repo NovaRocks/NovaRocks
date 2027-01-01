@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+// Design: ADR-0501 (docs/adr/ADR-0501-display-the-resolved-table-and-the-requested-schema.md)
+
 //! A SHOW command binds the object before checking its display privilege.
 //! The rendering job consumes only the generation and definition selected here.
 use super::CatalogCommandExecutor;
@@ -103,6 +105,7 @@ async fn schema(
 ) -> Result<Render> {
     let missing =
         || Show::SchemaNotFound.into_command(format!("Schema '{catalog}.{name}' does not exist"));
+    crate::resolver::require_external_target(&catalog, &name)?;
     let pin = pin(executor, &catalog, missing)?;
     let request = ConnectorNamespaceRequest {
         namespace: ConnectorNamespaceIdentity {
@@ -143,6 +146,7 @@ async fn table(
     context: &ConnectorRequestContext,
     name: TableIdentity,
 ) -> Result<Render> {
+    crate::resolver::require_external_target(&name.catalog, &name.namespace)?;
     let initial = pin(executor, &name.catalog, || {
         Show::TableNotFound.into_command(format!(
             "Table '{}.{}.{}' does not exist",

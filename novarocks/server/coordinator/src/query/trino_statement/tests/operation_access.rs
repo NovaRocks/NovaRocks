@@ -149,10 +149,9 @@ async fn each_declared_write_requires_its_own_target_permission() {
             vec![Action::CreateView(t())],
         ),
         ("DROP VIEW IF EXISTS lake.db.t", vec![Action::DropView(t())]),
-        (
-            "SHOW CREATE TABLE lake.db.t",
-            vec![Action::ShowCreateTable(t())],
-        ),
+        // The catalog checks the actual destination once it has a handle.
+        ("SHOW CREATE TABLE lake.db.t", vec![]),
+        ("SHOW CREATE SCHEMA lake.db", vec![]),
         (
             "SHOW CREATE VIEW lake.db.t",
             vec![Action::ShowCreateTable(t())],

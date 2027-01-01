@@ -76,6 +76,7 @@ under the License.
 | [SHOW COLUMNS](show-columns.md) | 按名字过滤表的字段 |
 | [DESCRIBE](describe.md) | 核对字段次序与 SQL 类型 |
 | [SHOW FUNCTIONS](show-functions.md) | 核对同名函数的不同重载 |
+| [SHOW CREATE SCHEMA](show-create-schema.md) | 取得库的定义和位置 |
 | [SHOW CREATE TABLE](show-create-table.md) | 取得外部表的结构和属性 |
 | [SHOW CREATE VIEW](show-create-view.md) | 核对定义、注释和 SECURITY 模式 |
 | [SHOW CREATE MATERIALIZED VIEW](show-create-materialized-view.md) | 核实物化视图的存储和过期策略 |
@@ -229,4 +230,4 @@ DROP SCHEMA lake.demo_shop;
 
 先区分 SQL 文法、语句准入和目标对象。`PREPARE`、`EXECUTE`、`EXECUTE IMMEDIATE`、`DESCRIBE INPUT`、`DESCRIBE OUTPUT` 和 `DEALLOCATE PREPARE` 在处理普通语句前单独解析来源，绑定后的实际 SQL 还要通过自身的能力检查。`ALTER TABLE … EXECUTE` 采用表过程的参数和权限。
 
-`SHOW CREATE SCHEMA`、`SHOW CREATE FUNCTION` 和 `SHOW BRANCHES` 不可用。查目录用 [SHOW SCHEMAS](show-schemas.md)，查函数用 [SHOW FUNCTIONS](show-functions.md)，查分支用 [Iceberg 元数据表](../connectors/iceberg/metadata-tables.md)。事务、角色、授权和自定义函数的范围见[执行边界](metadata.md#识别执行边界)。
+`SHOW CREATE FUNCTION` 和 `SHOW BRANCHES` 不可用。查目录用 [SHOW SCHEMAS](show-schemas.md)，查函数用 [SHOW FUNCTIONS](show-functions.md)，查分支用 [Iceberg 元数据表](../connectors/iceberg/metadata-tables.md)。事务、角色、授权和自定义函数的范围见[执行边界](metadata.md#识别执行边界)。

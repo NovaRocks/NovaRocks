@@ -1121,6 +1121,19 @@ mod tests {
     }
 
     #[test]
+    fn show_create_schema_preserves_qualified_identifiers_as_a_catalog_request() {
+        let TrinoStatementAction::Product(ProductSqlCommand::Catalog(command)) =
+            admit(r#"SHOW CREATE SCHEMA lake."sales.eu""#).unwrap()
+        else {
+            panic!("expected catalog command")
+        };
+        let CatalogSqlCommand::ShowCreateSchema { name } = *command else {
+            panic!("expected SHOW CREATE SCHEMA");
+        };
+        assert_eq!(name.parts, ["lake", "sales.eu"]);
+    }
+
+    #[test]
     fn show_tables_and_describe_admit_typed_metadata_queries() {
         assert!(matches!(
             admit("SHOW TABLES").unwrap(),

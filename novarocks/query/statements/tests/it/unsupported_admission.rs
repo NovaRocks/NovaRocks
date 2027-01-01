@@ -136,7 +136,6 @@ fn expected_subject(rule: &str, alternative: &str) -> &'static str {
         "54" => "DENY",
         "55" => "SET ROLE",
         "56" => "SHOW GRANTS",
-        "60" => "SHOW CREATE SCHEMA",
         "62" => "SHOW CREATE MATERIALIZED VIEW",
         "63" => "SHOW CREATE FUNCTION",
         "69" => "SHOW STATS FOR",
@@ -269,7 +268,7 @@ fn each_pure_parsed_only_statement_witness_has_its_typed_gate() {
         exercised += 1;
     }
     assert_eq!(
-        exercised, 161,
+        exercised, 160,
         "reconcile the statement gate with the grammar ledger"
     );
 }
