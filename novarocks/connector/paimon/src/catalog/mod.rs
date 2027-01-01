@@ -105,15 +105,22 @@ mod tests {
 
 // Reuse the same authorized capture for a directly supplied static role.
 impl crate::recipe::PaimonReadView {
-    pub async fn current(installation: Arc<Installation>,request: novarocks_connector_api::connector::ConnectorTableRequest) -> Result<Self> {
+    pub async fn current(
+        installation: Arc<Installation>,
+        request: novarocks_connector_api::connector::ConnectorTableRequest,
+    ) -> Result<Self> {
         let handle = installation.handle();
         let catalog = Catalog {
-            key: LocalConnectorBindingKey { catalog_name: handle.catalog_name().clone(),
-                incarnation: novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes()) },
+            key: LocalConnectorBindingKey {
+                catalog_name: handle.catalog_name().clone(),
+                incarnation: novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes(
+                    uuid::Uuid::now_v7().into_bytes(),
+                ),
+            },
             installation: Some(installation.clone()),
         };
         let input = catalog.capture(request).await?;
-        let fields = input.view.schema.fields().iter().map(|f|f.id()).collect();
-        Self::freeze(&input.view,handle,fields)
+        let fields = input.view.schema.fields().iter().map(|f| f.id()).collect();
+        Self::freeze(&input.view, handle, fields)
     }
 }

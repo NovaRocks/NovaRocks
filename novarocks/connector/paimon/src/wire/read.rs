@@ -28,7 +28,9 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::{ConnectorCodecError, ConnectorCodecErrorKind, ConnectorFieldPath};
 use prost::Message;
 
-use crate::domain::{PaimonBucketMode,PaimonColumn,PaimonMergeEngine,PaimonReadView,PaimonSplit,PaimonTable};
+use crate::domain::{
+    PaimonBucketMode, PaimonColumn, PaimonMergeEngine, PaimonReadView, PaimonSplit, PaimonTable,
+};
 use crate::schema::PaimonDataType;
 
 use super::dto;
@@ -166,93 +168,145 @@ impl ConnectorPrivateDecoder<PaimonColumn> for PaimonReadWireCodec {
 // Tied to the exact no-default-features SDK graph and the compatibility
 // patchset in ADR-0483. A change to SDK serde, features or patches requires
 // a representation review and new replay fixtures before rollout.
-const SDK:&str="paimon/4d3cabb89e9c1a2c67ead080b6ba1c1e708d5c6b/no-default/arrow60/adr0483-v1/json1";
-const VIEW:u32=1;
-const SPLIT:u32=2;
+const SDK: &str =
+    "paimon/4d3cabb89e9c1a2c67ead080b6ba1c1e708d5c6b/no-default/arrow60/adr0483-v1/json1";
+const VIEW: u32 = 1;
+const SPLIT: u32 = 2;
 static PORTABLE: StrictSchema = StrictSchema {
-    name:"paimon_sdk_payload",fields:&[(13,0),(14,0),(15,2),(16,2),(17,2)],
-    repeated:&[],children:&[],
+    name: "paimon_sdk_payload",
+    fields: &[(13, 0), (14, 0), (15, 2), (16, 2), (17, 2)],
+    repeated: &[],
+    children: &[],
 };
 
-fn pack(kind:u32,id:[u8;32],body:&[u8])->Bytes {
-    dto::PaimonSdkPayload{kind,revision:2,representation:SDK.into(),recipe_id:id.to_vec(),body:body.to_owned()}.encode_to_vec().into()
+fn pack(kind: u32, id: [u8; 32], body: &[u8]) -> Bytes {
+    dto::PaimonSdkPayload {
+        kind,
+        revision: 2,
+        representation: SDK.into(),
+        recipe_id: id.to_vec(),
+        body: body.to_owned(),
+    }
+    .encode_to_vec()
+    .into()
 }
 
-fn unpack(payload:&[u8],kind:u32,context:&mut ConnectorDecodeContext<'_>)->Result<([u8;32],Bytes),ConnectorCodecError> {
-    let name=PORTABLE.name;
-    let raw=decode_strict_root::<dto::PaimonSdkPayload>(payload,context,&PORTABLE)?;
-    if raw.kind!=kind || raw.revision!=2 || raw.representation!=SDK || raw.body.is_empty() {
-        return Err(invalid(name,"incompatible Paimon SDK representation"));
+fn unpack(
+    payload: &[u8],
+    kind: u32,
+    context: &mut ConnectorDecodeContext<'_>,
+) -> Result<([u8; 32], Bytes), ConnectorCodecError> {
+    let name = PORTABLE.name;
+    let raw = decode_strict_root::<dto::PaimonSdkPayload>(payload, context, &PORTABLE)?;
+    if raw.kind != kind || raw.revision != 2 || raw.representation != SDK || raw.body.is_empty() {
+        return Err(invalid(name, "incompatible Paimon SDK representation"));
     }
-    let id=fixed_32(&raw.recipe_id,name)?;
+    let id = fixed_32(&raw.recipe_id, name)?;
     // Bound serde allocation before deserializing. Strings and escapes do
     // not contribute delimiters. The SDK owns the actual value grammar.
-    let mut depth=0usize;
-    let mut quoted=false;
-    let mut escaped=false;
-    let mut items=0usize;
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut items = 0usize;
     for chunk in raw.body.chunks(1024) {
         context.observe_compile_step()?;
         for &b in chunk {
-            if escaped {escaped=false;continue;}
+            if escaped {
+                escaped = false;
+                continue;
+            }
             match b {
-                b'\\' if quoted=>escaped=true,
-                b'"'=> quoted=!quoted,
-                _ if quoted=>{},
-                b'{'|b'['=>{depth+=1;context.ledger().check_depth(depth)?;items+=1;}
-                b']'|b'}'=>depth=depth.checked_sub(1).ok_or_else(||malformed(name))?,
-                b','=>items+=1,
-                _=>{},
+                b'\\' if quoted => escaped = true,
+                b'"' => quoted = !quoted,
+                _ if quoted => {}
+                b'{' | b'[' => {
+                    depth += 1;
+                    context.ledger().check_depth(depth)?;
+                    items += 1;
+                }
+                b']' | b'}' => depth = depth.checked_sub(1).ok_or_else(|| malformed(name))?,
+                b',' => items += 1,
+                _ => {}
             }
         }
     }
-    if quoted || depth!=0 {return Err(malformed(name));}
+    if quoted || depth != 0 {
+        return Err(malformed(name));
+    }
     context.ledger().charge_items(items)?;
-    charge(context,raw.body.len(),items.saturating_mul(size_of::<usize>()))?;
+    charge(
+        context,
+        raw.body.len(),
+        items.saturating_mul(size_of::<usize>()),
+    )?;
     context.flush_compile_control()?;
-    Ok((id,raw.body.into()))
+    Ok((id, raw.body.into()))
 }
 
 impl ConnectorPrivateEncoder<PaimonReadView> for PaimonReadWireCodec {
-    fn encode_private(&self,value:&PaimonReadView)->Result<Bytes,ConnectorCodecError>{
-        Ok(pack(VIEW,value.id,&value.encoded))
+    fn encode_private(&self, value: &PaimonReadView) -> Result<Bytes, ConnectorCodecError> {
+        Ok(pack(VIEW, value.id, &value.encoded))
     }
 }
 
 impl ConnectorPrivateDecoder<PaimonReadView> for PaimonReadWireCodec {
-    fn decode_private(&self,payload:&[u8],context:&mut ConnectorDecodeContext<'_>)->Result<PaimonReadView,ConnectorCodecError>{
-        let result=(||{
-            let (id,encoded)=unpack(payload,VIEW,context)?;
-            let value=PaimonReadView::decode(encoded,id,context.expected_header().catalog()).map_err(domain_error)?;
-            context.ledger().charge_retained(size_of::<PaimonReadView>()+size_of::<crate::recipe::Recipe>())?;
+    fn decode_private(
+        &self,
+        payload: &[u8],
+        context: &mut ConnectorDecodeContext<'_>,
+    ) -> Result<PaimonReadView, ConnectorCodecError> {
+        let result = (|| {
+            let (id, encoded) = unpack(payload, VIEW, context)?;
+            let value = PaimonReadView::decode(encoded, id, context.expected_header().catalog())
+                .map_err(domain_error)?;
+            context.ledger().charge_retained(
+                size_of::<PaimonReadView>() + size_of::<crate::recipe::Recipe>(),
+            )?;
             Ok(value)
         })();
         context.observe_compile_step()?;
-        finish_decode(result,context)
+        finish_decode(result, context)
     }
 }
 
 impl ConnectorPrivateEncoder<PaimonSplit> for PaimonReadWireCodec {
-    fn encode_private(&self,value:&PaimonSplit)->Result<Bytes,ConnectorCodecError>{
-        Ok(pack(SPLIT,value.id,&value.encoded))
+    fn encode_private(&self, value: &PaimonSplit) -> Result<Bytes, ConnectorCodecError> {
+        Ok(pack(SPLIT, value.id, &value.encoded))
     }
 }
 impl PaimonReadWireCodec {
-    pub fn decode_split_private(&self,payload:&[u8],facts:&ConnectorReadSplitFacts,context:&mut ConnectorDecodeContext<'_>)->Result<PaimonSplit,ConnectorCodecError>{
-        let result=(||{
-            if !facts.remotely_accessible() || !facts.addresses().is_empty() || facts.affinity_key().is_some(){
-                return Err(invalid(PORTABLE.name,"invalid Paimon split locality"));
+    pub fn decode_split_private(
+        &self,
+        payload: &[u8],
+        facts: &ConnectorReadSplitFacts,
+        context: &mut ConnectorDecodeContext<'_>,
+    ) -> Result<PaimonSplit, ConnectorCodecError> {
+        let result = (|| {
+            if !facts.remotely_accessible()
+                || !facts.addresses().is_empty()
+                || facts.affinity_key().is_some()
+            {
+                return Err(invalid(PORTABLE.name, "invalid Paimon split locality"));
             }
-            let (id,encoded)=unpack(payload,SPLIT,context)?;
-            let unit=PaimonSplit::decode(id,encoded).map_err(domain_error)?;
-            if unit.retained_size_in_bytes()!=facts.retained_size_in_bytes() || unit.split_weight()!=facts.split_weight(){
-                return Err(invalid(PORTABLE.name,"invalid Paimon split scheduling facts"));
+            let (id, encoded) = unpack(payload, SPLIT, context)?;
+            let unit = PaimonSplit::decode(id, encoded).map_err(domain_error)?;
+            if unit.retained_size_in_bytes() != facts.retained_size_in_bytes()
+                || unit.split_weight() != facts.split_weight()
+            {
+                return Err(invalid(
+                    PORTABLE.name,
+                    "invalid Paimon split scheduling facts",
+                ));
             }
-            context.ledger().charge_retained(usize::try_from(unit.retained_size_in_bytes()).unwrap_or(usize::MAX).saturating_sub(unit.encoded.len().saturating_mul(2)))?;
+            context.ledger().charge_retained(
+                usize::try_from(unit.retained_size_in_bytes())
+                    .unwrap_or(usize::MAX)
+                    .saturating_sub(unit.encoded.len().saturating_mul(2)),
+            )?;
             Ok(unit)
         })();
         context.observe_compile_step()?;
-        finish_decode(result,context)
+        finish_decode(result, context)
     }
 }
 

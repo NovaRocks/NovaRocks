@@ -29,6 +29,6 @@ pub mod resources;
 pub mod restore;
 pub mod role_binding;
 pub mod schema;
-pub mod split_source;
 mod sdk;
+pub mod split_source;
 pub mod wire;

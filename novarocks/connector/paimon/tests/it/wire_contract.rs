@@ -15,14 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_paimon::domain::{PaimonBucketMode,PaimonColumn,PaimonMergeEngine,PaimonTable};
+use novarocks_connector_api::connector::read_stack::{ConnectorTableHandle, SchemaTableName};
+use novarocks_connector_api::connector::{
+    ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
+};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+    ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorName,
+};
+use novarocks_paimon::domain::{PaimonBucketMode, PaimonColumn, PaimonMergeEngine, PaimonTable};
 use novarocks_paimon::schema::PaimonDataType;
 use novarocks_paimon::wire::read::PaimonReadWireCodec;
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorTableHandle, SchemaTableName,
-};
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory,  ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, CatalogName, ConnectorName};
-use novarocks_connector_api::connector::{ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder};
 
 fn header(category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
     ConnectorEnvelopeHeader::new(

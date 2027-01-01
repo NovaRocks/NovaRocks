@@ -164,17 +164,19 @@ pub use crate::recipe::PaimonReadView;
 
 #[derive(Clone)]
 pub struct PaimonSplit {
-    pub(crate) id:[u8;32],
-    pub(crate) unit:Arc<paimon::DataSplit>,
-    pub(crate) encoded:bytes::Bytes,
+    pub(crate) id: [u8; 32],
+    pub(crate) unit: Arc<paimon::DataSplit>,
+    pub(crate) encoded: bytes::Bytes,
     weight: SplitWeight,
-    retained:u64,
+    retained: u64,
 }
 
 impl std::fmt::Debug for PaimonSplit {
-    fn fmt(&self,f:&mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PaimonSplit").field("snapshot",&self.unit.snapshot_id())
-            .field("files",&self.unit.data_files().len()).finish_non_exhaustive()
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaimonSplit")
+            .field("snapshot", &self.unit.snapshot_id())
+            .field("files", &self.unit.data_files().len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -183,64 +185,114 @@ impl std::fmt::Debug for PaimonSplit {
 #[derive(serde::Deserialize)]
 struct Modes {
     #[serde(default)]
-    query_auth_required:bool,
-    query_auth_response:Option<serde::de::IgnoredAny>,
-    object_location:Option<serde::de::IgnoredAny>,
+    query_auth_required: bool,
+    query_auth_response: Option<serde::de::IgnoredAny>,
+    object_location: Option<serde::de::IgnoredAny>,
 }
 
-fn check_unit(unit:&paimon::DataSplit,raw:&[u8])->Result<(),ConnectorError>{
-    let modes:Modes=serde_json::from_slice(raw).map_err(|_|crate::recipe::invalid())?;
-    if modes.query_auth_required || modes.query_auth_response.is_some() || modes.object_location.is_some()
-        || unit.is_streaming() || unit.has_query_auth_rules() || unit.scores().is_some_and(|scores|scores.iter().any(|v|!v.is_finite())) {
+fn check_unit(unit: &paimon::DataSplit, raw: &[u8]) -> Result<(), ConnectorError> {
+    let modes: Modes = serde_json::from_slice(raw).map_err(|_| crate::recipe::invalid())?;
+    if modes.query_auth_required
+        || modes.query_auth_response.is_some()
+        || modes.object_location.is_some()
+        || unit.is_streaming()
+        || unit.has_query_auth_rules()
+        || unit
+            .scores()
+            .is_some_and(|scores| scores.iter().any(|v| !v.is_finite()))
+    {
         return Err(unsupported("Paimon split requires unsupported state"));
     }
-    if unit.snapshot_id()<=0 || unit.bucket_path().is_empty() || unit.partition().arity()<0
+    if unit.snapshot_id() <= 0
+        || unit.bucket_path().is_empty()
+        || unit.partition().arity() < 0
         || unit.data_files().is_empty()
-        || unit.data_files().iter().any(|f| f.file_name.is_empty() || f.schema_id<0 || f.file_size<0)
-        || unit.data_deletion_files().is_some_and(|list| list.len()!=unit.data_files().len()
-            || list.iter().flatten().any(|d| d.path().is_empty() || d.offset()<0 || d.length()<=0 || d.offset().checked_add(d.length()).is_none()))
-        || unit.row_ranges().is_some_and(|ranges| ranges.iter().any(|r|r.from()>r.to())) {
+        || unit
+            .data_files()
+            .iter()
+            .any(|f| f.file_name.is_empty() || f.schema_id < 0 || f.file_size < 0)
+        || unit.data_deletion_files().is_some_and(|list| {
+            list.len() != unit.data_files().len()
+                || list.iter().flatten().any(|d| {
+                    d.path().is_empty()
+                        || d.offset() < 0
+                        || d.length() <= 0
+                        || d.offset().checked_add(d.length()).is_none()
+                })
+        })
+        || unit
+            .row_ranges()
+            .is_some_and(|ranges| ranges.iter().any(|r| r.from() > r.to()))
+    {
         return Err(crate::recipe::invalid());
     }
     Ok(())
 }
 
 impl PaimonSplit {
-    pub(crate) fn freeze(id:[u8;32],unit:paimon::DataSplit)->Result<Self,ConnectorError>{
-        if unit.scores().is_some_and(|v|v.iter().any(|s|!s.is_finite())) {
+    pub(crate) fn freeze(id: [u8; 32], unit: paimon::DataSplit) -> Result<Self, ConnectorError> {
+        if unit
+            .scores()
+            .is_some_and(|v| v.iter().any(|s| !s.is_finite()))
+        {
             return Err(unsupported("non-finite Paimon index score"));
         }
-        let encoded=serde_json::to_vec(&unit).map_err(|_|crate::recipe::invalid())?;
-        Self::new(id,unit,encoded.into())
+        let encoded = serde_json::to_vec(&unit).map_err(|_| crate::recipe::invalid())?;
+        Self::new(id, unit, encoded.into())
     }
 
-    pub(crate) fn decode(id:[u8;32],encoded:bytes::Bytes)->Result<Self,ConnectorError>{
-        let unit=serde_json::from_slice(&encoded).map_err(|_|crate::recipe::invalid())?;
-        Self::new(id,unit,encoded)
+    pub(crate) fn decode(id: [u8; 32], encoded: bytes::Bytes) -> Result<Self, ConnectorError> {
+        let unit = serde_json::from_slice(&encoded).map_err(|_| crate::recipe::invalid())?;
+        Self::new(id, unit, encoded)
     }
 
-    fn new(id:[u8;32],unit:paimon::DataSplit,encoded:bytes::Bytes)->Result<Self,ConnectorError>{
-        check_unit(&unit,&encoded)?;
+    fn new(
+        id: [u8; 32],
+        unit: paimon::DataSplit,
+        encoded: bytes::Bytes,
+    ) -> Result<Self, ConnectorError> {
+        check_unit(&unit, &encoded)?;
         // A standard split is 128 MiB of input. Estimate the SDK graph from
         // the serialized variable data plus the concrete inline arrays.
-        let weight=SplitWeight::from_proportion((unit.total_size() as f64 / 134217728.0).clamp(0.01,1.0))?;
-        let retained=size_of::<Self>().saturating_add(size_of::<paimon::DataSplit>())
+        let weight = SplitWeight::from_proportion(
+            (unit.total_size() as f64 / 134217728.0).clamp(0.01, 1.0),
+        )?;
+        let retained = size_of::<Self>()
+            .saturating_add(size_of::<paimon::DataSplit>())
             .saturating_add(encoded.len().saturating_mul(2))
             .saturating_add(std::mem::size_of_val(unit.data_files()))
-            .saturating_add(std::mem::size_of_val(unit.data_deletion_files().unwrap_or_default()))
+            .saturating_add(std::mem::size_of_val(
+                unit.data_deletion_files().unwrap_or_default(),
+            ))
             .saturating_add(std::mem::size_of_val(unit.row_ranges().unwrap_or_default()))
             .saturating_add(std::mem::size_of_val(unit.scores().unwrap_or_default()));
-        Ok(Self{id,unit:Arc::new(unit),encoded,weight,retained:retained as u64})
+        Ok(Self {
+            id,
+            unit: Arc::new(unit),
+            encoded,
+            weight,
+            retained: retained as u64,
+        })
     }
 
-    pub fn recipe_id(&self)->[u8;32]{self.id}
-    pub fn snapshot_id(&self)->i64{self.unit.snapshot_id()}
-    pub fn file_count(&self)->usize{self.unit.data_files().len()}
+    pub fn recipe_id(&self) -> [u8; 32] {
+        self.id
+    }
+    pub fn snapshot_id(&self) -> i64 {
+        self.unit.snapshot_id()
+    }
+    pub fn file_count(&self) -> usize {
+        self.unit.data_files().len()
+    }
 }
 
 impl ConnectorSplit for PaimonSplit {
-    fn split_weight(&self)->SplitWeight{ self.weight }
-    fn retained_size_in_bytes(&self)->u64{self.retained}
+    fn split_weight(&self) -> SplitWeight {
+        self.weight
+    }
+    fn retained_size_in_bytes(&self) -> u64 {
+        self.retained
+    }
 }
 
 pub struct PaimonReadTypes;
