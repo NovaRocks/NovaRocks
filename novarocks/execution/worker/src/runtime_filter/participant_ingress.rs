@@ -27,18 +27,19 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterContribution,
     RuntimeFilterContributionKind, RuntimeFilterExecutionContract, RuntimeFilterMembershipSchema,
     RuntimeFilterNullSemantics, RuntimeFilterProducerKind, RuntimeFilterProducerOpenRequest,
-    RuntimeFilterSnapshot, RuntimeFilterSubmitOutcome, SnapshotAcquireOutcome, UnavailableReason,
+    RuntimeFilterSnapshot, RuntimeFilterSubmitOutcome, UnavailableReason,
 };
 use sha2::{Digest, Sha256};
 
 use super::artifact_query::{WorkerMembershipQuery, WorkerOrderedQuery};
 use super::codec::{artifact as artifact_codec, producer as producer_codec};
 use super::domain::{
-    BackendChannelIdentity, BackendDeliveryAdmission, BackendDeliveryPreparation,
-    BackendDeliveryRouteIdentity, BackendEnvelopeKind, BackendIngressDedupe, BackendIngressResult,
-    BackendParticipantIdentity, BackendParticipantInstall, BackendProducerStreamIdentity,
-    BackendRouteEdgeId, BackendRouteRole, BackendTransportSequence, WorkerRuntimeFilterEvent,
-    WorkerRuntimeFilterEventObserver, WorkerRuntimeFilterSession,
+    BackendChannelIdentity, BackendConsumerDelivery, BackendDeliveryAdmission,
+    BackendDeliveryPreparation, BackendDeliveryRouteIdentity, BackendEnvelopeKind,
+    BackendIngressDedupe, BackendIngressResult, BackendParticipantIdentity,
+    BackendParticipantInstall, BackendProducerStreamIdentity, BackendRouteEdgeId, BackendRouteRole,
+    BackendTransportSequence, WorkerRuntimeFilterEvent, WorkerRuntimeFilterEventObserver,
+    WorkerRuntimeFilterSession,
 };
 use super::observation::RuntimeFilterObservationEmitter;
 use super::participant::RuntimeFilterMemoryDelivery;
@@ -170,7 +171,7 @@ pub fn dispatch_delivery_frame(
     let prepare = || {
         let outcome = decode_delivery(binding_id, session, consumer, &frame)?;
         let version = match &outcome {
-            SnapshotAcquireOutcome::Published(snapshot) => Some(snapshot.logical_version()),
+            BackendConsumerDelivery::Published(snapshot) => Some(snapshot.logical_version()),
             _ => None,
         };
         let outcome = match delivery_dedupe.prepare_delivery(
@@ -246,7 +247,7 @@ fn decode_delivery(
     session: &WorkerRuntimeFilterSession,
     consumer: &super::domain::BackendConsumerInstall,
     frame: &DeliveryIngressFrame<'_>,
-) -> Result<SnapshotAcquireOutcome, BackendIngressResult> {
+) -> Result<BackendConsumerDelivery, BackendIngressResult> {
     Ok(match frame.kind {
         BackendEnvelopeKind::Artifact | BackendEnvelopeKind::FinalArtifact => {
             let placeholder = match execution_placeholder_membership_schema() {
@@ -300,7 +301,7 @@ fn decode_delivery(
                     "runtime filter ingress rejected [artifact-delivery]: artifact does not provide the installed evaluator",
                 ));
             };
-            SnapshotAcquireOutcome::Published(Arc::new(RuntimeFilterSnapshot::new(
+            BackendConsumerDelivery::Published(Arc::new(RuntimeFilterSnapshot::new(
                 binding_id,
                 bundle.version(),
                 contract_digest,
@@ -318,7 +319,7 @@ fn decode_delivery(
                     "runtime filter ingress rejected [artifact-delivery]: unavailable frame violates the installed profile",
                 ));
             };
-            SnapshotAcquireOutcome::Unavailable(reason)
+            BackendConsumerDelivery::Unavailable(reason)
         }
         BackendEnvelopeKind::DegradedLogical => {
             if producer_codec::decode_producer_failure(frame.payload).is_err() {
@@ -326,10 +327,10 @@ fn decode_delivery(
                     "runtime filter ingress rejected [artifact-delivery]: degraded frame is malformed",
                 ));
             }
-            SnapshotAcquireOutcome::Unavailable(UnavailableReason::ProducerFailed)
+            BackendConsumerDelivery::Unavailable(UnavailableReason::ProducerFailed)
         }
         BackendEnvelopeKind::CompletedWithoutArtifact => {
-            SnapshotAcquireOutcome::Unavailable(UnavailableReason::IncompleteCoverage)
+            BackendConsumerDelivery::Unavailable(UnavailableReason::IncompleteCoverage)
         }
         _ => {
             return Err(rejected(

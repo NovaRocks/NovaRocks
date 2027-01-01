@@ -197,13 +197,7 @@ fn every_consumer_walks_the_whole_history() {
         summary(&metadata, 70, &[1]).unwrap(),
         HashMap::from([(1, 100)])
     );
-    let reusable = reusable_sketches(
-        &metadata,
-        70,
-        &BTreeSet::from([1]),
-        metadata.current_schema(),
-        SketchScope::History,
-    );
+    let reusable = reusable_sketches(&metadata, 70, &BTreeSet::from([1]), SketchScope::History);
     assert_eq!(reusable[&1].snapshot_id, 1);
 }
 

@@ -2,9 +2,9 @@
 id: ADR-0003
 title: "RF consumers default to BlockingSnapshot; NonBlockingLive is a targeted downgrade"
 domain: [runtime-filter]
-status: active
+status: superseded
 supersedes: []
-superseded-by: null
+superseded-by: ADR-0481
 date: 2026-07-24
 provenance:
   - "PR: https://github.com/NovaRocks/NovaRocks/pull/726 (the strict cycle guard that motivates the targeted downgrade)"

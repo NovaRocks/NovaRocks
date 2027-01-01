@@ -78,15 +78,33 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialize
 CREATE OR REPLACE MATERIALIZED VIEW mv_rows WITH (primary_key = ARRAY['order_id']) AS SELECT order_id, customer FROM orders;
 
 -- query 13
+-- An ordinary table accepts these raw keys. The storage of a materialized view takes the SQL properties only.
+-- @expect_error=Illegal keys in extra_properties: [
+CREATE MATERIALIZED VIEW mv_groups WITH (extra_properties = MAP(
+  ARRAY['commit.retry.num-retries', 'write.data.path', 'write.metadata.previous-versions-max',
+        'write.metadata.delete-after-commit.enabled', 'write.object-storage.enabled',
+        'write.parquet.bloom-filter-enabled.column.customer'],
+  ARRAY['3', 's3://warehouse/mv-data', '3', 'true', 'true', 'true']))
+AS SELECT customer, count(*) AS c FROM orders GROUP BY customer;
+
+-- query 14
+-- @expect_error=Illegal keys in extra_properties: [write.data.path]
+ALTER MATERIALIZED VIEW mv_rows SET PROPERTIES extra_properties = MAP(ARRAY['write.data.path'], ARRAY['s3://warehouse/mv-data']);
+
+-- query 15
+-- @expect_error=Illegal keys in extra_properties: [write.metadata.previous-versions-max]
+ALTER MATERIALIZED VIEW mv_rows SET PROPERTIES extra_properties = MAP(ARRAY['write.metadata.previous-versions-max'], ARRAY['3']);
+
+-- query 16
 -- @result_contains=MV_OBJECTS_VERIFIED
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" property-rejection '${iceberg_rest_uri}' 'ns_${uuid0}' after
 
--- query 14
+-- query 17
 -- @skip_result_check=true
 CREATE MATERIALIZED VIEW mv_groups AS SELECT customer, count(*) AS c FROM orders GROUP BY customer;
 REFRESH MATERIALIZED VIEW mv_groups;
 
--- query 15
+-- query 18
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS mv_groups;

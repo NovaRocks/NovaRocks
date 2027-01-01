@@ -1,10 +1,6 @@
 -- query 4
 -- types	varchar
 Explain String
-RUNTIME FILTER GRAPH
-  dynamic filter channel 1
-    producer binding 1, fragment = 1, node = 4, expr = (generate_series)
-    consumer binding 1, fragment = 1, node = 4, expr = (generate_series), activation = BlockingSnapshot
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton

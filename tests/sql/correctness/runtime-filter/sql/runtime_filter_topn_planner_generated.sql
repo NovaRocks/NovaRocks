@@ -49,7 +49,7 @@ SET SESSION novarocks_disable_optimizer_rules = '';
 -- @explain_contains=HASH AGGREGATE (LOCAL, group by: [k])
 -- @explain_contains=HASH AGGREGATE (GLOBAL, group by: [k])
 -- @explain_not_contains=domain = OrderedBound
--- @explain_not_contains=activation = NonBlockingLive(Batch)
+-- @explain_not_contains=top-N ordered bound channel
 -- @expect_runtime_filter_available=available
 SELECT k, SUM(v) AS total
 FROM ${case_db}.rf_topn_source
@@ -64,7 +64,7 @@ SET SESSION novarocks_disable_optimizer_rules = 'PushDownTopNToPreAgg';
 -- @explain_not_contains=dynamic filter channel
 -- @explain_contains=domain = OrderedBound(key=Int32 ASC NULLS LAST, inclusive=true)
 -- @explain_contains=producer binding 1
--- @explain_contains=activation = NonBlockingLive(Batch)
+-- @explain_contains=consumer binding 1
 -- @expect_runtime_filter_available=available
 -- @expect_runtime_filter_detail=completed-channel
 -- @expect_runtime_filter_detail=accepted-producer

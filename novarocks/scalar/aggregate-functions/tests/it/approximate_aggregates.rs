@@ -714,29 +714,18 @@ fn approximate_aggregates_checked_percentile_keeps_one_exact_selected_overload_a
         supported.selected.overload.as_str(),
         "builtin.aggregate/approx_percentile/(i64,f64,f64)->i64"
     );
-    entry
-        .admit_selected_lifecycle_observed(
-            &supported.selected,
-            3,
-            PureCallLifecycle::AggregateModifiers {
-                distinct: false,
-                ordered: false,
-            },
-            &Control,
-        )
-        .unwrap();
-    for lifecycle in [
-        PureCallLifecycle::AggregateModifiers {
-            distinct: true,
-            ordered: false,
-        },
-        PureCallLifecycle::AggregateModifiers {
-            distinct: false,
-            ordered: true,
-        },
-    ] {
+    for distinct in [false, true] {
+        let admit = |ordered| {
+            entry.admit_selected_lifecycle_observed(
+                &supported.selected,
+                3,
+                PureCallLifecycle::AggregateModifiers { distinct, ordered },
+                &Control,
+            )
+        };
+        admit(false).unwrap();
         assert!(matches!(
-            entry.admit_selected_lifecycle_observed(&supported.selected, 3, lifecycle, &Control),
+            admit(true),
             Err(FunctionBindingError::UnavailableImplementation(id))
                 if id == supported.selected.overload
         ));

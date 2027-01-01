@@ -440,11 +440,6 @@ fn original_cte_join_on_in_subquery_resolves_optional_runtime_filter_waits() {
         );
         for filter in plan.runtime_filters().values() {
             for consumer in &filter.consumers {
-                assert_eq!(
-                    consumer.activation,
-                    novarocks_physical_plan::RuntimeFilterConsumerActivation::BlockingSnapshot,
-                    "the filter build can finish independently of the probe"
-                );
                 assert_eq!(consumer.apply_point, ScanPoint);
             }
         }
@@ -642,9 +637,6 @@ fn completed_renderer_exposes_final_runtime_filter_bindings() {
             capabilities: Box::from([
                 novarocks_physical_plan::RuntimeFilterArtifactCapability::OrderedRange,
             ]),
-            activation: novarocks_physical_plan::RuntimeFilterConsumerActivation::NonBlockingLive {
-                late_apply: novarocks_physical_plan::LateApplyGranularity::Batch,
-            },
             target: novarocks_physical_plan::RuntimeFilterConsumerTarget::AggregateTopNScan,
         }]),
         policy: novarocks_physical_plan::RuntimeFilterPolicy {
@@ -671,7 +663,7 @@ fn completed_renderer_exposes_final_runtime_filter_bindings() {
         "{rendered}"
     );
     assert!(
-        rendered.contains("activation = NonBlockingLive(batch)"),
+        rendered.contains("target = AggregateTopNScan, capabilities=[ordered-range]"),
         "{rendered}"
     );
     assert!(

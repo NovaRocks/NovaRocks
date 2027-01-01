@@ -44,19 +44,46 @@ SELECT id, v, region FROM lake.demo_shop.t ORDER BY id;
 | 2 | NULL | CN | v 显式给空，写入没有指定 region |
 | 3 | shipped | NULL | 按全表列顺序写入，region 显式给空 |
 
-更新前后可用 `SHOW CREATE TABLE` 对照列顺序。以后即使增加列，明确列清单也能表达哪些列使用默认值。
+更新前后可用 `SHOW CREATE TABLE` 对照列顺序和默认值，输出的语句可以重新执行。以后即使增加列，明确列清单也能表达哪些列使用默认值。
 
 ## 失败条件
 
 | 输入 | 结果和处理 |
 |---|---|
 | `INSERT INTO lake.demo_shop.t VALUES (4)` | 全列写入缺两个值。需要默认值时写 `INSERT INTO lake.demo_shop.t (id) VALUES (4)` |
-| V1 或 V2 非空默认值 | 不支持。需要旧文件回填与非空写入默认值时先选 V3 |
-| `DEFAULT NULL` | 可空列可显式声明空值。无法满足必填列的非空要求 |
+| V1 或 V2 的任何默认值，包括 `DEFAULT NULL` | 报 `NOT_SUPPORTED`。需要默认值时先选 V3 |
+| V3 的 `DEFAULT NULL` | 可空列可显式声明空值。无法满足必填列的非空要求 |
 | `DEFAULT CURRENT_TIMESTAMP`、函数调用或其他列的表达式 | 此处只接收字面量。需要当前时间时在写入查询中计算，明确目标列的精度和时区 |
 | `ALTER COLUMN … SET DEFAULT`、`DROP DEFAULT` | 当前不支持。在 CREATE TABLE 或 ADD COLUMN 时给出与列类型匹配的字面量 |
 
-可用布尔、整数、小数、文本、十六进制字节及 UUID 等字面量。例如 `k UUID DEFAULT UUID '00112233-4455-6677-8899-aabbccddeeff'`。值要符合目标类型和范围。完成后只删除本例创建的表。
+## 字面量的写法
+
+`CREATE TABLE` 和 `ALTER TABLE … ADD COLUMN` 使用同一套规则。
+
+| 列类型 | 可用的写法 |
+|---|---|
+| `BOOLEAN` | `TRUE`、`FALSE` |
+| `TINYINT`、`SMALLINT`、`INTEGER`、`BIGINT` | 整数，例如 `7`、`-3` |
+| `REAL`、`DOUBLE` | 数字、`REAL '1.5'`、`DOUBLE '1.5'`，或内容为数字的字符串 |
+| `DECIMAL` | 小数、`DECIMAL '1.50'`，或内容为小数的字符串。小数位数须与列相同，列没有小数位时也可写整数 |
+| `VARCHAR`、`CHAR` | 字符串 |
+| `DATE` | `DATE '2024-01-01'` |
+| `TIME` | `TIME '01:02:03'` |
+| `TIMESTAMP` | `TIMESTAMP '2024-01-01 00:00:00'` |
+| `TIMESTAMP WITH TIME ZONE` | 带时区的 `TIMESTAMP '2024-01-01 00:00:00 UTC'`，按时刻保存，读回时区为 UTC |
+| `UUID` | `UUID '00112233-4455-6677-8899-aabbccddeeff'` |
+| `VARBINARY` | `X'00FF'` |
+
+日期、时间、UUID 和二进制列不接受普通字符串。`DATE '2024-1-1'`、`TIME '1:02:03'`、`TIMESTAMP '2024-01-01'`、`0x1F` 和 `1_000` 也可以使用。
+
+- 值放不进列时，报 `INVALID_DEFAULT_COLUMN_VALUE`。例如 `DECIMAL(3,1) DEFAULT 99.96`、`DATE DEFAULT 'abc'`、`TINYINT DEFAULT 200`。
+- 值可以转换，但写法不属于该列类型时，报 `INVALID_ARGUMENTS`。例如 `INTEGER DEFAULT '7'`、`DATE DEFAULT '2024-01-01'`、`DECIMAL(3,1) DEFAULT 1.55`。`NaN` 和无穷大也报这个错误。
+- 时间戳的小数位数不能超过列实际存储的精度，末尾多出的 0 除外。声明为 `TIMESTAMP(3)` 的列按六位存储，因此 `TIMESTAMP '2024-01-01 00:00:00.123456'` 会保留六位。`TIME` 超过六位的部分直接截掉。
+- 按纳秒存储的列（V3 的 `TIMESTAMP(7)` 及更高精度，含带时区类型）不支持默认值，报 `NOT_SUPPORTED`。带时区的默认值早于 1970 年且含小数秒时也不支持。
+- 数组、MAP 和 ROW 没有可用的字面量。其他引擎写入的空数组和空 MAP 默认值可以正常读取，`SHOW CREATE TABLE` 不显示它们。
+- 向 ROW 列添加子字段时，`DEFAULT` 不生效，旧行读到 NULL。
+
+完成后只删除本例创建的表。
 
 ```sql
 DROP TABLE lake.demo_shop.t;

@@ -24,7 +24,7 @@ use crate::{
     Bind,
     columns::BoundColumn,
     config::Pushdown,
-    read::{Key, Table, invalid},
+    read::{DynamicFilterTargets, Key, Table, invalid},
 };
 use novarocks_connector_types::{Bound, ConnectorError, ConnectorValue as V, Domain, TupleDomain};
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,7 +120,7 @@ fn predicate(col: &BoundColumn, pos: usize, d: &Domain, threshold: usize) -> Opt
 
 pub(in crate::read) struct Targets {
     cols: BTreeMap<Key, (usize, BoundColumn)>,
-    pub(in crate::read) wait: Duration,
+    wait: Duration,
     threshold: usize,
     constraint: TupleDomain<Key>,
 }
@@ -157,6 +157,12 @@ impl Targets {
             wait: Duration::from_millis(ms),
             threshold: settings.threshold as usize,
         }))
+    }
+    pub(in crate::read) fn filters(&self) -> DynamicFilterTargets<Key> {
+        DynamicFilterTargets {
+            columns: self.cols.keys().cloned().collect(),
+            wait: self.wait,
+        }
     }
     pub(in crate::read) fn restrict(
         &self,

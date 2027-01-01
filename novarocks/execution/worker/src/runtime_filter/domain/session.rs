@@ -42,9 +42,8 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterConsumerContract, RuntimeFilterContractViolation,
     RuntimeFilterContractViolationKind, RuntimeFilterContribution, RuntimeFilterExecutionContract,
     RuntimeFilterProducer, RuntimeFilterProducerFailure, RuntimeFilterProducerOpenRequest,
-    RuntimeFilterSnapshot, RuntimeFilterSubmitOutcome, RuntimeFilterSubscriptionPin,
-    RuntimeFilterSubscriptionRequest, SharedRuntimeFilterProducer, SnapshotAcquireOutcome,
-    UnavailableReason,
+    RuntimeFilterSnapshot, RuntimeFilterSubmitOutcome, RuntimeFilterSubscriptionRequest,
+    SharedRuntimeFilterProducer, SharedRuntimeFilterSubscription, UnavailableReason,
 };
 use novarocks_execution_types::{
     feedback_domain::RuntimeFilterFeedbackDomain, feedback_domain::RuntimeFilterFeedbackDomainError,
@@ -52,11 +51,11 @@ use novarocks_execution_types::{
 
 use super::reduction_state::{BoundedMembershipCompletion, BoundedMembershipLimits};
 use super::{
-    BackendChannelIdentity, BackendChannelInstall, BackendConsumerInstall, BackendInstallPolicy,
-    BackendInstallPolicyError, BackendMaterializationOwner, BackendOutboundMaterializationGroup,
-    BackendParticipantIdentity, BackendProducerInstall, BackendProducerStreamIdentity,
-    BackendReducedLogicalDomain, BackendReducedLogicalSnapshot, BackendReductionApply,
-    BackendReductionState, BackendReductionStateError, BackendRouteEdgeId,
+    BackendChannelIdentity, BackendChannelInstall, BackendConsumerDelivery, BackendConsumerInstall,
+    BackendInstallPolicy, BackendInstallPolicyError, BackendMaterializationOwner,
+    BackendOutboundMaterializationGroup, BackendParticipantIdentity, BackendProducerInstall,
+    BackendProducerStreamIdentity, BackendReducedLogicalDomain, BackendReducedLogicalSnapshot,
+    BackendReductionApply, BackendReductionState, BackendReductionStateError, BackendRouteEdgeId,
     BackendSubscriptionError, BackendSubscriptionGroup,
     MAX_RUNTIME_FILTER_PRODUCER_PARTITIONS_PER_INSTANCE, WorkerCoordinatorFeedbackPublication,
     WorkerRuntimeFilterEvent, WorkerRuntimeFilterEventObserver,
@@ -350,7 +349,6 @@ impl WorkerRuntimeFilterSession {
                     subscriptions: BackendSubscriptionGroup::new(
                         session_channel,
                         *binding_id,
-                        consumer.contract().activation(),
                         consumer.route_edge_ids().iter().copied(),
                         consumer.expected_tasks().iter().copied(),
                         Arc::clone(&events),
@@ -483,7 +481,7 @@ impl WorkerRuntimeFilterSession {
         task_key: UniqueId,
         request: RuntimeFilterSubscriptionRequest,
     ) -> Result<
-        RuntimeFilterBindOutcome<RuntimeFilterSubscriptionPin>,
+        RuntimeFilterBindOutcome<SharedRuntimeFilterSubscription>,
         RuntimeFilterContractViolation,
     > {
         let binding_id = request.contract().binding_id();
@@ -499,7 +497,7 @@ impl WorkerRuntimeFilterSession {
                 "consumer execution contract does not match the installed Backend binding",
             ));
         }
-        let subscription = consumer.subscriptions.subscription_pin(task_key).ok_or_else(|| {
+        let subscription = consumer.subscriptions.subscription(task_key).ok_or_else(|| {
             contract_violation(
                 RuntimeFilterContractViolationKind::UnauthorizedBinding,
                 "consumer fragment instance is not authorized by the sealed Backend installation",
@@ -769,11 +767,9 @@ impl WorkerRuntimeFilterSession {
             let outcome = if completed.artifact_over_limit
                 && consumer.profile.accepts(ArtifactKind::ValueSet)
             {
-                SnapshotAcquireOutcome::Unavailable(UnavailableReason::ResourceLimit)
+                BackendConsumerDelivery::Unavailable(UnavailableReason::ResourceLimit)
             } else {
-                SnapshotAcquireOutcome::Unsupported(
-                    novarocks_execution::runtime_filter::ArtifactUnsupportedReason::NoAcceptedRepresentation,
-                )
+                BackendConsumerDelivery::Unsupported
             };
             for route in &consumer.routes {
                 if self.owns_outbound_materialization_route(*route) {
@@ -842,7 +838,7 @@ impl WorkerRuntimeFilterSession {
             for route in &consumer.routes {
                 consumer
                     .subscriptions
-                    .publish(*route, SnapshotAcquireOutcome::Unavailable(reason), None)
+                    .publish(*route, BackendConsumerDelivery::Unavailable(reason), None)
                     .map_err(subscription_violation)?;
             }
         }
@@ -858,7 +854,7 @@ impl WorkerRuntimeFilterSession {
         &self,
         binding_id: RuntimeFilterBindingId,
         route_edge_id: BackendRouteEdgeId,
-        outcome: SnapshotAcquireOutcome,
+        outcome: BackendConsumerDelivery,
         terminal: Option<LiveTerminal>,
     ) -> Result<(), RuntimeFilterContractViolation> {
         let consumer = self
@@ -877,7 +873,7 @@ impl WorkerRuntimeFilterSession {
             .publish(route_edge_id, outcome.clone(), terminal)
             .map_err(subscription_violation)?;
         match &outcome {
-            SnapshotAcquireOutcome::Published(snapshot) => {
+            BackendConsumerDelivery::Published(snapshot) => {
                 let version = snapshot.logical_version();
                 self.record_channel_event(|channel| {
                     WorkerRuntimeFilterEvent::LogicalVersionPublished { channel, version }
@@ -888,17 +884,14 @@ impl WorkerRuntimeFilterSession {
                     });
                 }
             }
-            SnapshotAcquireOutcome::Unavailable(reason) => {
+            BackendConsumerDelivery::Unavailable(reason) => {
                 let reason = *reason;
                 self.record_channel_event(|channel| WorkerRuntimeFilterEvent::ChannelUnavailable {
                     channel,
                     reason,
                 });
             }
-            SnapshotAcquireOutcome::Cancelled => self.record_channel_event(|channel| {
-                WorkerRuntimeFilterEvent::ChannelCancelled { channel }
-            }),
-            SnapshotAcquireOutcome::Unsupported(_) | SnapshotAcquireOutcome::TimedOut => {}
+            BackendConsumerDelivery::Unsupported => {}
         }
         Ok(())
     }
@@ -935,7 +928,7 @@ impl WorkerRuntimeFilterSession {
                 ) {
                     worker_runtime_filter::materializer::MaterializationOutcome::Published(bundle) => {
                         match worker_runtime_filter::artifact_query::WorkerMembershipQuery::membership_typed(&bundle, schema) {
-                            Ok(query) => SnapshotAcquireOutcome::Published(Arc::new(
+                            Ok(query) => BackendConsumerDelivery::Published(Arc::new(
                                 RuntimeFilterSnapshot::new(
                                     consumer.contract.binding_id(),
                                     logical_version,
@@ -947,12 +940,10 @@ impl WorkerRuntimeFilterSession {
                         }
                     }
                     worker_runtime_filter::materializer::MaterializationOutcome::Unsupported(_) => {
-                        SnapshotAcquireOutcome::Unsupported(
-                            novarocks_execution::runtime_filter::ArtifactUnsupportedReason::NoAcceptedRepresentation,
-                        )
+                        BackendConsumerDelivery::Unsupported
                     }
                     worker_runtime_filter::materializer::MaterializationOutcome::Unavailable(reason) => {
-                        SnapshotAcquireOutcome::Unavailable(materialization_unavailable_reason(reason))
+                        BackendConsumerDelivery::Unavailable(materialization_unavailable_reason(reason))
                     }
                 },
                 (
@@ -972,7 +963,7 @@ impl WorkerRuntimeFilterSession {
                         &bundle,
                         order,
                     ) {
-                        Ok(query) => SnapshotAcquireOutcome::Published(Arc::new(
+                        Ok(query) => BackendConsumerDelivery::Published(Arc::new(
                             RuntimeFilterSnapshot::new(
                                 consumer.contract.binding_id(),
                                 logical_version,
@@ -982,11 +973,11 @@ impl WorkerRuntimeFilterSession {
                         )),
                         Err(error) => artifact_query_failure(error)?,
                     },
-                    Err(_) => SnapshotAcquireOutcome::Unavailable(
+                    Err(_) => BackendConsumerDelivery::Unavailable(
                         UnavailableReason::MaterializationFailed,
                     ),
                 },
-                _ => SnapshotAcquireOutcome::Unavailable(UnavailableReason::MaterializationFailed),
+                _ => BackendConsumerDelivery::Unavailable(UnavailableReason::MaterializationFailed),
             }))?;
             for route in &consumer.routes {
                 if !self.owns_outbound_materialization_route(*route) {
@@ -1652,15 +1643,13 @@ fn materialization_unavailable_reason(
 
 fn artifact_query_failure(
     error: novarocks_execution::runtime_filter::RuntimeFilterArtifactQueryError,
-) -> Result<SnapshotAcquireOutcome, RuntimeFilterContractViolation> {
+) -> Result<BackendConsumerDelivery, RuntimeFilterContractViolation> {
     use novarocks_execution::runtime_filter::RuntimeFilterArtifactQueryError;
     match error {
-        RuntimeFilterArtifactQueryError::Unsupported => Ok(SnapshotAcquireOutcome::Unsupported(
-            novarocks_execution::runtime_filter::ArtifactUnsupportedReason::NoAcceptedRepresentation,
-        )),
-        RuntimeFilterArtifactQueryError::ResourceUnavailable => Ok(SnapshotAcquireOutcome::Unavailable(
-            UnavailableReason::ResourceLimit,
-        )),
+        RuntimeFilterArtifactQueryError::Unsupported => Ok(BackendConsumerDelivery::Unsupported),
+        RuntimeFilterArtifactQueryError::ResourceUnavailable => Ok(
+            BackendConsumerDelivery::Unavailable(UnavailableReason::ResourceLimit),
+        ),
         RuntimeFilterArtifactQueryError::ContractViolation => Err(contract_violation(
             RuntimeFilterContractViolationKind::ContractMismatch,
             "materialized runtime-filter artifact query violates the frozen consumer contract",

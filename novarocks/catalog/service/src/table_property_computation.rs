@@ -25,7 +25,7 @@ use novarocks_connector_types::{ConnectorMutationOperationId, LocalConnectorBind
 use novarocks_connector_types::{CreatePolicy, DdlPropertyValue};
 use novarocks_query::preparation::property_cpu_context::PropertyCpuContext;
 use novarocks_query::{
-    api::{CatalogTablePropertyBinding, CommandContext},
+    api::{CatalogTablePropertyBinding, CommandContext, CommandError},
     session_error::{QueryServiceError, QueryServiceErrorKind},
     sql::property_evaluation::table::{
         prepare_trino_create_table, prepare_trino_set_table_properties,
@@ -325,8 +325,7 @@ impl LikeColumnsCpuInput {
 fn internal(message: &'static str) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, message)
 }
-fn column_lowering_error(error: String) -> QueryServiceError {
-    // Preserve the old column/default author's actual command presentation.
+fn column_lowering_error(error: impl Into<CommandError>) -> QueryServiceError {
     novarocks_query::command_result::product_command_service_error(error.into())
 }
 
@@ -422,18 +421,16 @@ mod tests {
                 name: "bad".into(),
                 data_type: SqlType::Int,
                 nullable: Some(false),
-                default: Some(CommandLiteral::String("bad".into())),
+                default: Some(CommandLiteral::String("7".into())),
                 comment: None,
             },
         ];
         let actual = crate::statement::lower_semantic_create_table_columns(&columns)
             .map_err(column_lowering_error)
             .unwrap_err();
-        assert_eq!(actual.kind(), QueryServiceErrorKind::Internal);
-        assert!(
-            actual
-                .message()
-                .starts_with("invalid integer DEFAULT `bad`:")
+        assert_eq!(
+            actual.user_error().unwrap().code().as_str(),
+            "sql.analyze.invalid_argument"
         );
     }
 }

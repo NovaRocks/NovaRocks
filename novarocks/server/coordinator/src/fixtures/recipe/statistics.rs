@@ -44,7 +44,7 @@ use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Lo
 use arrow::datatypes::DataType;
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
-    StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+    StatisticsArtifactIdentity, StatisticsReadVersion, StatisticsRequiredAggregation,
 };
 use novarocks_connector_types::StatisticsScanColumn;
 use novarocks_connector_types::{CatalogName, ConnectorTableHandle};
@@ -77,7 +77,10 @@ pub(crate) fn original_program() -> StatisticsCollectionProgram {
             Bytes::from_static(b"table"),
         )
         .unwrap(),
-        Some(7),
+        Some(StatisticsReadVersion {
+            version_ordinal: 7,
+            schema_id: 0,
+        }),
         vec![required],
     )
     .unwrap();

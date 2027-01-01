@@ -43,7 +43,7 @@ impl rf::RuntimeFilterSession for BothPorts {
         &self,
         request: rf::RuntimeFilterSubscriptionRequest,
     ) -> Result<
-        rf::RuntimeFilterBindOutcome<rf::RuntimeFilterSubscriptionPin>,
+        rf::RuntimeFilterBindOutcome<rf::SharedRuntimeFilterSubscription>,
         rf::RuntimeFilterContractViolation,
     > {
         rf::RuntimeFilterSession::subscribe(self.consumer.as_ref(), request)

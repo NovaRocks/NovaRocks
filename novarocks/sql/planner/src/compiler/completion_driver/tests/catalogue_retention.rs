@@ -467,6 +467,7 @@ fn catalogue_analyze_captures_once_before_bindings_and_retains_that_exact_owner(
         namespace: "db".into(),
         table: "t".into(),
         version_ordinal: 42,
+        schema_id: 3,
         columns: vec![StatisticsScanColumn::try_new(0, "id", input_type).expect("column")],
     };
     let owner = crate::planning::dml::build_final_statistics_connector_plan(

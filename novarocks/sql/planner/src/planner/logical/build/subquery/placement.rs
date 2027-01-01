@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::analysis::walk::{Visit, walk_expression};
+use crate::analysis::walk::{Visit, rewrite_expression, walk_expression};
 use crate::planner::payload::PlanFilterNode;
 use std::collections::HashSet;
 
@@ -67,9 +67,63 @@ pub(in crate::planner::logical::build) fn place(
     for occurrence in pending.extract_if(.., |occurrence| {
         demand.contains(&occurrence.output_column.column_id)
     }) {
-        input = plan_occurrence(input, occurrence, context, factory, control)?;
+        let read = context
+            .read_columns
+            .contains(&occurrence.output_column.column_id);
+        input = if read {
+            plan_occurrence(input, occurrence, context, factory, control)?
+        } else {
+            project_unread(input, occurrence, factory, control)?
+        };
     }
     Ok(input)
+}
+
+/// Keep the result column for the expressions that name it, and leave the
+/// query out of the plan.
+// Design: ADR-0478 (docs/adr/ADR-0478-plan-only-subqueries-whose-results-are-read.md)
+fn project_unread(
+    input: LogicalPlanNode,
+    occurrence: BoundSubquery,
+    factory: &mut ColumnRefFactory,
+    control: &dyn PureCompileControl,
+) -> ResultPlan {
+    let null = |value_type: &FunctionValueType| TypedExpr {
+        kind: ExprKind::Literal(LiteralValue::Null),
+        value_type: value_type
+            .with_nullable(true)
+            .expect("valid value root nullability transform"),
+    };
+    let output = occurrence.output_column;
+    let mut items = pass_through(&plan_output_columns(&input)?);
+    let expr = match occurrence.operation {
+        // Several output columns make a ROW value, which itself is not NULL.
+        SubqueryOperation::Scalar { mut result, .. } => {
+            rewrite_expression(&mut result, &mut |node| {
+                let is_output = matches!(node.kind, ExprKind::ColumnRef { .. });
+                if is_output {
+                    *node = null(&node.value_type);
+                }
+                !is_output
+            });
+            *result
+        }
+        SubqueryOperation::Exists { .. } => TypedExpr {
+            kind: ExprKind::Literal(LiteralValue::Bool(false)),
+            value_type: output.value_type.clone(),
+        },
+        SubqueryOperation::Compare(comparison) => {
+            // Later comparisons of the same CASE read this operand.
+            items.extend(comparison.shared.map(AnalyzedProjectItem::into_planner));
+            null(&output.value_type)
+        }
+    };
+    items.push(ProjectItem {
+        expr,
+        output_name: output.name,
+        output_column_id: output.column_id,
+    });
+    super::super::window::build_window_and_project(input, items, factory, control)
 }
 
 fn joined(left: LogicalPlanNode, right: LogicalPlanNode, join: LogicalJoinNode) -> LogicalPlanNode {

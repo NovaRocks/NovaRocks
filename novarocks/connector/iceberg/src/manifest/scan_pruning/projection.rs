@@ -102,7 +102,8 @@ pub(crate) fn project_partition(
     )))
 }
 
-fn supports_projection(transform: Transform) -> bool {
+/// Whether a domain of the source column restricts partition values.
+pub(crate) fn supports_projection(transform: Transform) -> bool {
     match transform {
         Transform::Unknown | Transform::Void => false,
         Transform::Bucket(width) | Transform::Truncate(width) => {

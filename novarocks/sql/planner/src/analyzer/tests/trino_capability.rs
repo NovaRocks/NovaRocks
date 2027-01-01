@@ -319,10 +319,11 @@ fn assert_relation_capability(source: &str, owner: &str, gate: &str) {
         let SetExpr::SetOperation(operation) = query.body.as_ref() else {
             panic!("{owner}: expected a set operation");
         };
-        assert!(operation.corresponding.is_some(), "{owner}");
+        let corresponding = operation.corresponding.as_ref().expect("CORRESPONDING");
+        assert!(!corresponding.columns.is_empty(), "{owner}");
         (
-            "CORRESPONDING set operations are not supported",
-            operation.span,
+            "CORRESPONDING with columns is unsupported",
+            corresponding.span,
         )
     } else {
         match (gate, unaliased_select_relation(&query)) {
@@ -465,7 +466,7 @@ fn relation_grammar_cases_use_the_first_actual_table_free_analyzer_owner() {
         .lines()
         .collect();
     let mut covered = std::collections::BTreeSet::new();
-    let (mut capability, mut unknown, mut absent, mut pivot) = (0, 0, 0, 0);
+    let (mut capability, mut unknown, mut absent, mut pivot, mut by_name) = (0, 0, 0, 0, 0);
     let (mut pattern, mut pattern_clause) = (0, 0);
     for line in include_str!("../trino_relation_capability_cases.tsv")
         .lines()
@@ -493,6 +494,10 @@ fn relation_grammar_cases_use_the_first_actual_table_free_analyzer_owner() {
                 assert_single_analyzed_type(&source, FunctionValueType::new(DataType::Int32, true));
                 absent += 1;
             }
+            "corresponding_by_name" => {
+                assert_single_analyzed_type(&source, FunctionValueType::new(DataType::Int32, true));
+                by_name += 1;
+            }
             "pivot" => {
                 assert_pivot(&source, &owner);
                 pivot += 1;
@@ -511,7 +516,10 @@ fn relation_grammar_cases_use_the_first_actual_table_free_analyzer_owner() {
             }
         }
     }
-    assert_eq!((capability, unknown, absent, pivot), (47, 10, 2, 23));
+    assert_eq!(
+        (capability, unknown, absent, pivot, by_name),
+        (46, 10, 2, 23, 1)
+    );
     assert_eq!((pattern, pattern_clause), (30, 3));
 }
 

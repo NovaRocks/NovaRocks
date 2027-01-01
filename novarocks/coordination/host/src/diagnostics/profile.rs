@@ -23,6 +23,7 @@ use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 
 use super::rollup::RuntimeFilterParticipantTerminalTelemetryValue;
 use crate::delivery::ComputationReadyToken;
+use crate::split::observation::ScanSnapshot;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::MonotonicInstant;
 use novarocks_execution_types::{FinalTaskInfo, OperationOutcome, TaskIdentity};
@@ -129,6 +130,7 @@ pub struct ProfileDiagnosticSnapshot {
     pub selected_at: MonotonicInstant,
     pub runtime_filters: NodeExecutionRuntimeFilterContributions,
     pub split: ProfileSplitDiagnostic,
+    pub scans: Vec<ScanSnapshot>,
     pub tasks: Box<[(TaskIdentity, ProfileTaskDiagnostic)]>,
     /// Actual graph attribution, in the same original expected Task order.
     /// Stage IDs are not fragment IDs and must never be reinterpreted as one.

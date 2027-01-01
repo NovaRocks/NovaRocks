@@ -19,7 +19,7 @@
 //! input row carries a hand-written class: equal letters are equal values.
 
 use super::*;
-use arrow_array::{Array, Int32Array, ListArray, MapArray};
+use arrow_array::{Array, Int32Array, ListArray, MapArray, UInt32Array};
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::Fields;
 
@@ -266,5 +266,191 @@ fn distinct_results_do_not_depend_on_how_phases_are_cut() {
                 }
             }
         }
+    }
+}
+
+/// Eight rows of three different argument tuples. Even rows feed the first
+/// group, odd rows the second.
+const TUPLES: [usize; ROWS] = [0, 0, 0, 2, 1, 2, 0, 2];
+
+fn by_tuple(values: ArrayRef) -> ArrayRef {
+    let rows = UInt32Array::from_iter_values(TUPLES.map(|tuple| tuple as u32));
+    arrow_select::take::take(&values, &rows, None).unwrap()
+}
+
+/// One call of every aggregate that receives each argument tuple once.
+fn once_per_tuple(distinct: bool) -> Vec<RequiredCall> {
+    let ints = |values: [Option<i64>; 3]| by_tuple(Arc::new(Int64Array::from(values.to_vec())));
+    let doubles =
+        |values: [Option<f64>; 3]| by_tuple(Arc::new(Float64Array::from(values.to_vec())));
+    let value = ints([Some(7), Some(5), None]);
+    let measure = doubles([Some(7.0), Some(5.0), None]);
+    // The first two tuples share their first member.
+    let first = doubles([Some(1.0), Some(1.0), Some(2.0)]);
+    let second = doubles([Some(2.0), Some(3.0), Some(5.0)]);
+    let key = ints([Some(1), Some(1), Some(2)]);
+    let limit = ints([Some(2), Some(3), Some(2)]);
+    let three = ints([Some(3); 3]);
+    let ten = ints([Some(10); 3]);
+    let fraction = doubles([Some(0.4); 3]);
+    let flag = by_tuple(Arc::new(BooleanArray::from(vec![
+        Some(true),
+        Some(false),
+        None,
+    ])));
+    let mut calls = vec![
+        ("min", vec![&value, &three]),
+        ("max", vec![&value, &three]),
+        ("max", vec![&key, &limit]),
+        ("min_n", vec![&value, &three]),
+        ("max_n", vec![&value, &three]),
+        ("count_if", vec![&flag]),
+        ("covar_pop", vec![&first, &second]),
+        ("covar_samp", vec![&first, &second]),
+        ("approx_percentile", vec![&measure, &fraction]),
+        ("approx_most_frequent", vec![&three, &value, &ten]),
+    ];
+    for name in [
+        "variance",
+        "var_samp",
+        "var_pop",
+        "stddev",
+        "stddev_samp",
+        "stddev_pop",
+        "std",
+        "variance_pop",
+        "variance_samp",
+    ] {
+        calls.push((name, vec![&measure]));
+    }
+    calls
+        .into_iter()
+        .map(|(name, columns)| RequiredCall {
+            distinct,
+            ..nullable(name, &columns)
+        })
+        .collect()
+}
+
+fn nullable(name: &'static str, columns: &[&ArrayRef]) -> RequiredCall {
+    RequiredCall {
+        types: columns
+            .iter()
+            .map(|column| FunctionValueType::new(column.data_type().clone(), true))
+            .collect(),
+        ..required(name, columns)
+    }
+}
+
+#[test]
+fn each_group_updates_once_per_argument_tuple() {
+    use AggregateKernelPhase::Single;
+    // The third group stays empty. Rows skipped by the selection never count,
+    // and the second batch repeats tuples of the first.
+    let run = |call: &RequiredCall, batches: [&[usize]; 2]| {
+        let groups = batches.map(|rows| rows.iter().map(|row| row % 2).collect::<Vec<_>>());
+        let columns = call.columns.as_slice();
+        let batches = [
+            (columns, batches[0], groups[0].as_slice()),
+            (columns, batches[1], groups[1].as_slice()),
+        ];
+        run_batches(&call.prepare(Single), &batches, 3)
+    };
+    let repeated: [&[usize]; 2] = [&[0, 1, 3], &[2, 4, 5, 6, 7]];
+    let first_rows: [&[usize]; 2] = [&[0, 1, 3], &[4]];
+    for (distinct, plain) in once_per_tuple(true).iter().zip(&once_per_tuple(false)) {
+        let actual = run(distinct, repeated).to_data();
+        assert_eq!(actual, run(plain, first_rows).to_data(), "{}", plain.name);
+        assert_ne!(actual, run(plain, repeated).to_data(), "{}", plain.name);
+    }
+}
+
+#[test]
+fn only_calls_with_their_own_answer_to_repeats_offer_more_phases() {
+    use AggregateKernelPhase::{Partial, Single};
+    for call in once_per_tuple(true) {
+        assert!(call.try_prepare(Partial).is_err(), "{}", call.name);
+        let mut single = call.prepare(Single);
+        single.prepare_local_stages(&Compile).unwrap();
+        assert!(single.local_stages().is_none(), "{}", call.name);
+    }
+    let value: ArrayRef = Arc::new(Int64Array::from(vec![7, 7]));
+    for (name, distinct) in [
+        ("min", true),
+        ("max", true),
+        ("any_value", true),
+        ("arbitrary", true),
+        ("array_agg", true),
+        // COUNT(DISTINCT), SUM(DISTINCT) and AVG(DISTINCT) bind these.
+        ("multi_distinct_count", false),
+        ("multi_distinct_sum", false),
+        ("multi_distinct_avg", false),
+    ] {
+        let call = call(name, &value, distinct);
+        call.prepare(Partial);
+        let mut single = call.prepare(Single);
+        single.prepare_local_stages(&Compile).unwrap();
+        assert!(single.local_stages().is_some(), "{name}");
+    }
+}
+
+/// Feed every row twice to one group and return its largest three values.
+fn largest(handle: &PreparedAggregateHandle, host: &Arc<Host>) -> Result<ArrayRef, KernelFailure> {
+    let kernel = |error: EvaluationFailure| match error {
+        EvaluationFailure::Kernel(cause) => cause,
+        other => panic!("unexpected value failure: {other:?}"),
+    };
+    let control = Control::default();
+    let mut states =
+        AggregateStateColumn::try_new(handle.clone(), host.clone(), NonZeroUsize::MIN)?;
+    states.push(&control)?;
+    let values: ArrayRef = Arc::new(Int64Array::from_iter_values((0..200).chain(0..200)));
+    let limits: ArrayRef = Arc::new(Int64Array::from(vec![3; 400]));
+    let arguments = [
+        EvaluatedArgument::Column(&values),
+        EvaluatedArgument::Column(&limits),
+    ];
+    let selection = Selection::all(400);
+    let contract = handle.contract();
+    let input =
+        SelectedAggregateUpdateInput::try_new(contract, selection, &arguments, &[], &control)?;
+    states
+        .prepare_update_batch_evaluation(&[0; 400], input, &control)
+        .map_err(kernel)?
+        .run(&control)
+        .map_err(kernel)?;
+    assert_eq!(
+        host.ledger.lock().unwrap().bytes,
+        states.backing_bytes() + states.retained_heap_bytes()
+    );
+    states.emit_evaluation(&[0], 1, &control).map_err(kernel)
+}
+
+#[test]
+fn seen_tuples_are_charged_to_the_group_and_released_with_it() {
+    let int = FunctionValueType::new(DataType::Int64, true);
+    let handle = RequiredCall {
+        name: "max",
+        types: vec![int.clone(), int],
+        columns: vec![],
+        distinct: true,
+    }
+    .prepare(AggregateKernelPhase::Single);
+    let host = Arc::new(Host::default());
+    let output = largest(&handle, &host).unwrap();
+    let output = output.as_any().downcast_ref::<ListArray>().unwrap();
+    let expected = Int64Array::from(vec![199, 198, 197]);
+    assert_eq!(output.value(0).to_data(), expected.to_data());
+    let attempts = {
+        let ledger = host.ledger.lock().unwrap();
+        assert_eq!(ledger.bytes, 0);
+        ledger.attempts
+    };
+    for stop in 0..attempts {
+        let host = Arc::new(Host::default());
+        let cause = KernelFailure::ResourceExhausted;
+        arm_refusal(&host, stop, cause.clone());
+        assert_eq!(largest(&handle, &host).unwrap_err(), cause, "{stop}");
+        assert_eq!(host.ledger.lock().unwrap().bytes, 0, "{stop}");
     }
 }

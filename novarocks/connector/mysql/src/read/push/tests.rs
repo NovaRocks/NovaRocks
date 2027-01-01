@@ -178,8 +178,9 @@ fn dynamic_snapshot_is_frozen_once_before_opening_mysql() {
     let single = |constraint| Single(Some(Split(t.id, None)), targets(&t, constraint));
     let all = TupleDomain::all();
     let mut source = single(&all);
-    assert_eq!(source.default_initial_wait_cap(), None);
-    assert_eq!(source.initial_dynamic_filter_wait_request().as_secs(), 20);
+    let wanted = source.dynamic_filter_targets();
+    assert_eq!(wanted.columns, [k.clone()].into());
+    assert_eq!(wanted.wait.as_secs(), 20);
     let now = DynamicFilterSnapshot::new(domain(7), true);
     let pending = DynamicFilterSnapshot::new(TupleDomain::all(), false);
     assert!(source.next_batch(0, &pending).unwrap().is_empty());

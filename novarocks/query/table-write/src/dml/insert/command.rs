@@ -16,7 +16,8 @@
 // under the License.
 
 use crate::execution::insert::InsertTargetName;
-use novarocks_sql_parser::{ast, printer};
+use novarocks_sql::function_name::lookup_name;
+use novarocks_sql_parser::ast;
 
 /// Coordinator command retaining the parser's complete source and numeric text.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,10 +68,8 @@ pub fn is_literal_expr(expr: &ast::Expr) -> bool {
         ast::Expr::FunctionCall(function) => {
             plain_function(function)
                 && matches!(
-                    printer::print_object_name(&function.name)
-                        .to_ascii_lowercase()
-                        .as_str(),
-                    "array" | "map" | "row" | "json_parse"
+                    lookup_name(&function.name).as_deref(),
+                    Some("map" | "json_parse")
                 )
                 && function
                     .arguments
@@ -127,7 +126,10 @@ fn literal_body(body: &ast::SetExpr) -> bool {
             let query = &subquery.query;
             literal_query(query)
         }
-        ast::SetExpr::SetOperation(operation) => operation.inputs.iter().all(literal_body),
+        // Literal shaping assigns each branch by position.
+        ast::SetExpr::SetOperation(operation) => {
+            operation.corresponding.is_none() && operation.inputs.iter().all(literal_body)
+        }
     }
 }
 
@@ -198,15 +200,13 @@ fn admission_literal_shape(expr: &ast::Expr) -> Option<LiteralShape> {
             .all(|field| admission_literal_shape(&field.expression).is_some())
             .then_some(Other),
         ast::Expr::FunctionCall(function) if plain_function(function) => {
-            let name = printer::print_object_name(&function.name).to_ascii_lowercase();
+            let name = lookup_name(&function.name)?;
             if name == "json_parse" {
                 return (function.arguments.len() == 1
                     && admission_literal_shape(&function.arguments[0].value) == Some(String))
                 .then_some(String);
             }
-            if !matches!(name.as_str(), "array" | "row" | "map")
-                || (name == "map" && !function.arguments.len().is_multiple_of(2))
-            {
+            if name != "map" || !function.arguments.len().is_multiple_of(2) {
                 return None;
             }
             function
@@ -256,7 +256,9 @@ fn admission_literal_query(query: &ast::Query) -> bool {
                 let query = &subquery.query;
                 admission_literal_query(query)
             }
-            ast::SetExpr::SetOperation(operation) => operation.inputs.iter().all(body_is_literal),
+            ast::SetExpr::SetOperation(operation) => {
+                operation.corresponding.is_none() && operation.inputs.iter().all(body_is_literal)
+            }
         }
     }
     body_is_literal(&query.body)
@@ -276,9 +278,6 @@ fn validate_literal_set_operations(body: &ast::SetExpr) -> Result<(), String> {
                     "INSERT SELECT UNION requires UNION ALL (UNION/UNION DISTINCT unsupported)"
                         .to_string(),
                 );
-            }
-            if operation.corresponding.is_some() {
-                return Err("INSERT SELECT CORRESPONDING is unsupported".to_string());
             }
             for input in &operation.inputs {
                 validate_literal_set_operations(input)?;
@@ -335,6 +334,24 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_or_qualified_function_keeps_its_literal_class() {
+        for (name, literal) in [
+            ("json_parse", true),
+            ("\"JSON_PARSE\"", true),
+            ("system.builtin.json_parse", true),
+            ("nope.builtin.json_parse", false),
+            ("\"abs\"", false),
+        ] {
+            let command = convert(&format!("INSERT INTO t VALUES ({name}('1'))")).unwrap();
+            let ast::SetExpr::Values(values) = command.source.body.as_ref() else {
+                panic!("VALUES");
+            };
+            let cells = ast::ValuesRowCells::new(&values.rows[0]);
+            assert_eq!(is_literal_expr(cells.get(0).unwrap()), literal, "{name}");
+        }
+    }
+
+    #[test]
     fn preserves_exact_numbers_and_explicit_casts() {
         let command = convert("INSERT INTO db.t(d) VALUES (123456789.123456789), (CAST(-123456789.123456789 AS DOUBLE))").unwrap();
         assert_eq!(command.target.parts, ["db", "t"]);
@@ -363,21 +380,6 @@ mod tests {
                 .unwrap_err()
                 .contains("requires UNION ALL")
         );
-        let mut source = convert("INSERT INTO t SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3")
-            .unwrap()
-            .source;
-        let ast::SetExpr::SetOperation(operation) = source.body.as_mut() else {
-            panic!("set operation");
-        };
-        operation.corresponding = Some(ast::Corresponding {
-            columns: Vec::new(),
-            span: operation.span,
-        });
-        assert!(
-            validate_literal_set_operations(&source.body)
-                .unwrap_err()
-                .contains("CORRESPONDING is unsupported")
-        );
         assert!(convert("INSERT INTO t SELECT id FROM src UNION SELECT id FROM other").is_ok());
         assert!(
             convert(
@@ -385,6 +387,20 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn corresponding_constants_take_the_ordinary_query_path() {
+        for sql in [
+            "INSERT INTO t SELECT 1 AS a UNION ALL CORRESPONDING SELECT 2 AS a",
+            "INSERT INTO t SELECT 1 AS a UNION CORRESPONDING SELECT 2 AS a",
+            "INSERT INTO t SELECT 1 AS a UNION ALL CORRESPONDING SELECT 2 AS a UNION ALL SELECT 3",
+            "INSERT INTO t (SELECT 1 AS a UNION ALL CORRESPONDING SELECT 2 AS a)",
+        ] {
+            let command = convert(sql).unwrap();
+            assert!(!admission_literal_query(&command.source), "{sql}");
+            assert!(!literal_query(&command.source), "{sql}");
+        }
     }
 
     #[test]

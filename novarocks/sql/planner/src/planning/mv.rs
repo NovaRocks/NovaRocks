@@ -16,6 +16,7 @@
 // under the License.
 
 use crate::analyze_error::AnalyzeError;
+use crate::analyzer::function_name::lookup_name;
 use crate::compiler::SqlCompileError;
 pub use crate::mv_refresh::{
     AggregateFunctionKind, MvRefreshFinalizeFacts, MvRefreshStatement, SqlMvTarget,
@@ -2089,7 +2090,10 @@ fn first_union_branch_resolved_query(
 ) -> Result<&crate::analysis::ResolvedQuery, String> {
     match &resolved.body {
         crate::analysis::QueryBody::SetOperation(set_op) => {
-            if set_op.kind != crate::analysis::SetOpKind::Union || !set_op.all {
+            if set_op.kind != crate::analysis::SetOpKind::Union
+                || !set_op.all
+                || set_op.corresponding
+            {
                 return Err(
                     "aggregate MV first branch requires UNION ALL set operations".to_string(),
                 );
@@ -3148,8 +3152,10 @@ fn classify_aggregate_call(
                 .to_string(),
         );
     };
-    if function.name.parts.len() != 1
-        || function.null_treatment.is_some()
+    let Some(function_name) = lookup_name(&function.name) else {
+        return Err(aggregate_error());
+    };
+    if function.null_treatment.is_some()
         || function.window.is_some()
         || function.processing_mode.is_some()
         || function
@@ -3168,7 +3174,6 @@ fn classify_aggregate_call(
         .map(|argument| &argument.value)
         .collect::<Vec<_>>();
     let args = argument_values.as_slice();
-    let function_name = function.name.parts[0].value.to_ascii_lowercase();
     if function_name == "count" && function.distinct {
         return classify_count_distinct_from_distinct_syntax(functions, args, output_name);
     }
@@ -3410,6 +3415,12 @@ fn expr_contains_aggregate_function(functions: &dyn SqlFunctionCatalog, expr: &E
         Expr::Trim(node) => {
             contains(&node.trim_source) || node.trim_character.as_ref().is_some_and(contains)
         }
+        Expr::Overlay(node) => {
+            contains(&node.value)
+                || contains(&node.replacement)
+                || contains(&node.start)
+                || node.length.as_ref().is_some_and(contains)
+        }
         Expr::Extract(node) => contains(&node.expression),
         Expr::If(node) => {
             contains(&node.condition)
@@ -3422,8 +3433,7 @@ fn expr_contains_aggregate_function(functions: &dyn SqlFunctionCatalog, expr: &E
         Expr::Format(node) => node.arguments.iter().any(contains),
 
         Expr::FunctionCall(function) => {
-            let name = printer::print_object_name(&function.name).to_ascii_lowercase();
-            is_aggregate_function(functions, &name)
+            lookup_name(&function.name).is_some_and(|name| is_aggregate_function(functions, &name))
                 || function
                     .arguments
                     .iter()
@@ -3515,7 +3525,7 @@ fn reject_match_against_before_from_shape_check(select: &Select) -> Result<(), S
 }
 
 fn contains_match_against(expr: &Expr) -> bool {
-    matches!(expr, Expr::FunctionCall(function) if printer::print_object_name(&function.name).eq_ignore_ascii_case("match"))
+    matches!(expr, Expr::FunctionCall(function) if lookup_name(&function.name).as_deref() == Some("match"))
 }
 
 fn reject_unsupported_case(
@@ -3692,7 +3702,6 @@ fn reject_unsupported_function(
     functions: &dyn SqlFunctionCatalog,
     function: &ast::FunctionCall,
 ) -> Result<(), String> {
-    let function_name = printer::print_object_name(&function.name).to_ascii_lowercase();
     if let Some(reason) = crate::analyzer::unsupported_call_facts(function) {
         return Err(reason.to_string());
     }
@@ -3701,17 +3710,20 @@ fn reject_unsupported_function(
         .iter()
         .map(|argument| &argument.value)
         .collect::<Vec<_>>();
-    if is_non_deterministic_function(&function_name) {
+    let name = lookup_name(&function.name);
+    if name.as_deref().is_some_and(is_non_deterministic_function) {
         return Err(
             "incremental MV projection/filter query contains non-deterministic function"
                 .to_string(),
         );
     }
-    if is_aggregate_function(functions, &function_name)
-        || functions.contains_window(&function_name)
-        || is_grouping_function(&function_name)
-        || is_unsafe_scalar_function(functions, &function_name)
-        || function_name == "match"
+    let refused = name.is_some_and(|name| {
+        is_aggregate_function(functions, &name)
+            || functions.contains_window(&name)
+            || is_unsafe_scalar_function(functions, &name)
+            || name == "match"
+    });
+    if refused
         || function.null_treatment.is_some()
         || function.window.is_some()
         || function.processing_mode.is_some()
@@ -3758,10 +3770,6 @@ fn is_non_deterministic_bare_identifier(name: &str) -> bool {
         name.to_ascii_lowercase().as_str(),
         "current_timestamp" | "localtime" | "localtimestamp" | "current_date" | "current_time"
     )
-}
-
-fn is_grouping_function(name: &str) -> bool {
-    matches!(name, "grouping")
 }
 
 fn is_unsafe_scalar_function(functions: &dyn SqlFunctionCatalog, name: &str) -> bool {
@@ -4224,6 +4232,17 @@ mod tests {
     }
 
     #[test]
+    fn rejects_aggregate_over_union_all_fan_in_by_name() {
+        assert_rejects_with(
+            sql_catalog![Aggregate],
+            "select k, sum(v) as s from ( \
+                select k, v from ice.ns.t1 union all corresponding select v, k from ice.ns.t2 \
+             ) u group by k",
+            "CORRESPONDING",
+        );
+    }
+
+    #[test]
     fn rejects_aggregate_over_union_all_fan_in_with_derived_limit() {
         let err = classify_sql(
             sql_catalog![Aggregate],
@@ -4321,6 +4340,28 @@ mod tests {
                 VisibleAggregateOutput::Aggregate(0),
                 VisibleAggregateOutput::Aggregate(1),
                 VisibleAggregateOutput::Aggregate(2),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_aggregate_name_ignores_quotes_and_the_builtin_schema() {
+        let shape = classify_sql(
+            sql_catalog![Aggregate],
+            "select k1, \"Count\"(*) as c, system.builtin.sum(v2) as s, \"min\"(v2) as m \
+             from ice.ns.orders group by k1",
+        )
+        .expect("query should be accepted");
+        let IncrementalMvShape::Aggregate(shape) = shape else {
+            panic!("expected aggregate shape");
+        };
+        let functions = shape.aggregates.iter().map(|call| call.function);
+        assert_eq!(
+            functions.collect::<Vec<_>>(),
+            [
+                AggregateFunctionKind::Count,
+                AggregateFunctionKind::Sum,
+                AggregateFunctionKind::Min
             ]
         );
     }
@@ -4887,6 +4928,13 @@ mod tests {
             "select k1, now() from ice.ns.orders",
             "non-deterministic",
         );
+        for name in ["\"NOW\"", "system.builtin.now"] {
+            assert_rejects_with(
+                sql_catalog![Temporal],
+                &format!("select k1, {name}() from ice.ns.orders"),
+                "non-deterministic",
+            );
+        }
         assert_rejects_with(
             sql_catalog![Temporal],
             "select k1, \"current_timestamp\" from ice.ns.orders",
@@ -6053,6 +6101,11 @@ fn group_row_id_names(identity: &TargetIdentity) -> &[String] {
 pub(super) fn validate_mv_union_all(set_op: &ResolvedSetOp) -> Result<(), &'static str> {
     if set_op.kind != SetOpKind::Union || !set_op.all {
         return Err("Iceberg IMV refresh contract only supports UNION ALL set operations");
+    }
+    // Incremental refresh splits the written branches and matches their
+    // columns by position.
+    if set_op.corresponding {
+        return Err("Iceberg IMV refresh contract does not support UNION ALL CORRESPONDING");
     }
     Ok(())
 }

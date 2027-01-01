@@ -22,7 +22,7 @@ use allocator_api2::vec::Vec as HostVec;
 use arrow_array::{Array, ArrayRef, BinaryArray};
 use arrow_schema::DataType;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
-use novarocks_functions::aggregate_scalar::{self as scalar, ScalarWork};
+use novarocks_functions::aggregate_scalar::{self as scalar, AggScalarValue, ScalarWork};
 use novarocks_functions::kernel_control::{
     KernelControlObservation, compile_failure, internal, invalid,
 };
@@ -291,29 +291,38 @@ impl NKernel {
         I: ExactSizeIterator<Item = Result<&'s NState<HostAggregateAllocator>, KernelFailure>>,
     {
         observed(control, |work| {
-            let expected = states.len();
-            let mut values = Vec::new();
-            values
-                .try_reserve_exact(expected)
-                .map_err(|_| KernelFailure::ResourceExhausted)?;
             let mut work = ScalarWork::new(Some(work));
-            for state in states {
-                let state = state?;
-                if values.len() == expected {
-                    return Err(internal("min_n/max_n state iterator exceeded its extent"));
-                }
-                if state.failed {
-                    return Err(KernelFailure::InstanceFailed);
-                }
-                work.step()?;
-                values.push(state.output(&mut work)?);
-            }
-            if values.len() != expected {
-                return Err(internal("min_n/max_n state iterator shortened its extent"));
-            }
+            let values = final_values(states, &mut work)?;
             scalar::build_scalar_array(self.output_type(), values, &mut work)
         })
     }
+}
+
+/// Copy each state's list. The caller builds the exact result carrier.
+pub(super) fn final_values<'s>(
+    states: impl ExactSizeIterator<Item = Result<&'s NState<HostAggregateAllocator>, KernelFailure>>,
+    work: &mut ScalarWork<'_, '_>,
+) -> Result<Vec<Option<AggScalarValue>>, KernelFailure> {
+    let expected = states.len();
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(expected)
+        .map_err(|_| KernelFailure::ResourceExhausted)?;
+    for state in states {
+        let state = state?;
+        if values.len() == expected {
+            return Err(internal("min_n/max_n state iterator exceeded its extent"));
+        }
+        if state.failed {
+            return Err(KernelFailure::InstanceFailed);
+        }
+        work.step()?;
+        values.push(state.output(work)?);
+    }
+    if values.len() != expected {
+        return Err(internal("min_n/max_n state iterator shortened its extent"));
+    }
+    Ok(values)
 }
 
 pub(super) fn validate_contract(

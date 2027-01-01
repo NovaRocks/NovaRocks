@@ -11,8 +11,8 @@ use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime_filter::{
     RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterConsumerContract,
     RuntimeFilterContribution, RuntimeFilterContributionKind, RuntimeFilterExecutionContract,
-    RuntimeFilterLateApplyGranularity, RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics,
-    RuntimeFilterProducerContract, contribution,
+    RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics, RuntimeFilterProducerContract,
+    contribution,
 };
 
 use crate::runtime_filter::domain::BackendParticipantIdentity;
@@ -144,13 +144,11 @@ impl OrderedRuntimeFilterFixture {
     }
 
     pub fn consumer_contract(&self) -> RuntimeFilterConsumerContract {
-        RuntimeFilterConsumerContract::ordered_live(
+        RuntimeFilterConsumerContract::new(
             RuntimeFilterBindingId::new(71),
             RuntimeFilterChannelId::new(11),
-            RuntimeFilterLateApplyGranularity::Batch,
             self.contract(),
         )
-        .expect("ordered consumer contract is valid")
     }
 
     pub fn update(&self, bound: i64) -> RuntimeFilterContribution {

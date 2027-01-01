@@ -4,14 +4,14 @@ Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
     producer binding 1, fragment = 1, node = 6, expr = (b.k)
-    consumer binding 1, fragment = 2, node = 11, expr = (a.k), activation = BlockingSnapshot
+    consumer binding 1, fragment = 2, node = 11, expr = (a.k)
   dynamic filter channel 2
     producer binding 2, fragment = 1, node = 5, expr = (d.id)
-    consumer binding 2, fragment = 2, node = 11, expr = (a.d_id), activation = BlockingSnapshot
+    consumer binding 2, fragment = 2, node = 11, expr = (a.d_id)
   dynamic filter channel 3
     producer binding 3, fragment = 1, node = 4, expr = (c.k)
-    consumer binding 3, fragment = 2, node = 11, expr = (a.k), activation = BlockingSnapshot
-    consumer binding 3, fragment = 3, node = 12, expr = (b.k), activation = BlockingSnapshot
+    consumer binding 3, fragment = 2, node = 11, expr = (a.k)
+    consumer binding 3, fragment = 3, node = 12, expr = (b.k)
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -126,14 +126,14 @@ Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
     producer binding 1, fragment = 1, node = 6, expr = (b.k)
-    consumer binding 1, fragment = 2, node = 11, expr = (a.k), activation = BlockingSnapshot
+    consumer binding 1, fragment = 2, node = 11, expr = (a.k)
   dynamic filter channel 2
     producer binding 2, fragment = 1, node = 5, expr = (d.id)
-    consumer binding 2, fragment = 2, node = 11, expr = (a.d_id), activation = BlockingSnapshot
+    consumer binding 2, fragment = 2, node = 11, expr = (a.d_id)
   dynamic filter channel 3
     producer binding 3, fragment = 1, node = 4, expr = (c.k)
-    consumer binding 3, fragment = 2, node = 11, expr = (a.k), activation = BlockingSnapshot
-    consumer binding 3, fragment = 3, node = 12, expr = (b.k), activation = BlockingSnapshot
+    consumer binding 3, fragment = 2, node = 11, expr = (a.k)
+    consumer binding 3, fragment = 3, node = 12, expr = (b.k)
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton

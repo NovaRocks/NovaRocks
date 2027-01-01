@@ -134,7 +134,7 @@ impl Scenario for HiveParquetScan {
                 ensure!(
                     query(
                         &actor,
-                        "SELECT note,amount,amount FROM shop.sales.items ORDER BY amount"
+                        "SELECT note,amount,amount FROM shop.sales.items ORDER BY 2"
                     )?
                     .1 == [
                         json!([null, 3, 3]),

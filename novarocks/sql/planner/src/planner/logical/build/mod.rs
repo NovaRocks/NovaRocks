@@ -21,6 +21,7 @@ mod aggregate;
 mod decorrelation;
 mod output;
 mod query;
+mod read_columns;
 mod relation;
 mod select;
 mod subquery;

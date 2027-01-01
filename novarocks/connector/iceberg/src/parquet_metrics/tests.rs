@@ -639,3 +639,28 @@ fn matches_p01_footer_references() {
         assert_eq!(result.upper_bounds, HashMap::from([(1, Datum::int(33))]));
     }
 }
+
+#[test]
+fn uppercase_parquet_metrics_use_the_resolved_id_and_keep_null_counts() {
+    let reader = read_footer(include_str!(
+        "../../../../../tests/sql/fixtures/iceberg-add-files/names-upper.parquet.b64"
+    ));
+    let metadata = reader.metadata();
+    let column = metadata.file_metadata().schema_descr().column(0);
+    assert_eq!(column.name(), "A");
+    assert!(!column.self_type().get_basic_info().has_id());
+    let mapping =
+        crate::schema_mapping::parse_name_mapping(r#"[{"field-id":1,"names":["a"]}]"#).unwrap();
+    let id = crate::schema_mapping::mapped_path_id(&mapping, &[column.name().to_owned()])
+        .unwrap()
+        .unwrap();
+    let result = metrics(
+        metadata,
+        &vec![leaf(id)],
+        &schema(&[(1, PrimitiveType::Long)]),
+    );
+    assert_eq!(result.value_counts[&1], 1);
+    assert_eq!(result.null_value_counts[&1], 0);
+    assert_eq!(result.lower_bounds[&1], Datum::long(7));
+    assert_eq!(result.upper_bounds[&1], Datum::long(7));
+}

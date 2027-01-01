@@ -196,7 +196,7 @@ fn does_not_fire_without_limit() {
 #[test]
 fn grouped_topn_completion_keeps_state_and_row_budgets_on_their_actual_producers() {
     use novarocks_physical_plan::{
-        AggregateGrouping, AggregatePhase, NodeKind, RuntimeFilterConsumerActivation,
+        AggregateGrouping, AggregatePhase, NodeKind, RuntimeFilterConsumerTarget,
         RuntimeFilterDomain, RuntimeFilterProducerTarget, TopNPhase, TopNReduction,
     };
 
@@ -385,8 +385,8 @@ fn grouped_topn_completion_keeps_state_and_row_budgets_on_their_actual_producers
                 );
             }
             assert!(filter.consumers.iter().all(|consumer| matches!(
-                consumer.activation,
-                RuntimeFilterConsumerActivation::NonBlockingLive { .. }
+                consumer.target,
+                RuntimeFilterConsumerTarget::AggregateTopNScan
             )));
         }
     }

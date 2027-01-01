@@ -17,14 +17,17 @@
 
 use arrow_schema::DataType;
 use novarocks_functions::{
-    EngineFunctionCatalogBuilder, FunctionArgument, FunctionBindingError, FunctionCatalogError,
-    FunctionIntrinsicRowError, FunctionValueType,
+    EngineFunctionCatalogBuilder, FunctionArgument, FunctionArgumentEvaluation,
+    FunctionBindingError, FunctionBindingResolverOwner, FunctionCatalogError, FunctionDefinition,
+    FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionKind, FunctionSemantics,
+    FunctionValueType, FunctionVisibility, FunctionVolatility,
     authoring::{
-        Signature, TypeSpec,
-        fixed::{FixedRules, register_metadata},
+        Implementation, Signature, TypeSpec,
+        fixed::{FixedRules, fixed_registration, register_metadata},
     },
 };
 use novarocks_scalar_types::CompileCheckpoints;
+use std::sync::Arc;
 
 use novarocks_scalar_types::ValueLogicalType;
 fn check_document(
@@ -51,13 +54,51 @@ fn check_document(
     }
     Ok(())
 }
+
+/// SQL reads these names as syntax. A call of a function with such a name,
+/// which takes quotes, finds nothing.
+fn register_syntax_name(
+    builder: &mut EngineFunctionCatalogBuilder,
+    name: &str,
+    result: TypeSpec,
+    domain: Option<ValueLogicalType>,
+) -> Result<(), FunctionCatalogError> {
+    let registered = fixed_registration(
+        name,
+        FunctionKind::Scalar,
+        FunctionVisibility::Hidden,
+        [Signature::new(
+            vec![TypeSpec::AnyType, TypeSpec::Utf8],
+            result,
+        )],
+        FixedRules {
+            check: Some(check_document),
+            domain,
+            ..Default::default()
+        },
+        Implementation::SemanticsOnly(FunctionSemantics {
+            volatility: FunctionVolatility::Immutable,
+            argument_evaluation: FunctionArgumentEvaluation::Eager,
+            failure_behavior: FunctionFailureBehavior::Propagate,
+            intrinsic_row_error: FunctionIntrinsicRowError::NoRowError,
+        }),
+    )?;
+    builder.register(FunctionDefinition::bound_with_owner(
+        name,
+        FunctionVisibility::Hidden,
+        registered.declaration,
+        FunctionBindingResolverOwner::fixed_scalar(Arc::new(registered.resolver)),
+        None,
+    )?)
+}
+
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     // Accessors preserve the original JSON or textual document declaration.
     // Its carrier can differ from the path's text carrier.
     let accessors: &[(&[&str], TypeSpec)] = &[
-        (&["get_json_bool", "json_exists"], TypeSpec::Boolean),
+        (&["get_json_bool"], TypeSpec::Boolean),
         (&["get_json_int"], TypeSpec::Int64),
         (&["get_json_double"], TypeSpec::Float64),
         (&["json_length"], TypeSpec::Int64),
@@ -81,19 +122,12 @@ pub(super) fn register(
             )?;
         }
     }
-    register_metadata(
+    register_syntax_name(builder, "json_exists", TypeSpec::Boolean, None)?;
+    register_syntax_name(
         builder,
         "json_query",
-        [Signature::new(
-            vec![TypeSpec::AnyType, TypeSpec::Utf8],
-            TypeSpec::Json,
-        )],
-        FixedRules {
-            check: Some(check_document),
-            domain: Some(ValueLogicalType::Json),
-            ..Default::default()
-        },
-        FunctionIntrinsicRowError::NoRowError,
+        TypeSpec::Json,
+        Some(ValueLogicalType::Json),
     )?;
     register_metadata(
         builder,

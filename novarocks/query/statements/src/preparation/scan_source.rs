@@ -22,7 +22,7 @@
 
 use crate::cpu::ExecutorJobFailure;
 use crate::execution_error::QueryFailureReason;
-use crate::filter::{feedback::RuntimeFilterFeedbackState, scan_inquiry::ScanInquiry};
+use crate::filter::feedback::RuntimeFilterFeedbackState;
 use crate::preparation::connector_io::ConnectorBlockingIoResponsibility;
 use crate::preparation::split_sampling::SplitSampling;
 use novarocks_connector_api::connector::{
@@ -34,7 +34,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorError;
 use novarocks_coordination::split::MeasuredSplit;
-use novarocks_coordination::split::supply::{SourceJobs, SplitJobResult};
+use novarocks_coordination::split::supply::{InitialSplitFeedbackWait, SourceJobs, SplitJobResult};
 use novarocks_coordination::split::{
     ScanNodeKey, SplitAssignmentSchedulerError, SplitAssignmentStop,
 };
@@ -43,6 +43,7 @@ use novarocks_execution_types::{
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
 use std::{
+    collections::BTreeSet,
     fmt,
     future::poll_fn,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -69,6 +70,8 @@ pub struct OwnedSource {
     feedback: Arc<RuntimeFilterFeedbackState>,
     /// Which runtime filter constrains which connector column.
     bindings: FilterBindings,
+    /// The bindings whose column this source can prune by.
+    targets: BTreeSet<u32>,
     first_wait: Duration,
     sampling: SplitSampling,
     /// Only test sources run without admitted work.
@@ -84,13 +87,20 @@ impl OwnedSource {
         bindings: FilterBindings,
         work: Option<ConnectorBlockingIoResponsibility>,
     ) -> Self {
+        let wanted = source.dynamic_filter_targets();
+        let targets: BTreeSet<_> = bindings
+            .iter()
+            .filter(|(_, column)| wanted.columns.contains(column))
+            .map(|(id, _)| *id)
+            .collect();
         Self {
             scan,
-            first_wait: if bindings.is_empty() {
+            first_wait: if targets.is_empty() {
                 Duration::ZERO
             } else {
-                source.initial_dynamic_filter_wait_request()
+                wanted.wait
             },
+            targets,
             source,
             encoder,
             feedback,
@@ -116,10 +126,6 @@ impl OwnedSource {
         Arc::clone(&self.encoder)
     }
 
-    pub fn inquiry(&self) -> ScanInquiry {
-        ScanInquiry::new(self.scan, &self.bindings, None)
-    }
-
     pub fn feedback(&self) -> &RuntimeFilterFeedbackState {
         &self.feedback
     }
@@ -130,10 +136,18 @@ impl OwnedSource {
             .observe_initial_split_feedback_wait(self.scan, outcome);
     }
 
-    /// How long this source would like to wait for its dynamic filters before
-    /// the first batch.
-    pub fn first_wait(&self, cap: Option<Duration>) -> Duration {
-        initial_wait(self.first_wait, cap, self.source.default_initial_wait_cap())
+    /// How long the first batch may wait for the filters of this source.
+    pub const fn first_wait(&self) -> Duration {
+        self.first_wait
+    }
+
+    pub const fn filter_targets(&self) -> &BTreeSet<u32> {
+        &self.targets
+    }
+
+    pub fn filters(&self) -> InitialSplitFeedbackWait {
+        self.feedback
+            .initial_split_feedback_wait(self.scan, &self.targets)
     }
 
     /// Asks for one batch and measures it. The last batch is handed over only
@@ -189,7 +203,9 @@ impl OwnedSource {
     ) -> Poll<Result<ConnectorSplitBatch<MeasuredSplit>, SplitAssignmentSchedulerError>> {
         let scan = self.scan;
         catch_unwind(AssertUnwindSafe(|| {
-            let filter = self.feedback.snapshot_for_scan(scan, &self.bindings);
+            let filter = self
+                .feedback
+                .snapshot_for_scan(scan, &self.bindings, &self.targets);
             self.source
                 .poll_next_batch(&mut Context::from_waker(waker), SPLIT_BATCH_SIZE, &filter)
                 .map(|batch| {
@@ -343,25 +359,4 @@ impl FailureProjection for SourceClosePanic {
             ),
         )
     }
-}
-
-fn initial_wait(
-    request: Duration,
-    cap: Option<Duration>,
-    source_default: Option<Duration>,
-) -> Duration {
-    cap.or(source_default)
-        .map_or(request, |limit| limit.min(request))
-}
-
-#[test]
-fn mysql_wait_uses_explicit_cap_and_respects_shorter_requests() {
-    let second = Duration::from_secs(1);
-    let ready = 2 * second;
-    let poll = |request, cap, default| initial_wait(request, cap, default).min(ready);
-    assert_eq!(poll(20 * second, None, None), ready);
-    assert_eq!(poll(20 * second, Some(second), None), second);
-    assert_eq!(poll(second / 2, Some(second), None), second / 2);
-    assert_eq!(poll(20 * second, None, Some(second)), second);
-    assert_eq!(poll(20 * second, Some(3 * second), Some(second)), ready);
 }
