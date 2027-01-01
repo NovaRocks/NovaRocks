@@ -26,6 +26,7 @@ publish = false
 workspace = true
 
 [dependencies]
+novarocks-storage-deployment.workspace = true
 mysql_async.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-cluster-types.workspace = true
@@ -60,6 +61,8 @@ novarocks-rpc-trust.workspace = true
 novarocks-proto.workspace = true
 novarocks-secret.workspace = true
 novarocks-connector-api.workspace = true
+novarocks-hive-metastore.workspace = true
+novarocks-resource-api.workspace = true
 parquet.workspace = true
 prost.workspace = true
 reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls"] }

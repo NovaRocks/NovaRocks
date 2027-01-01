@@ -6661,7 +6661,7 @@ fn check_selected_run_inputs(
                 hive_input::PreparedInput::bind(config, cli.reference_url.is_none())
             }) {
                 Ok(input) => {
-                    bound.insert("hive".into(), input.run_id.clone());
+                    bound.insert("hive".into(), input.receipt.run_id.clone());
                 }
                 Err(error) => record(Err(borrowed_error(error)), "hive_prepared_input"),
             }

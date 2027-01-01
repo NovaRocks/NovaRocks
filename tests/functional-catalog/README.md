@@ -558,6 +558,15 @@ Predicate evaluation, coercion, and SQL three-valued filtering
 - `system-scenario:auth-g4/policy-errors` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-rewrite` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
+### `hive.hms-interop`
+
+Hive Metastore protocol interoperability across service versions
+
+**System primary**
+
+- `system-scenario:connector/hive-hms-failover` · [definition](../system-test-runner/src/scenarios/hive_hms_failover.rs)
+- `system-scenario:connector/hive-hms-protocol` · [definition](../system-test-runner/src/scenarios/hive_hms_protocol.rs)
+
 ### `iceberg.ddl`
 
 Iceberg namespace and table definition and property management
@@ -1637,6 +1646,7 @@ Object-store access and object read, write, and delete behavior
 
 - `system-scenario:connector/access-domain-cache-isolation` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/aws-storage-identity` · [definition](../system-test-runner/src/scenarios/aws_storage.rs)
+- `system-scenario:connector/hive-storage-roles` · [definition](../system-test-runner/src/scenarios/hive_storage_roles.rs)
 - `system-scenario:connector/managed-output-storage-conformance` · [definition](../system-test-runner/src/scenarios/managed_output_storage.rs)
 - `system-scenario:connector/static-credential-generation` · [definition](../system-test-runner/src/scenarios/connector.rs)
 

@@ -120,7 +120,10 @@ fn sdk_operator(
     }
     let operator = Operator::new(builder)
         .unwrap()
-        .layer(ObjectStorePresignLayer::new(Arc::clone(&signer)));
+        .layer(ObjectStorePresignLayer::new(
+            Arc::clone(&signer),
+            super::super::object_keys::bucket_url(endpoint).unwrap(),
+        ));
     let context = operator
         .base_context()
         .with_http_transport(HttpTransporter::new(ObjectStoreSigningTransport::new(

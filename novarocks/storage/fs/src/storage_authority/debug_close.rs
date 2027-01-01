@@ -465,7 +465,7 @@ fn identity_record(id: &StorageAuthorityId, key: &str) -> String {
     }
     let path = match id.capability() {
         AuthorityCapabilityPath::NodeLocalProvider { .. } => "node-local-provider",
-        AuthorityCapabilityPath::DeploymentEcs(_) => "deployment-ecs",
+        AuthorityCapabilityPath::DeploymentEcs { .. } => "deployment-ecs",
         AuthorityCapabilityPath::CredentialsEndpoint { .. } => "credentials-endpoint",
         AuthorityCapabilityPath::LoadTableDelegation { .. } => "load-table-delegation",
         AuthorityCapabilityPath::DeploymentRestRoute(
