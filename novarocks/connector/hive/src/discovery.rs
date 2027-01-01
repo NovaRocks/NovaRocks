@@ -272,6 +272,17 @@ fn probe_name(name: &str) -> &str {
 }
 
 impl ConnectorMetadata for Catalog {
+    fn system_routines(&self) -> &'static [ConnectorSystemRoutine] {
+        &[ConnectorSystemRoutine::ScopedFlushMetadataCache]
+    }
+    fn run_procedure<'a>(
+        &'a self,
+        procedure: ConnectorProcedure,
+        context: &'a ConnectorRequestContext,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.flush(procedure, context))
+    }
+
     fn redirect_table<'a>(
         &'a self,
         table: &'a ConnectorTableIdentity,

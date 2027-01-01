@@ -113,6 +113,34 @@ hive.metastore-refresh-interval=20s
 
 缓存只在当前协调器的这一份目录实例内生效。访问相同 HMS 的另一个目录单独缓存，每次访问仍要授权。表、分区、列统计和名称清单分别更新，不能依靠它们获得同一时刻的快照。统计有效期独立配置。详见[缓存设置](connector-keys.md#hivemetastore-cache-ttl)。
 
+### 刷新 Hive 目录的缓存
+
+默认情况下，文件清单只在同一语句内复用。若外部数据更新不频繁，可以在目录配置中指定跨语句复用清单的表。
+
+```properties
+hive.file-status-cache-tables=sales.*
+hive.file-status-cache.excluded-tables=sales.live_orders
+hive.file-status-cache-expire-time=1m
+```
+
+在这一分钟内，`sales.orders` 的查询可能看不到新文件。`sales.live_orders` 每条语句都重新列举。缓存只保留列举得到的文件状态。删除或覆盖已有文件仍可能使读取失败。HMS 元数据和文件清单各自有有效期。
+
+外部写入完成后，可以用 `CALL` 让后续语句重新读取。调用者需要当前目录中 `system.flush_metadata_cache` 的过程执行权限。`hive.security=read-only` 禁止调用。参数须按名称传入。
+
+```sql
+CALL shop.system.flush_metadata_cache(
+    schema_name => 'sales', table_name => 'orders',
+    partition_columns => ARRAY['ds'], partition_values => ARRAY['2026-01-01']);
+
+CALL shop.system.flush_metadata_cache(schema_name => 'sales', table_name => 'orders');
+
+CALL shop.system.flush_metadata_cache();
+```
+
+第一条按 HMS 中的分区键顺序和原始字符串值指定分区。例如，整数分区 `p=007` 需要传入 `'007'`。过程移除该分区的元数据和统计以及同表的分区名查询结果，再按值取得分区的实际位置，清除该处的文件清单。找不到分区时跳过文件清单。定位请求失败时，过程返回错误，已经移除的元数据保持失效。
+
+第二条清除表及其分区、统计和所属库的表名清单。分区表会清除这张表在各个桶中的清单，非分区表只清除表位置。使用 Symlink 时，若要清除所有目标目录的清单，可以执行第三条，它会清除当前协调器上这一份 Hive 目录的所有共享缓存。刷新不修改文件或 HMS，也不会改变其他目录或强制已经开始的读取重新取数。
+
 ## 选择 Iceberg Catalog 类型
 
 遇到 `iceberg.catalog.type` 报错时，先核对定义的位置和类型。静态角色文件与开发用 SQL 对 Hive Metastore 使用不同的拼写。

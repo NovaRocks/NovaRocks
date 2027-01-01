@@ -4996,6 +4996,7 @@ dependencies = [
  "novarocks-config-value",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-failure-types",
  "novarocks-fs",
  "novarocks-functions",
  "novarocks-hive-metastore",

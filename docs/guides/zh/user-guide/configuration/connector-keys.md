@@ -1113,6 +1113,48 @@ FE 打开加密 PEM 私钥的口令。使用本机环境引用提供。
 
 同一请求、同一目录内每类 HMS 缓存的条目数上限。正整数，默认 `1000`。即使关闭跨语句共享，同一请求仍能复用已读结果。
 
+### `hive.file-status-cache-tables`
+
+<!-- doc:config catalog/*.properties -->
+
+指定跨语句共享文件清单的表。默认为空。用逗号分隔，`*` 匹配全部表，`sales.*` 匹配一个库，`sales.orders` 匹配一张表。详见[刷新 Hive 目录的缓存](catalogs.md#刷新-hive-目录的缓存)。
+
+### `hive.file-status-cache.excluded-tables`
+
+<!-- doc:config catalog/*.properties -->
+
+与 `hive.file-status-cache-tables` 使用相同的名称格式。默认为空。排除规则优先，同一语句仍可复用清单。
+
+### `hive.file-status-cache-expire-time`
+
+<!-- doc:config catalog/*.properties -->
+
+共享文件清单从完整列举后开始计算的有效期，默认 `1m`。设为 `0s` 时关闭跨语句复用。
+
+### `hive.file-status-cache.max-retained-size`
+
+<!-- doc:config catalog/*.properties -->
+
+当前协调器上每个 Hive 目录共享文件状态的容量，默认 `1GB`。按文件状态和路径等估算内存。超出容量的清单可以继续读取，完成后不保留。
+
+### `hive.per-transaction-file-status-cache.max-retained-size`
+
+<!-- doc:config catalog/*.properties -->
+
+每条语句在每个 Hive 目录内复用文件状态的容量，默认 `100MB`。设为 `0B` 时关闭语句内缓存。
+
+### `hive.file-status-cache-size`
+
+<!-- doc:config catalog/*.properties -->
+
+共享文件清单的旧容量参数，按每项 1 KiB 换算。使用非负整数，不能和 `hive.file-status-cache.max-retained-size` 同时设置。
+
+### `hive.per-transaction-file-status-cache-maximum-size`
+
+<!-- doc:config catalog/*.properties -->
+
+语句内文件清单的旧容量参数，按每项 1 KiB 换算。使用非负整数，不能和 `hive.per-transaction-file-status-cache.max-retained-size` 同时设置。
+
 ### `hive.projection-pushdown-enabled`
 
 <!-- doc:config catalog/*.properties -->

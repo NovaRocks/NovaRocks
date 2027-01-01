@@ -3,6 +3,7 @@
 //! Raw HMS observations. Installation identity is local to this FE. Access
 //! decisions, projections and effective partition predicates remain per use.
 mod entry;
+mod flush;
 mod metastore;
 mod statistics;
 use entry::Cache;

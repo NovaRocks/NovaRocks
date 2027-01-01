@@ -418,6 +418,7 @@ code-anchors:
 - [ADR-0494](ADR-0494-account-hive-file-descriptors-and-schedule-final-ranges.md) — Hive 按文件描述计缓冲并按最终范围调度（active）
 - [ADR-0496](ADR-0496-read-hive-scalars-before-partition-coercion.md) — Hive 先按文件和分区读取标量，再转换到表类型（active）
 - [ADR-0497](ADR-0497-bind-hive-row-paths-against-each-parquet-file.md) — Hive 按每个 Parquet 文件绑定 ROW 路径和集合层级（active）
+- [ADR-0499](ADR-0499-cache-complete-hive-listings-and-flush-by-scope.md) — Hive 按表和原始目录复用完整文件清单，按过程参数失效（active）
 - [ADR-0498](ADR-0498-cache-hive-observations-per-request-and-installation.md) — Hive 按请求和安装实例缓存原始 HMS 观察（active）
 - [ADR-0490](ADR-0490-select-hive-partitions-for-each-logical-scan.md) — Hive 在逻辑改写后按扫描选分区，按实际取出的详情执行限额（active）
 - [ADR-0489](ADR-0489-authorize-hive-columns-at-the-resolved-table.md) — Hive 如何区分来源表名、目标列和元数据关系的列权限（active）

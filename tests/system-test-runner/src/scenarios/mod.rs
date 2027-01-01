@@ -31,6 +31,7 @@ mod glue_native_handoff;
 mod glue_native_lifecycle;
 mod glue_native_maintenance;
 mod glue_native_publication;
+mod hive_cache_flush;
 mod hive_catalog_discovery;
 mod hive_file_discovery;
 mod hive_hms;
@@ -215,6 +216,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<hive_file_discovery::HiveFileDiscovery>::default());
     scenarios.push(Box::<hive_incremental_splits::HiveIncrementalSplits>::default());
     scenarios.push(Box::<hive_split_pressure::HiveSplitPressure>::default());
+    scenarios.push(Box::<hive_cache_flush::HiveCacheFlush>::default());
     scenarios.push(Box::<hive_hms_cache::HiveHmsCache>::default());
     scenarios.push(Box::<hive_nested_projection::HiveNestedProjection>::default());
     scenarios.push(Box::<hive_temporal_files::HiveTemporalFiles>::default());
