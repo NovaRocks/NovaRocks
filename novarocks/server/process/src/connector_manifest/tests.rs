@@ -238,9 +238,13 @@ fn sealed_fe_catalog_registry_keeps_connector_properties_separate() {
                 &config.session_defaults(),
             )
             .unwrap();
-        assert_eq!(hive.declarations().count(), 4);
+        assert_eq!(hive.declarations().count(), 5);
         let schemas = "query_partition_filter_required_schemas";
-        for name in ["query_partition_filter_required", schemas] {
+        for name in [
+            "ignore_absent_partitions",
+            "query_partition_filter_required",
+            schemas,
+        ] {
             let declaration = hive.lookup(name).unwrap();
             let reference = &hive_inventory["sessions"][name];
             assert_eq!(reference["hidden"], declaration.hidden());

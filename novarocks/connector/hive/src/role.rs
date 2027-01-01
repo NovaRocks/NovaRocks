@@ -66,6 +66,7 @@ impl ConnectorExecutionDistribution for Catalog {
 }
 
 pub(crate) struct Catalog {
+    pub(crate) recursive: bool,
     pub(crate) partitions: crate::properties::PartitionSettings,
     pub(crate) iceberg_catalog: Option<String>,
     pub(crate) key: LocalConnectorBindingKey,
@@ -175,6 +176,7 @@ impl ConnectorCatalogControlFactory for Factory {
                 .cloned()
                 .ok_or_else(|| invalid_definition("Missing Hive catalog policy"))?;
             let catalog = Arc::new(Catalog {
+                recursive: config.files.recursive,
                 partitions: config.partitions,
                 key: LocalConnectorBindingKey {
                     catalog_name: descriptor.catalog_name.clone(),
@@ -190,6 +192,7 @@ impl ConnectorCatalogControlFactory for Factory {
             });
             let read = if let Some(storage) = this.storage.get(properties_ref.handle()) {
                 let listing = Arc::new(Listing {
+                    settings: config.files,
                     client: catalog.client.clone(),
                     storage: storage.clone(),
                     runtime: this

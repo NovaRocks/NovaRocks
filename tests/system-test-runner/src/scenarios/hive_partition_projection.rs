@@ -168,7 +168,8 @@ impl Scenario for HivePartitionProjection {
                     rows == [json!(["cn", 3, "2024-02-29", "a", 35])],
                     "{sql}: {rows:?}"
                 );
-                record(&sql, None, &["table"], 2)?;
+                // The empty projected prefix also gets a directory existence check.
+                record(&sql, None, &["table"], 3)?;
             }
             cx.action("distinguish the escaped Hive path and an unescaped custom template");
             for (template, total) in [(None, 12), (Some("s3://target/raw/${tenant}/"), 13)] {

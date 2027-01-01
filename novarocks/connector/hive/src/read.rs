@@ -75,6 +75,7 @@ struct FieldRead {
 pub(crate) struct Table {
     id: Id,
     directory: Option<String>,
+    recursive: bool,
     // Planning observations stay on the coordinator. Workers receive only
     // the selected location and the values of their own requested keys.
     #[serde(skip)]
@@ -198,6 +199,7 @@ impl Table {
         Ok(Table {
             id: uuid::Uuid::now_v7().into_bytes(),
             directory,
+            recursive: catalog.recursive,
             partitions,
             blocked: partition::blocked(original.parameters.as_ref()),
             columns,
@@ -308,6 +310,7 @@ impl Table {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Split {
+    modified_ms: i64,
     partition: Option<partition::Selected>,
     id: Id,
     path: String,
@@ -504,6 +507,7 @@ impl TypedConnectorReadMetadata for Runtime {
 }
 
 pub(crate) struct Listing {
+    pub(crate) settings: crate::properties::FileSettings,
     pub(crate) client: Arc<Client>,
     pub(crate) storage: Arc<RoleStorage>,
     pub(crate) runtime: tokio::runtime::Handle,

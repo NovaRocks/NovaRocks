@@ -19,22 +19,15 @@ fn length(remaining: u64) -> u64 {
         PARQUET_SPLIT_BYTES
     }
 }
-fn prefix(directory: &str) -> String {
-    if directory.ends_with('/') {
-        directory.to_owned()
-    } else {
-        format!("{directory}/")
-    }
-}
-fn visible(root: &str, path: &str) -> bool {
-    path.strip_prefix(root).is_some_and(|name| {
-        !name.is_empty() && !name.starts_with(['.', '_']) && !name.contains('/')
-    })
-}
+mod listing;
+use crate::properties::SESSION_IGNORE_ABSENT;
+use listing::{prefix, visible};
+use novarocks_connector_types::ConnectorValue;
 struct File {
     partition: Option<partition::Selected>,
     path: String,
     size: u64,
+    modified_ms: i64,
     start: u64,
 }
 impl File {
@@ -47,6 +40,7 @@ impl File {
             id,
             path: self.path.clone(),
             size: self.size,
+            modified_ms: self.modified_ms,
             start,
             length,
         }
@@ -61,7 +55,7 @@ impl Split {
             }
             _ => return false,
         };
-        self.id == table.id && visible(&prefix(directory), &self.path)
+        self.id == table.id && visible(&prefix(directory), &self.path, table.recursive)
     }
 }
 
@@ -158,6 +152,7 @@ fn files(
     listing: Arc<Listing>,
     request: ConnectorRequestContext,
     table: Table,
+    ignore_absent: bool,
     stop: FileCancellation,
 ) -> BoxStream<'static, Result<File, Error>> {
     Box::pin(async_stream::try_stream! {
@@ -175,13 +170,12 @@ fn files(
                 Some(p) => p.directory.as_str(),
                 None => table.directory.as_deref().ok_or_else(invalid)?,
             };
-            let root = prefix(directory);
-            let mut entries = listing.storage.list(&request, directory, false, &stop).await?;
+            let mut entries = listing::files(&listing,&request,directory,table.recursive,ignore_absent,&stop);
             while let Some(entry) = entries.next().await {
                 stop.check()?;
-                let (path, size, is_dir, _, _) = entry?.into_parts();
-                if !is_dir && size > 0 && visible(&root, &path) {
-                    yield File { path, size, start: 0, partition: selected.clone() };
+                let listing::Status{path,size,modified_ms}=entry?;
+                if size>0 {
+                    yield File { path, size,modified_ms,start: 0, partition: selected.clone() };
                 }
             }
             if partitions.is_none() {
@@ -194,7 +188,7 @@ fn files(
 impl TypedConnectorSplitManager for Runtime {
     fn get_splits<'a>(
         &'a self,
-        _: &'a ConnectorSession,
+        session: &'a ConnectorSession,
         table: &'a Table,
         _: &'a [Assignment<Key>],
         _: &'a BTreeSet<Key>,
@@ -208,6 +202,11 @@ impl TypedConnectorSplitManager for Runtime {
             }
             let listing = self.listing.as_ref().ok_or_else(invalid)?;
             let request = self.request.as_ref().ok_or_else(invalid)?;
+            let ignore_absent = match session.property(SESSION_IGNORE_ABSENT) {
+                Some(ConnectorValue::Boolean(v)) => *v,
+                None => listing.settings.ignore_absent,
+                _ => return Err(invalid()),
+            };
             let stop = FileCancellation::from_connector_request(request);
             Ok(Box::new(Source {
                 runtime: listing.runtime.clone(),
@@ -216,6 +215,7 @@ impl TypedConnectorSplitManager for Runtime {
                     listing.clone(),
                     request.clone(),
                     table.clone(),
+                    ignore_absent,
                     stop.clone(),
                 )),
                 file: None,

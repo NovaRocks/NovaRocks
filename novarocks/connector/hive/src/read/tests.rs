@@ -8,6 +8,7 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
     let t = Table {
         id: [5; 16],
         directory: Some("s3a://warehouse/db/flat".into()),
+        recursive: false,
         partitions: None,
         blocked: false,
         columns: vec![FieldRead {
@@ -22,12 +23,14 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
         id: t.id,
         path: "s3a://warehouse/db/flat/file".into(),
         size: 77,
+        modified_ms: -1,
         start: 0,
         length: 77,
     };
     let read: Table = serde_json::from_slice(&serde_json::to_vec(&t).unwrap()).unwrap();
     let mut part: Split = serde_json::from_slice(&serde_json::to_vec(&split).unwrap()).unwrap();
     assert!(part.belongs_to(&read));
+    assert_eq!(part.modified_ms, -1);
     assert_eq!(read.keys(), [Key(t.id, Some(0))]);
     part.path = "s3a://warehouse/db/flat2/file".into();
     assert!(!part.belongs_to(&read));
@@ -75,6 +78,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
     let t = Table {
         id,
         directory: Some("s3://bucket/path".into()),
+        recursive: false,
         partitions: None,
         blocked: false,
         columns: ["a", "b"]
@@ -136,6 +140,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
             id,
             path: "s3://bucket/path/part".into(),
             size: 101,
+            modified_ms: 500,
             start,
             length,
         });

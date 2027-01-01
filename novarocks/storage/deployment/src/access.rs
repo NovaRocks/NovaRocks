@@ -222,6 +222,23 @@ impl RoleStorage {
             .await
     }
 
+    /// An empty object prefix does not establish that a directory is absent.
+    /// Check the underlying namespace independently of connector file filters.
+    pub async fn directory_exists(
+        &self,
+        request: &ConnectorRequestContext,
+        location: &str,
+        cancellation: &FileCancellation,
+    ) -> FileResult<Option<bool>> {
+        use futures::TryStreamExt;
+        cancellation.check()?;
+        if novarocks_fs::FsLocation::parse(location)?.path().is_empty() {
+            return Ok(Some(true));
+        }
+        let mut entries = self.list(request, location, true, cancellation).await?;
+        Ok(entries.try_next().await?.map(|_| true))
+    }
+
     pub async fn open(
         &self,
         request: &ConnectorRequestContext,
