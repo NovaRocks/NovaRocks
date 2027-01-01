@@ -1705,14 +1705,14 @@
 | `mysql.auto-reconnect` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | No automatic retry |
 | `mysql.connection-timeout` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Connection establishment timeout |
 | `mysql.jdbc.use-information-schema` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Read information schema |
-| `paimon.catalog.type` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204) |
+| `paimon.catalog.type` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads after verifying authorized paimon-rust I/O and distributed reads (ADR-0483) |
 | `password-credential-name` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Extra credential key for the MySQL password |
 | `query.comment-format` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Remote query comment template |
 | `statistics.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Read current table estimates |
 | `topn-pushdown.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Allow TopN pushdown |
 | `unsupported-type-handling` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Unsupported column policy |
 | `user-credential-name` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Extra credential key for the MySQL login |
-| `warehouse` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204) |
+| `warehouse` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads after verifying authorized paimon-rust I/O and distributed reads (ADR-0483) |
 | `write.batch-size` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Maximum number of rows in a write batch |
 | `write.parallelism` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Maximum number of parallel write tasks |
 | `access-control.name` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | System access control implementation |

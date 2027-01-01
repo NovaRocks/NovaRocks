@@ -707,17 +707,27 @@ fn build_paimon_control_factory(
     input: &ConnectorFactoryInput<'_>,
 ) -> anyhow::Result<Arc<dyn ConnectorControlRoleBindingFactory>> {
     let factory = match paused_paimon_catalogs(input.config) {
-        Some(catalogs) => PaimonControlRoleBindingFactory::with_static_catalogs(catalogs),
+        Some(mut catalogs) => {
+            for (handle, deployment) in &mut catalogs {
+                deployment.install(handle, input.filesystem, None)?;
+            }
+            PaimonControlRoleBindingFactory::with_static_catalogs(catalogs)
+        }
         None => PaimonControlRoleBindingFactory::default(),
     };
     Ok(Arc::new(factory))
 }
 fn build_paimon_execution_factory(
     input: &ConnectorFactoryInput<'_>,
-    _scan_io: &ScanIoServices,
+    scan_io: &ScanIoServices,
 ) -> anyhow::Result<Arc<dyn ConnectorExecutionRoleBindingFactory>> {
     let factory = match paused_paimon_catalogs(input.config) {
-        Some(catalogs) => PaimonExecutionRoleBindingFactory::with_static_catalogs(catalogs),
+        Some(mut catalogs) => {
+            for (handle, deployment) in &mut catalogs {
+                deployment.install(handle, input.filesystem, Some(scan_io.range_service()))?;
+            }
+            PaimonExecutionRoleBindingFactory::with_static_catalogs(catalogs)
+        }
         None => PaimonExecutionRoleBindingFactory::default(),
     };
     Ok(Arc::new(factory))
