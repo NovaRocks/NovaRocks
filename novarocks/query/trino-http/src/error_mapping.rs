@@ -236,6 +236,7 @@ enum Code {
     CatalogNotAvailable,
     InsufficientResources,
     QueryRejected,
+    InvalidColumnProperty,
     InvalidResourceGroup,
     QueryQueueFull,
     ExceededTimeLimit,
@@ -393,6 +394,7 @@ impl Code {
                 "GENERIC_INSUFFICIENT_RESOURCES",
                 "INSUFFICIENT_RESOURCES",
             ),
+            InvalidColumnProperty => (39, "INVALID_COLUMN_PROPERTY", "USER_ERROR"),
             QueryRejected => (31, "QUERY_REJECTED", "USER_ERROR"),
             InvalidResourceGroup => (65561, "INVALID_RESOURCE_GROUP", "INTERNAL_ERROR"),
             QueryQueueFull => (131074, "QUERY_QUEUE_FULL", "INSUFFICIENT_RESOURCES"),
@@ -937,7 +939,7 @@ fn service_error(
                 | Code::NoNodesAvailable
                 | Code::CatalogNotAvailable
         ) || input.is_insufficient_workers()
-            || is_partition_filter_rejection(input)
+            || connector_admission_code(input).is_some()
             || catalog_ddl_failure_code(input).is_some()
             || code.uses_iceberg_maintenance_detail()
             || is_legacy_interval_key_collision(input)
@@ -1083,7 +1085,7 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
         );
     }
     if commit_failure_code(input).is_some()
-        || is_partition_filter_rejection(input)
+        || connector_admission_code(input).is_some()
         || catalog_ddl_failure_code(input).is_some()
         || input.is_insufficient_workers()
         || code.uses_iceberg_maintenance_detail()
@@ -1103,13 +1105,20 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
     }
 }
 
-fn is_partition_filter_rejection(input: &ExecutionFailureInput) -> bool {
+fn connector_admission_code(input: &ExecutionFailureInput) -> Option<Code> {
+    use novarocks_execution_types::failure::connector_reason as reason;
     let fact = input.fact();
-    fact.class() == FailureClass::Data
-        && fact.reason()
-            == novarocks_execution_types::failure::connector_reason::PARTITION_FILTER_REQUIRED
-        && fact.evidence() == FailureEvidence::Originating
-        && matches!(input.site(), ExecutionFailureSite::Coordinator)
+    if fact.class() != FailureClass::Data
+        || fact.evidence() != FailureEvidence::Originating
+        || !matches!(input.site(), ExecutionFailureSite::Coordinator)
+    {
+        return None;
+    }
+    match fact.reason() {
+        reason::PARTITION_FILTER_REQUIRED => Some(Code::QueryRejected),
+        reason::INVALID_COLUMN_PROPERTY => Some(Code::InvalidColumnProperty),
+        _ => None,
+    }
 }
 
 fn catalog_ddl_failure_code(input: &ExecutionFailureInput) -> Option<Code> {
@@ -1156,8 +1165,8 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     {
         return Code::HiveExceededPartitionLimit;
     }
-    if is_partition_filter_rejection(input) {
-        return Code::QueryRejected;
+    if let Some(code) = connector_admission_code(input) {
+        return code;
     }
     if let Some(code) = catalog_ddl_failure_code(input) {
         return code;

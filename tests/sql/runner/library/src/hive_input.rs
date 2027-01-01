@@ -138,11 +138,12 @@ impl PreparedInput {
             .expect("installed Hive pair")
     }
 
-    pub(crate) fn table_locations(&self, alias: &str) -> [(&'static str, &str); 2] {
+    pub(crate) fn table_locations(&self, alias: &str) -> [(&'static str, &str); 3] {
         let catalog = &self.receipt.catalogs[alias];
         [
             ("orders", &catalog.orders.location),
             ("flat_orders", &catalog.flat_orders.location),
+            ("projected_orders", &catalog.projected_orders.location),
         ]
     }
 

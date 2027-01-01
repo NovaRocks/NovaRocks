@@ -1,0 +1,14 @@
+-- query 1
+-- types	varchar	integer	date	varchar	bigint
+region	seq	ds	tenant	total
+cn	3	2024-02-29	a	35
+
+-- query 2
+-- types	bigint
+rows_found
+0
+
+-- query 3
+-- types	bigint
+total
+350

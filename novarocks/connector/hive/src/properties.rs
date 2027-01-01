@@ -40,6 +40,7 @@ pub const REQUIRE_FILTER: &str = "hive.query-partition-filter-required";
 pub const FILTER_SCHEMAS: &str = "hive.query-partition-filter-required-schemas";
 pub const SESSION_REQUIRE_FILTER: &str = "query_partition_filter_required";
 pub const SESSION_FILTER_SCHEMAS: &str = "query_partition_filter_required_schemas";
+const PROJECTION: &str = "hive.partition-projection-enabled";
 const SCAN: &str = "hive.max-partitions-per-scan";
 const EAGER: &str = "hive.max-partitions-for-eager-load";
 const COMPACT: &str = "hive.domain-compaction-threshold";
@@ -121,6 +122,12 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
             Trino("1000"),
             false,
             "Range count above which to simplify a column domain",
+        ),
+        property(
+            PROJECTION,
+            Trino("true"),
+            false,
+            "Enable AWS Athena partition projection",
         ),
         property(
             CANONICAL,
@@ -355,6 +362,7 @@ pub fn precision(value: &str) -> Option<&'static str> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct PartitionSettings {
+    pub(crate) projection: bool,
     pub(crate) scan: usize,
     pub(crate) eager: usize,
     pub(crate) compact: usize,
@@ -454,8 +462,8 @@ impl Config {
                 .ok_or_else(|| anyhow::anyhow!("{key} requires a positive integer"))?;
             Ok(n as usize)
         };
-        let flag = |key| {
-            novarocks_config_value::parse_boolean(get(key).unwrap_or("false"))
+        let flag = |key, default| {
+            novarocks_config_value::parse_boolean(get(key).unwrap_or(default))
                 .map_err(|_| anyhow::anyhow!("{key} requires true or false"))
         };
         Ok(Self {
@@ -463,9 +471,10 @@ impl Config {
                 scan: positive(SCAN, "1000000")?,
                 eager: positive(EAGER, "100000")?,
                 compact: positive(COMPACT, "1000")?,
-                canonical: flag(CANONICAL)?,
+                projection: flag(PROJECTION, "true")?,
+                canonical: flag(CANONICAL, "false")?,
             },
-            require_filter: flag(REQUIRE_FILTER)?,
+            require_filter: flag(REQUIRE_FILTER, "false")?,
             filter_schemas: get(FILTER_SCHEMAS)
                 .unwrap_or_default()
                 .split(',')

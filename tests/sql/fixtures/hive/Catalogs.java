@@ -84,6 +84,9 @@ public final class Catalogs {
         if (name.equals("orders")) {
             return storage(root + "/orders", false, false);
         }
+        if (name.equals("projected_orders")) {
+            return storage(root + "/projected", false, false);
+        }
         JsonNode file = files.get(name);
         return storage(file.get("location").asText(), name.equals("flat_orders"),
                 file.get("format").asText().equals("orc"));
@@ -92,7 +95,21 @@ public final class Catalogs {
     private Map<String, String> parameters(String name) {
         Map<String, String> params = new HashMap<>();
         params.put(OWNER, run);
-        if (files.has(name)) {
+        if (name.equals("projected_orders")) {
+            params.put("projection.enabled", "true");
+            params.put("projection.region.type", "enum");
+            params.put("projection.region.values", "cn,us");
+            params.put("projection.seq.type", "integer");
+            params.put("projection.seq.range", "1,5");
+            params.put("projection.seq.interval", "2");
+            params.put("projection.seq.digits", "2");
+            params.put("projection.ds.type", "date");
+            params.put("projection.ds.range", "2024/02/28,2024/03/01");
+            params.put("projection.ds.format", "yyyy/MM/dd");
+            params.put("projection.tenant.type", "injected");
+            params.put("storage.location.template", root + "/projected/${region}/${seq}/${ds}/${tenant}/");
+        }
+        else if (files.has(name)) {
             params.put("numRows", Integer.toString(files.get(name).get("rows").size()));
         }
         return params;
@@ -108,7 +125,7 @@ public final class Catalogs {
         Database db = new Database(database, "Read-only reference data", root + "/db", parameters("db"));
         db.setCatalogName(catalog);
         client.createDatabase(db);
-        for (String name : Arrays.asList("flat_orders", "orders", "refunds")) {
+        for (String name : Arrays.asList("flat_orders", "orders", "projected_orders", "refunds")) {
             Table table = new Table();
             table.setCatName(catalog);
             table.setDbName(database);
@@ -117,6 +134,10 @@ public final class Catalogs {
             table.setTableType("EXTERNAL_TABLE");
             table.setSd(descriptor(name));
             table.setPartitionKeys(name.equals("orders") ? singletonList(field("ds", "date")) : new ArrayList<>());
+            if (name.equals("projected_orders")) {
+                table.setPartitionKeys(Arrays.asList(field("region", "string"), field("seq", "int"),
+                        field("ds", "date"), field("tenant", "string")));
+            }
             Map<String, String> params = parameters(name);
             params.put("EXTERNAL", "TRUE");
             if (name.equals("refunds")) {
@@ -259,10 +280,17 @@ public final class Catalogs {
     private ObjectNode verify(JsonNode refund) throws Exception {
         checkDatabase();
         ObjectNode result = JSON.createObjectNode().put("catalog", catalog).put("schema", database);
-        for (String name : Arrays.asList("flat_orders", "orders", "refunds")) {
+        for (String name : Arrays.asList("flat_orders", "orders", "projected_orders", "refunds")) {
             Table table = table(name);
             ObjectNode fact = readStorage(name, table.getSd());
             result.set(name, fact);
+            if (name.equals("projected_orders")) {
+                require(table.getPartitionKeys().equals(Arrays.asList(field("region", "string"),
+                        field("seq", "int"), field("ds", "date"), field("tenant", "string")))
+                        && table.getParameters().entrySet().containsAll(parameters(name).entrySet())
+                        && client.listPartitionNames(catalog, database, name, -1).isEmpty(),
+                        "Expected projected columns and no metastore partitions");
+            }
             if (name.equals("flat_orders")) {
                 fact.set("stats", readStats(null, table.getParameters()));
             }
@@ -315,7 +343,7 @@ public final class Catalogs {
             present = false;
         }
         if (present) {
-            for (String name : Arrays.asList("orders", "flat_orders", "refunds")) {
+            for (String name : Arrays.asList("orders", "flat_orders", "projected_orders", "refunds")) {
                 try {
                     table(name);
                 }

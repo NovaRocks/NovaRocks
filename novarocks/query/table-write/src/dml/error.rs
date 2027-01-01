@@ -373,8 +373,8 @@ impl DmlError {
                 Self::from_execution(ExecutionFailureInput::new(
                     source.failure_fact(),
                     novarocks_execution_types::SafeDetail::truncating(
-                        source.downcast_ref::<novarocks_failure_types::connector_reason::PartitionFilterRequired>()
-                      .map_or("DML compilation failed in its source domain", |failure| failure.0.as_str()),
+                        novarocks_query::execution_error::scan_admission_detail(source)
+                            .unwrap_or("DML compilation failed in its source domain"),
                     ),
                     ExecutionFailureSite::Coordinator,
                 ))
@@ -692,3 +692,6 @@ mod compile_control_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

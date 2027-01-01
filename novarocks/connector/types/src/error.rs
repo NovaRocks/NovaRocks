@@ -90,6 +90,15 @@ pub struct ConnectorError {
 }
 
 impl ConnectorError {
+    /// The caller supplies a public diagnostic without property values or locations.
+    pub fn invalid_column_property(detail: String) -> Self {
+        Self::from_domain(
+            ConnectorErrorKind::InvalidRequest,
+            novarocks_failure_types::connector_reason::InvalidColumnProperty(detail),
+        )
+        .with_public_failure_detail()
+    }
+
     pub fn hive_partition_limit(schema: &str, table: &str, limit: usize) -> Self {
         let detail = format!(
             "Query over table '{schema}.{table}' can potentially read more than {limit} partitions"

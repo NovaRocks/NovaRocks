@@ -1012,7 +1012,9 @@ fn original_connector_completion_fixture(
                 .block_on(port.resolve_connector_relations(&[bad]))
                 .unwrap_err();
             assert!(
-                error.contains("invalid connector relation result"),
+                error
+                    .to_string()
+                    .contains("invalid connector relation result"),
                 "{error}"
             );
         }

@@ -1094,3 +1094,24 @@ FE 打开加密 PEM 私钥的口令。使用本机环境引用提供。
 <!-- doc:config catalog/*.properties -->
 
 每次扫描可实际取出的分区详情数，默认为 1000000，最小为 1。超过上限返回 `HIVE_EXCEEDED_PARTITION_LIMIT`。假设有 1、2、3 三个分区，查询 `p IN (1,3)`，范围阈值为 1，扫描上限为 2。预加载上限为 2 时只读取 1 和 3。将预加载上限降到 1 后，扫描会依次取出 1、2、3，在第三个分区报错。
+
+### `hive.partition-projection-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+默认 `true`。表在 HMS 中设置 `projection.enabled=true` 后，协调节点根据列规则生成分区名和目录。不会向 HMS 请求分区清单和分区详情。设置表参数 `trino.partition_projection.ignore=true` 或关闭目录开关，可让该表重新使用 HMS 中已登记的分区。
+
+在表参数中为每个分区列设置 `projection.<列名>.type`。下表给出同一张表的四个分区列。
+
+| 分区列 | type | 同一前缀下的其他参数 | 含义 |
+| --- | --- | --- | --- |
+| region STRING | enum | `values=cn,us` | 按声明中的非空值生成 |
+| seq INT | integer | `range=1,5`、`interval=2`、`digits=2` | 分区名中的值为 01、03、05 |
+| ds DATE | date | `format=yyyy/MM/dd`、`range=2024/02/28,2024/03/01` | UTC，包含 2 月 29 日和右端点 |
+| tenant STRING | injected | 无 | 从本次扫描的静态离散条件中取值 |
+
+例如将 `storage.location.template` 设为 `s3://target/${region}/${seq}/${ds}/${tenant}/`。当条件为 `region='cn' AND seq BETWEEN 2 AND 4 AND ds=DATE '2024-02-29' AND tenant='a'` 时，实际访问 `s3://target/cn/03/2024/02/29/a/`。模板必须包含所有键。未指定模板时，表位置下按键序生成 `列名=值/`，值中的斜线转义为 `%2F`。完整匹配这种后缀且前缀不引用分区列的模板也采用相同的转义。
+
+日期范围支持 `NOW - 2 DAYS,NOW`。日历日期默认按天推进，日以下精度需要在 `interval.unit` 指定 `DAYS`、`HOURS`、`MINUTES` 或 `SECONDS`。日期格式使用完整年月日，例如 `yyyyMMdd` 或 `yyyy-MM-dd`。带时分秒的路径用 STRING 分区列，例如 `yyyy-MM-dd-HH`。区间步长必须为正。
+
+`tenant IN ('a','b')` 在域压缩阈值为 2 时提供两个离散值。将阈值设为 1 会得到连续范围，注入列无法据此生成值，查询返回 `INVALID_COLUMN_PROPERTY`。缺少注入条件和模板缺列也会触发此错误。

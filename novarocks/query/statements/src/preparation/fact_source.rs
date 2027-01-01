@@ -91,7 +91,7 @@ pub trait ConnectorReadFactPort: Send + Sync {
     async fn resolve_connector_relations(
         &self,
         needs: &[novarocks_sql::compiler::ConnectorRelationNeed],
-    ) -> Result<Vec<novarocks_sql::compiler::ConnectorRelationFact>, String> {
+    ) -> Result<Vec<novarocks_sql::compiler::ConnectorRelationFact>, SqlCompileError> {
         Ok(needs
             .iter()
             .map(novarocks_sql::compiler::ConnectorRelationFact::declined)
@@ -289,7 +289,6 @@ impl<A: Send + Sync> SqlCompletionFactSource for QueryCompletionFactSource<A> {
                 .connector_reads
                 .resolve_connector_relations(needs)
                 .await
-                .map_err(Into::into)
                 .map(|facts| SqlFactBatch::ConnectorRelations(facts.into_boxed_slice())),
             SqlNeedBatch::ConnectorReads(needs) => self
                 .connector_reads

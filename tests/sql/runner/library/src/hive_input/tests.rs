@@ -43,6 +43,7 @@ fn receipt() -> Value {
         let pointer = format!("{root}/refunds/metadata/v2.metadata.json");
         value["catalogs"][alias] = json!({
             "catalog": catalog, "schema": schema,
+            "projected_orders": {"location": format!("{root}/projected")},
             "flat_orders": {"location": format!("{root}/flat")},
             "orders": {"location": format!("{root}/orders"), "partitions": {
                 "ds=2025-12-31": {"location": format!("{root}/orders/old")},
@@ -51,6 +52,7 @@ fn receipt() -> Value {
             "refunds": {"metadata_location": pointer, "table_uuid": uuid, "snapshot_id": 42},
         });
         for file in [
+            format!("{root}/projected/cn/03/2024/02/29/a/data.parquet"),
             format!("{root}/flat/data.parquet"),
             format!("{root}/orders/old/data.orc"),
             format!("{another_bucket}/data.parquet"),

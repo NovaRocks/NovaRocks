@@ -177,6 +177,8 @@ impl Table {
         check_layout(sd)?;
         let mut columns = data_columns(sd)?;
         let keys = original.partition_keys.as_deref().unwrap_or_default();
+        let projection =
+            partition::projection_settings(original, sd, catalog.partitions.projection)?;
         let (directory, partitions) = if keys.is_empty() {
             (Some(parquet_directory(sd)?), None)
         } else {
@@ -187,6 +189,7 @@ impl Table {
                     &catalog.client,
                     request.ok_or_else(invalid)?,
                     catalog.partitions,
+                    projection,
                     filter.ok_or_else(invalid)?,
                 )
                 .await?;

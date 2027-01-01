@@ -191,6 +191,7 @@
 | `hive.parquet.optimized-writer.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.parquet.writer.block-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.parquet.writer.page-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
+| `hive.partition-projection-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Enable AWS Athena partition projection |
 | `hive.query-partition-filter-required` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Require a partition column filter |
 | `hive.query-partition-filter-required-schemas` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Schemas requiring a partition filter when enabled |
 | `hive.security` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Hive catalog policy, allow-all, read-only, file or system |

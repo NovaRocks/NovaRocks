@@ -47,6 +47,7 @@ pub struct Catalog {
     pub catalog: String,
     schema: String,
     pub flat_orders: Storage,
+    pub projected_orders: Storage,
     pub orders: Orders,
     pub refunds: Refunds,
 }
@@ -115,6 +116,19 @@ impl HiveInput {
             ensure!(
                 catalog.orders.location == format!("{root}/orders"),
                 "wrong order table root"
+            );
+            let projected = format!("{root}/projected");
+            let prefix = format!(
+                "{}/cn/03/2024/02/29/a/",
+                projected.replacen("s3a:", "s3:", 1)
+            );
+            ensure!(
+                catalog.projected_orders.location == projected
+                    && input
+                        .objects
+                        .iter()
+                        .any(|(key, object)| key.starts_with(&prefix) && object.size > 0),
+                "missing projected leap-day data for {alias}"
             );
             for (storage, expected) in [
                 (&catalog.flat_orders, format!("{root}/flat")),

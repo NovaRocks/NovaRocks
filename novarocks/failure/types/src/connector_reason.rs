@@ -137,6 +137,27 @@ impl FailureProjection for HivePartitionLimit {
     }
 }
 
+/// A column property cannot be applied to the column or its scan domain.
+pub const INVALID_COLUMN_PROPERTY: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(79).unwrap());
+
+#[derive(Debug)]
+pub struct InvalidColumnProperty(pub String);
+
+impl std::fmt::Display for InvalidColumnProperty {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InvalidColumnProperty {}
+
+impl FailureProjection for InvalidColumnProperty {
+    fn failure_fact(&self) -> FailureFact {
+        FailureFact::new(FailureClass::Data, INVALID_COLUMN_PROPERTY)
+    }
+}
+
 /// A partitioned scan has no accepted static filter.
 pub const PARTITION_FILTER_REQUIRED: FailureReason =
     FailureReason::new(domain::CONNECTOR, NonZeroU16::new(77).unwrap());

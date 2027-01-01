@@ -62,12 +62,21 @@ fn abandon_the_eager_prefix_and_replay_only_the_compact_domain() {
         ]
         .map(String::from)
         .to_vec();
+        let origin = Origin::Metastore(names);
         let source = plan
-            .select_names(names, exact.clone(), compact.clone(), &filter, eager, &stop)
+            .select_names(
+                &origin,
+                exact.clone(),
+                compact.clone(),
+                &filter,
+                eager,
+                &stop,
+            )
             .unwrap();
         let prepared = Prepared {
             plan,
             source,
+            origin,
             limit: 2,
         };
         assert_eq!(
@@ -95,9 +104,10 @@ fn malformed_values_fail_when_the_matching_pass_reaches_them() {
     };
     let names = ["p=1", "p=2", "p=broken"].map(String::from).to_vec();
     let plan = integers();
+    let origin = Origin::Metastore(names);
     let run = |limit| {
         plan.select_names(
-            names.clone(),
+            &origin,
             Domains::all(),
             Domains::all(),
             &filter,
@@ -110,6 +120,7 @@ fn malformed_values_fail_when_the_matching_pass_reaches_them() {
     let prepared = Prepared {
         plan,
         source,
+        origin,
         limit: 3,
     };
     let mut next = prepared.names(&stop);

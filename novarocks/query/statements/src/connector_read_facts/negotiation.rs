@@ -2759,8 +2759,13 @@ impl ConnectorReadFactPort for CoordinatorConnectorReadFacts {
     async fn resolve_connector_relations(
         &self,
         needs: &[novarocks_sql::compiler::ConnectorRelationNeed],
-    ) -> Result<Vec<novarocks_sql::compiler::ConnectorRelationFact>, String> {
-        self.plan_relations(needs).await.map_err(|e| e.to_string())
+    ) -> Result<
+        Vec<novarocks_sql::compiler::ConnectorRelationFact>,
+        novarocks_sql::compiler::SqlCompileError,
+    > {
+        self.plan_relations(needs)
+            .await
+            .map_err(ConnectorReadError::into_compile)
     }
     async fn resolve_connector_reads(
         &self,

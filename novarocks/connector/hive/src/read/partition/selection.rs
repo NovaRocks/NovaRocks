@@ -14,13 +14,28 @@ type Domains = TupleDomain<String>;
 type PartitionValues = BTreeMap<String, Option<Value>>;
 type Tuple = (String, PartitionValues);
 
+pub(super) enum Origin {
+    Metastore(Vec<String>),
+    Projected(Box<Projection>),
+}
+
+type Names<'a> = Box<dyn Iterator<Item = Result<String, Error>> + Send + 'a>;
+
+impl Origin {
+    fn names<'a>(&'a self, stop: &'a FileCancellation) -> Names<'a> {
+        match self {
+            Self::Metastore(names) => Box::new(names.iter().cloned().map(Ok)),
+            Self::Projected(projection) => projection.names(stop),
+        }
+    }
+}
+
 enum Source {
     Complete {
         tuples: Vec<Tuple>,
         enforced: Domains,
     },
     Deferred {
-        names: Vec<String>,
         compact: Domains,
     },
 }
@@ -28,6 +43,7 @@ enum Source {
 pub(in crate::read) struct Prepared {
     pub(super) plan: Plan,
     pub(super) limit: usize,
+    pub(super) origin: Origin,
     source: Source,
 }
 
@@ -120,7 +136,7 @@ impl Plan {
 
     fn select_names(
         &self,
-        names: Vec<String>,
+        origin: &Origin,
         effective: Domains,
         compact: Domains,
         filter: &PartitionFilter,
@@ -128,9 +144,10 @@ impl Plan {
         stop: &FileCancellation,
     ) -> Result<Source, Error> {
         let mut tuples = Vec::new();
-        for name in &names {
+        for name in origin.names(stop) {
             stop.check()?;
-            let Some(values) = self.matching(name, &effective)? else {
+            let name = name?;
+            let Some(values) = self.matching(&name, &effective)? else {
                 continue;
             };
             if let Some(test) = &filter.predicate
@@ -140,9 +157,9 @@ impl Plan {
             }
             if tuples.len() == eager {
                 // First negotiation on this base table: no earlier enforcement.
-                return Ok(Source::Deferred { names, compact });
+                return Ok(Source::Deferred { compact });
             }
-            tuples.push((name.clone(), values));
+            tuples.push((name, values));
         }
         Ok(Source::Complete {
             tuples,
@@ -155,6 +172,7 @@ impl Plan {
         client: &Client,
         request: &ConnectorRequestContext,
         settings: PartitionSettings,
+        projection: Option<(&Parameters, &Storage)>,
         filter: &PartitionFilter,
     ) -> Result<Prepared, Error> {
         let effective = filter.summary.transform_keys(|name| {
@@ -164,28 +182,46 @@ impl Plan {
                 .then(|| name.clone())
         });
         let compact = simplify(&effective, settings.compact)?;
-        let names = if compact.is_none() {
-            Vec::new()
-        } else {
-            client
-                .partition_names(
-                    request,
-                    &self.schema,
-                    &self.table,
-                    self.parts(&compact, settings.canonical),
-                )
-                .await
-                .map_err(Error::from)?
-                .ok_or_else(|| {
-                    Error::new(
-                        Kind::NotFound,
-                        "Hive table disappeared while listing partitions",
-                    )
-                })?
-        };
         let stop = FileCancellation::from_connector_request(request);
-        let source = self.select_names(names, effective, compact, filter, settings.eager, &stop)?;
+        stop.check()?;
+        let mut origin = if compact.is_none() {
+            Origin::Metastore(Vec::new())
+        } else if let Some((attributes, storage)) = projection {
+            Origin::Projected(Box::new(Projection::bind(
+                &self.keys,
+                attributes,
+                storage,
+                &compact,
+                chrono::Utc::now().naive_utc(),
+            )?))
+        } else {
+            Origin::Metastore(
+                client
+                    .partition_names(
+                        request,
+                        &self.schema,
+                        &self.table,
+                        self.parts(&compact, settings.canonical),
+                    )
+                    .await
+                    .map_err(Error::from)?
+                    .ok_or_else(|| {
+                        Error::new(
+                            Kind::NotFound,
+                            "Hive table disappeared while listing partitions",
+                        )
+                    })?,
+            )
+        };
+        let source =
+            self.select_names(&origin, effective, compact, filter, settings.eager, &stop)?;
+        if matches!(source, Source::Complete { .. })
+            && let Origin::Metastore(names) = &mut origin
+        {
+            *names = Vec::new();
+        }
         Ok(Prepared {
+            origin,
             plan: self,
             source,
             limit: settings.scan,
@@ -194,21 +230,20 @@ impl Plan {
 }
 
 impl Prepared {
-    pub(super) fn names<'a>(
-        &'a self,
-        stop: &'a FileCancellation,
-    ) -> Box<dyn Iterator<Item = Result<&'a str, Error>> + Send + 'a> {
+    pub(super) fn names<'a>(&'a self, stop: &'a FileCancellation) -> Names<'a> {
         match &self.source {
             Source::Complete { tuples, .. } => {
-                Box::new(tuples.iter().map(|(name, _)| Ok(name.as_str())))
+                Box::new(tuples.iter().map(|(name, _)| Ok(name.clone())))
             }
-            Source::Deferred { names, compact } => Box::new(names.iter().filter_map(move |name| {
-                stop.check()
-                    .map_err(Error::from)
-                    .and_then(|()| self.plan.matching(name, compact))
-                    .transpose()
-                    .map(|v| v.map(|_| name.as_str()))
-            })),
+            Source::Deferred { compact } => {
+                Box::new(self.origin.names(stop).filter_map(move |name| {
+                    let keep = |name: String| -> Result<Option<String>, Error> {
+                        stop.check()?;
+                        Ok(self.plan.matching(&name, compact)?.map(|_| name))
+                    };
+                    name.and_then(keep).transpose()
+                }))
+            }
         }
     }
 

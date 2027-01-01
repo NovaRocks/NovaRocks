@@ -186,6 +186,7 @@ impl Scenario for Discovery {
                 let all = [
                     json!(["flat_orders"]),
                     json!(["orders"]),
+                    json!(["projected_orders"]),
                     json!(["refunds"]),
                 ];
                 ensure!(query(&full, &tables)?.1 == all);

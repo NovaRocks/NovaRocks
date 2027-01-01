@@ -2,6 +2,7 @@
 
 //! Preserve the metastore name through selection and loading. The file
 //! directory and row values always come from the selected descriptor.
+mod projection;
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -11,9 +12,30 @@ use crate::discovery::offline;
 use futures::stream::BoxStream;
 use novarocks_fs::FileCancellation;
 use novarocks_hive_metastore::{Parameters, Partition, partition_values};
+use projection::Projection;
+use selection::Origin;
 pub(super) use selection::Prepared;
 use std::collections::BTreeMap;
 pub(super) use value::{Constant, KeyType};
+
+pub(super) fn projection_settings<'a>(
+    table: &'a novarocks_hive_metastore::Table,
+    storage: &'a Storage,
+    allowed: bool,
+) -> Result<Option<(&'a Parameters, &'a Storage)>, Error> {
+    if !allowed {
+        return Ok(None);
+    }
+    let Some(properties) = projection::enabled(table.parameters.as_ref()) else {
+        return Ok(None);
+    };
+    if table.partition_keys.as_ref().is_none_or(Vec::is_empty) {
+        return Err(Error::invalid_column_property(
+            "Partition projection cannot be enabled on a table that is not partitioned".into(),
+        ));
+    }
+    Ok(Some((properties, storage)))
+}
 
 pub(super) struct Plan {
     schema: String,
@@ -153,7 +175,7 @@ impl Prepared {
                 let mut batch = Vec::with_capacity(size);
                 for name in names.by_ref() {
                     stop.check()?;
-                    batch.push(name?.to_owned());
+                    batch.push(name?);
                     if batch.len() == size {
                         break;
                     }
@@ -162,12 +184,18 @@ impl Prepared {
                     break;
                 }
                 stop.check()?;
-                let mut details = listing.client
-                    .partitions_by_names(request, &self.plan.schema, &self.plan.table, &batch)
-                    .await.map_err(Error::from)?.ok_or_else(dropped)?;
+                let mut details = match &self.origin {
+                    Origin::Metastore(_) => listing.client
+                        .partitions_by_names(request, &self.plan.schema, &self.plan.table, &batch)
+                        .await.map_err(Error::from)?.ok_or_else(dropped)?,
+                    Origin::Projected(_) => BTreeMap::new(),
+                };
                 for name in batch {
                     stop.check()?;
-                    let part = details.remove(&name).flatten().ok_or_else(dropped)?;
+                    let part = match &self.origin {
+                        Origin::Projected(projection) => projection.partition(&self.plan,&name)?,
+                        Origin::Metastore(_) => details.remove(&name).flatten().ok_or_else(dropped)?,
+                    };
                     // Count individual metadata pulls, independent of batch size,
                     // file count, and the number of emitted splits.
                     loaded += 1;
