@@ -33,7 +33,9 @@ use crate::compiler::SqlCompileError;
 use crate::planner::logical::*;
 use crate::planner::payload::PlanProjectNode;
 use novarocks_scalar_types::PureCompileControl;
-pub(super) use placement::{aggregate_inputs, inputs, place, plan_filter, plan_join};
+pub(super) use placement::{
+    CandidateJoin, aggregate_inputs, inputs, place, plan_filter, plan_join,
+};
 
 use super::output::plan_output_columns;
 use super::query::{LogicalQueryContext, plan_scoped_query};

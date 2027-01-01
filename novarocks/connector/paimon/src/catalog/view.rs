@@ -39,6 +39,7 @@ pub(crate) struct AuthorizedTable {
 
 #[derive(Clone)]
 pub(crate) struct FrozenReadView {
+    pub(crate) historical: bool,
     pub(crate) table: Arc<AuthorizedTable>,
     pub(crate) schema: Arc<TableSchema>,
     // None means that the SDK resolved an empty table, never "resolve later".
@@ -70,6 +71,7 @@ pub(crate) fn check_schema(schema: &TableSchema) -> Result<()> {
     if schema.core_options().table_type().map_err(|_| invalid())? != TableType::Table {
         return Err(unsupported());
     }
+    crate::options::check_model(schema)?;
     // Only SDK options with table-local read semantics are portable. Do not
     // copy unknown options, selectors or storage configuration into a handle.
     for key in schema.options().keys() {
@@ -88,11 +90,15 @@ pub(crate) fn check_schema(schema: &TableSchema) -> Result<()> {
                 | "postpone.batch-write-fixed-bucket"
                 | "write-only"
                 | "deletion-vectors.enabled"
+                | "deletion-vectors.merge-on-read"
+                | "sequence.field.sort-order"
                 | "merge-engine"
                 | "sequence.field"
                 | "changelog-producer"
                 | "partition.default-name"
                 | "target-file-size"
+                | "source.split.target-size"
+                | "source.split.open-file-cost"
                 | "compaction.min.file-num"
                 | "snapshot.num-retained.min"
                 | "snapshot.num-retained.max"
@@ -143,10 +149,22 @@ impl Session {
         &self,
         identity: ConnectorTableIdentity,
     ) -> Result<AuthorizedTable> {
-        let location = self.location(&identity)?;
+        if crate::system_read::suffix(&identity.table).is_some() {
+            return Err(Error::new(
+                Kind::Unsupported,
+                "Paimon system reads require bounded SDK materialization and metadata column authorization",
+            ));
+        }
+        let location = self.location(&identity).await?;
         let manager = SchemaManager::new(self.io.sdk().clone(), location.clone());
         let ids = manager.list_all_ids().await.map_err(sdk_error)?;
         let Some((&first, &last)) = ids.first().zip(ids.last()) else {
+            if self.registration.is_some() {
+                return Err(Error::new(
+                    Kind::CorruptData,
+                    "registered Paimon table has no schema at its authorized location",
+                ));
+            }
             return Err(Error::new(Kind::NotFound, "Paimon table does not exist"));
         };
         let schema = manager.schema(last).await.map_err(sdk_error)?;
@@ -199,16 +217,30 @@ impl Session {
                 return Err(invalid());
             }
         }
-        let pinned = table.copy_with_pinned_snapshot(snapshot.as_ref());
         Ok(FrozenReadView {
+            historical: false,
+            schema: authorized.schema.clone(),
             table: Arc::new(authorized),
-            schema: Arc::new(pinned.schema().clone()),
             snapshot: snapshot.map(Arc::new),
         })
     }
 }
 
 impl FrozenReadView {
+    pub(crate) fn revision(&self) -> Result<Vec<u8>> {
+        // Equal numbers only alias when the complete frozen facts agree.
+        let mut value = serde_json::to_value((
+            self.historical,
+            self.table.origin,
+            &self.table.location,
+            &self.table.branch,
+            self.schema.as_ref(),
+            self.snapshot.as_deref(),
+        ))
+        .map_err(|_| invalid())?;
+        value.sort_all_objects();
+        Ok(Sha256::digest(serde_json::to_vec(&value).map_err(|_| invalid())?).to_vec())
+    }
     pub(super) fn reauthorize(&self, next: &Self) -> Result<()> {
         let a = &self.table;
         let b = &next.table;
@@ -219,6 +251,7 @@ impl FrozenReadView {
             || a.schema.id() > b.schema.id()
             || (a.schema.id() == b.schema.id() && a.schema != b.schema)
             || match (&self.snapshot, &next.snapshot) {
+                (Some(x), Some(y)) if self.historical => x.id() == y.id() && x != y,
                 (Some(x), Some(y)) => x.id() > y.id() || (x.id() == y.id() && x != y),
                 (Some(_), None) => true,
                 _ => false,

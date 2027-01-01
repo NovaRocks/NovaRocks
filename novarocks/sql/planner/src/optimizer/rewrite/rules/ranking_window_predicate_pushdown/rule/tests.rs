@@ -29,15 +29,23 @@ use crate::optimizer::operator::{
     FilterOp, Operator, ProjectOp, ScalarProjectItem, ScalarWindowSpec, SortOp, ValuesOp, WindowOp,
 };
 use crate::optimizer::opt_expr::OptExpr;
+use crate::optimizer::options::SessionOptimizerSettings;
 use crate::optimizer::rewrite::context::{RewriteConsumer, RewriteContext};
 use crate::optimizer::rewrite::result::RewriteResult;
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
 use crate::optimizer::scalar::{ScalarArena, SortKey};
 
 fn make_ctx(arena: ScalarArena) -> RewriteContext<'static> {
+    make_ctx_with_settings(arena, SessionOptimizerSettings::default())
+}
+
+fn make_ctx_with_settings(
+    arena: ScalarArena,
+    settings: SessionOptimizerSettings,
+) -> RewriteContext<'static> {
     let mut ctx = RewriteContext::new(
         RewriteConsumer::Query,
-        crate::optimizer::options::SessionOptimizerSettings::default(),
+        settings,
         novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
     );
@@ -1081,6 +1089,58 @@ fn pure_rank_bound_still_pushes_partition_limit() {
     );
     assert_eq!(sort.partition_limit, Some(1));
     assert_eq!(sort.topn_type, Some(crate::common::SqlTopNType::RowNumber));
+}
+
+#[test]
+fn optimize_top_n_ranking_distinguishes_window_order_from_the_partition_prefix() {
+    let partition = ColumnId(1);
+    let rank = ColumnId(2);
+    let dense = ColumnId(3);
+    for enabled in [false, true] {
+        for (ordered, grouped) in [(true, false), (false, false), (false, true)] {
+            let mut arena = ScalarArena::new();
+            let mut sort = make_sort_opt(&mut arena, partition);
+            let mut calls = vec![make_window_spec_opt(&mut arena, "rank", rank, partition)];
+            let mut outputs = vec![output_col(rank, "rank")];
+            if grouped {
+                calls.push(make_window_spec_opt(
+                    &mut arena,
+                    "dense_rank",
+                    dense,
+                    partition,
+                ));
+                outputs.push(output_col(dense, "dense_rank"));
+            }
+            if !ordered {
+                let Operator::LogicalSort(sort) = &mut sort.op else {
+                    unreachable!()
+                };
+                sort.items.truncate(1);
+                for call in &mut calls {
+                    call.order_by.clear();
+                }
+            }
+            let window = window_opt(sort, calls, outputs);
+            let filter = filter_opt(&mut arena, window, le_typed(col_typed(rank), 2));
+            let mut ctx = make_ctx_with_settings(
+                arena,
+                SessionOptimizerSettings {
+                    optimize_top_n_ranking: Some(enabled),
+                    ..Default::default()
+                },
+            );
+            let rewritten = RankingWindowPredicatePushdownRule
+                .apply(filter, &mut ctx)
+                .unwrap();
+            if ordered && !enabled {
+                assert!(matches!(rewritten, RewriteResult::Unchanged));
+            } else {
+                let sort = extract_sort_from_changed(rewritten);
+                assert_eq!(sort.partition_limit, Some(2));
+                assert_eq!(sort.topn_type, Some(crate::common::SqlTopNType::Rank));
+            }
+        }
+    }
 }
 
 #[test]

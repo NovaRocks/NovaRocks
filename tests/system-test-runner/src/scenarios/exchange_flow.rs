@@ -1226,7 +1226,7 @@ impl Scenario for ExchangeFlow {
 #[derive(Serialize)]
 pub(super) struct ExplainedPlan {
     physical_tree: String,
-    contract: String,
+    pub(super) contract: String,
 }
 
 impl ExplainedPlan {

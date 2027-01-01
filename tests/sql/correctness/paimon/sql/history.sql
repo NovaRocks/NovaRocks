@@ -15,4 +15,21 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- Both role catalogs are static. Each join owns its Iceberg namespace.
+-- query 1
+-- @skip_trino=The reference cluster has no Paimon catalog.
+-- @order_sensitive=true
+SELECT id, old_name FROM paimon.fixture.append_rename
+FOR VERSION AS OF 'before_rename' ORDER BY id;
+
+-- query 2
+-- @skip_trino=The reference cluster has no Paimon catalog.
+-- @order_sensitive=true
+SELECT c.id, c.name, h.old_name
+FROM paimon.fixture.append_rename AS c
+JOIN paimon.fixture.append_rename FOR VERSION AS OF 'before_rename' AS h ON c.id = h.id
+ORDER BY c.id;
+
+-- query 3
+-- @skip_trino=The reference cluster has no Paimon catalog.
+WITH "append_rename$files" AS (SELECT 7 AS id)
+SELECT id FROM "append_rename$files";
