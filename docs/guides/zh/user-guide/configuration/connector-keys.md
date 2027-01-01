@@ -31,7 +31,7 @@ under the License.
 
 <!-- doc:config catalog/*.properties -->
 
-公共 Catalog 可选择 `iceberg`、`hive` 或 `mysql`。保留的 Paimon 配置使用下方专属文件，不能仅替换这一行。
+公共 Catalog 可选择 `iceberg`、`hive` 或 `mysql`。Paimon 配置使用下方专属文件，不能仅替换这一行。
 
 `catalog/*.properties` · FE、BE · 连接器名字，字面量 · 选用此模式时必填。示例为 `connector.name=iceberg`。
 
@@ -621,25 +621,81 @@ Parquet 读取块大小设置。与分区、文件和网络请求大小分别观
 
 `catalog/*.properties` · BE · 布尔 · 默认值为 `true`。示例为 `parquet.use-column-index=true`。
 
-## Paimon 保留的目录配置
+## Paimon 目录配置
 
-只用于[保留注册和展示](../connectors/paimon.md)。目录和数据读取仍会拒绝。
+在 FE 和每台 BE 的 `novarocks/catalog/*.properties` 中配置同一目录，写入 `connector.name=paimon`。各角色独立解析本机凭据。下面的文件系统和 HMS 设置只适用于这个文件。完整示例见 [Paimon Connector](../connectors/paimon.md)。
 
 ### `paimon.catalog.type`
 
 <!-- doc:config novarocks/catalog/*.properties -->
 
-放在 NovaRocks 专用的目录文件。当前不要在此混入 Iceberg 或通用文件系统键。
-
-`novarocks/catalog/*.properties` · FE、BE · 目录类型 filesystem · 选用此模式时必填。示例为 `paimon.catalog.type=filesystem`。
+必填。用 `filesystem` 从仓库目录发现表，或用 `hive` 从 Hive Metastore 查找表。两种模式都从 S3 读取表文件。只有 `hive` 模式接受下方三个 HMS 设置。
 
 ### `warehouse`
 
 <!-- doc:config novarocks/catalog/*.properties -->
 
-同一 Paimon 目录中的仓库。预检仅能确认配置被识别，不能用它证明表可读。
+必填。指定仓库根路径，例如 `s3://example-bucket/paimon`。从 HMS 发现的表也必须位于获准访问的仓库内。
 
-`novarocks/catalog/*.properties` · FE、BE · 仓库位置文本 · 选用此模式时必填。示例为 `warehouse=s3://example-bucket/paimon`。
+### Paimon 的 `hive.metastore.uri`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+使用 `hive` 模式时填写一个 Thrift 地址，例如 `thrift://metastore.example:9083`。不接受逗号分隔的多个端点。
+
+### Paimon 的 `hive.metastore.thrift.catalog-name`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+可选。指定 HMS 中的目录名，例如 `sales_east`。省略时使用服务端默认目录。各角色的端点和目录选择须一致。
+
+### Paimon 的 `hive.metastore.username`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+可选。指定访问 HMS 的服务用户。各角色在本机读取这个值，服务用户不参与目录版本计算。
+
+### Paimon 的 `fs.s3.enabled`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+读取表时设为 `true`，并在各角色填写下面的端点、区域和访问密钥对。只配置 `filesystem` 和仓库地址可以展示目录，无法读取文件。
+
+### Paimon 的 `s3.endpoint`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+读取表时必填。指定可从各角色访问的 S3 服务端点，例如 `https://s3.us-east-1.amazonaws.com`。
+
+### Paimon 的 `s3.region`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+读取表时必填。指定端点对应的 S3 请求签名区域，例如 `us-east-1`。
+
+### Paimon 的 `s3.path-style-access`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认值为 `false`。对象存储要求把存储桶名称放在请求路径中时设为 `true`。
+
+### Paimon 的 `s3.aws-access-key`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+读取表时必填。填写本机访问密钥 ID 的环境变量引用，例如 `${ENV:PAIMON_ACCESS_KEY}`。账户需要仓库前缀内的列表和读取权限。
+
+### Paimon 的 `s3.aws-secret-key`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+读取表时必填。提供与访问密钥 ID 配对的密钥，例如 `${ENV:PAIMON_SECRET_KEY}`。在各角色进程的环境中分别设置。
+
+### Paimon 的 `fs.cache.enabled`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认值为 `false`。各角色安装 Alluxio 缓存管理器后才可设为 `true`。启用后，角色从本机缓存读取已缓存的文件范围。
 
 ## MySQL 目录配置
 
