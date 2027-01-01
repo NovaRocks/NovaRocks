@@ -233,15 +233,15 @@ impl Checks<'_> {
             );
             for user in [&blocked, &system] {
                 let mark = f.observed().len();
-                for statement in [&sql, &show] {
+                for statement in [&format!("SELECT p FROM {name}"), &show] {
                     let failure = reject(user, statement, "PERMISSION_DENIED")?;
                     self.results
                         .push(json!({"sql":statement,"refusal":failure["errorName"]}));
                 }
                 ensure!(
-                    !f.observed()[mark..]
-                        .iter()
-                        .any(|tag| tag.starts_with("names")),
+                    !f.observed()[mark..].iter().any(|tag| tag == "names"
+                        || tag.starts_with("parts ")
+                        || tag.starts_with("details ")),
                     "looked up partitions before authorization"
                 );
             }
@@ -267,7 +267,11 @@ impl Checks<'_> {
             r#"SELECT a,z,a FROM accounting.sales."items$properties""#,
             &[json!(["001", " A ", "001"])],
         )?;
-        reject(&blocked, sql, "PERMISSION_DENIED")?;
+        reject(
+            &blocked,
+            r#"SELECT a FROM warehouse.sales."items$properties""#,
+            "PERMISSION_DENIED",
+        )?;
         f.install(metadata_replies(table(DATA, &[], false)));
         self.expect(
             &reader,
@@ -381,6 +385,8 @@ impl Scenario for HiddenAccess {
         declaration(file!())
     }
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
+        // The connector lists the actual relation. Give it a non-read
+        // privilege there, and SELECT only on the base table (ADR-0489).
         let rules = root.join("warehouse.json");
         fs::write(
             &rules,
@@ -388,6 +394,7 @@ impl Scenario for HiddenAccess {
                 "schemas":[],
                 "tables":[
                     {"user":"base_only","schema":"sales","table":"items","privileges":["SELECT"]},
+                    {"user":"base_only","schema":"sales","table":"items[$].*","privileges":["INSERT"]},
                     {"user":"base_only","privileges":[]},
                     {"user":"suffix_only","schema":"sales","table":r"items\$(partitions|properties)","privileges":["SELECT"]},
                     {"user":"suffix_only","privileges":[]},
