@@ -159,7 +159,7 @@ impl PaimonReadView {
             name: t.identity.table.to_string(),
             location: t.location.clone(),
             branch: t.branch.clone(),
-            schema: t.schema.as_ref().clone(),
+            schema: view.schema.as_ref().clone(),
             snapshot: view.snapshot.as_deref().cloned(),
             projection,
             choices: Default::default(),

@@ -30,6 +30,35 @@ fn option(choice:&Choice)->Result<(&'static str,String),Error>{
         _=>Err(refused()),
     }
 }
+use crate::{access::ManagedIo,catalog::view::{AuthorizedTable,FrozenReadView,check_schema},file_io::sdk_error};
+use std::sync::Arc;
+
+pub(crate) async fn select(authorized:Arc<AuthorizedTable>,io:&ManagedIo,choice:&Choice)->Result<FrozenReadView,Error>{
+    let (key,value)=option(choice)?;
+    // Never layer a tag or timestamp over a current pinned scan.
+    let base=authorized.open(io)?;
+    if let Choice::NamedReference(name)=choice{
+        let branches=base.filesystem_branch_manager().map_err(sdk_error)?.list_all().await.map_err(sdk_error)?;
+        if branches.iter().any(|branch|branch==name){return Err(refused());}
+    }
+    let resolved=base.copy_with_time_travel_strict([(key.to_owned(),value.clone())].into()).await.map_err(sdk_error)?;
+    let snapshot=resolved.travel_snapshot().ok_or_else(||Error::new(Kind::NotFound,"Paimon historical snapshot was not found"))?;
+    if snapshot.id()<=0 || snapshot.schema_id()!=resolved.schema().id()
+        || snapshot.schema_id()>authorized.schema.id()
+        || matches!(choice,Choice::SnapshotId(n) if *n!=snapshot.id())
+        || matches!(choice,Choice::TimestampMillis(ms) if snapshot.time_millis()>*ms)
+        || snapshot.base_manifest_list().is_empty() || snapshot.delta_manifest_list().is_empty(){
+        return Err(refused());
+    }
+    // check_schema has already excluded selectors in the original schema.
+    // Retain the SDK's historical field options, excluding only our selector.
+    let mut options=resolved.schema().options().clone();
+    if options.remove(key)!=Some(value){return Err(refused());}
+    let schema=resolved.schema().copy_with_replaced_options(options);
+    check_schema(&schema)?;
+    Ok(FrozenReadView{table:authorized,schema:Arc::new(schema),snapshot:Some(Arc::new(snapshot.clone())),historical:true})
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -44,3 +73,4 @@ mod tests{
         }
     }
 }
+
