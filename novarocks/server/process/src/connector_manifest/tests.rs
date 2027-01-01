@@ -409,12 +409,14 @@ fn statement_geometry_uses_the_same_connector_authored_components() {
     let write = novarocks_iceberg::write_control_io_geometry().unwrap();
     let maintenance = novarocks_iceberg::metadata_maintenance_io_geometry().unwrap();
     let iceberg_read = novarocks_iceberg::read_io_geometry().unwrap();
+    let paimon_read = novarocks_paimon::read_io_geometry().unwrap();
     assert_eq!(
         actual.max_concurrent_io(),
         write
             .max_concurrent_io()
             .max(maintenance.max_concurrent_io())
             .max(iceberg_read.max_concurrent_io())
+            .max(paimon_read.max_concurrent_io())
     );
     assert_eq!(
         actual.metadata_bytes(),
@@ -422,6 +424,7 @@ fn statement_geometry_uses_the_same_connector_authored_components() {
             .metadata_bytes()
             .max(maintenance.metadata_bytes())
             .max(iceberg_read.metadata_bytes())
+            .max(paimon_read.metadata_bytes())
     );
     assert_eq!(
         actual.initial_owned_bytes(),
@@ -429,6 +432,7 @@ fn statement_geometry_uses_the_same_connector_authored_components() {
             .initial_owned_bytes()
             .max(maintenance.initial_owned_bytes())
             .max(iceberg_read.initial_owned_bytes())
+            .max(paimon_read.initial_owned_bytes())
     );
 }
 
@@ -685,14 +689,14 @@ fn iceberg_execution_uses_composed_coalesce_policy() {
     assert_eq!(options.reader_options.coalesce_max_gap, 16 * 1024);
 }
 
-/// Suspended connectors retain their role factories and install no pure ports.
+/// Hive and Paimon each contribute only a pure read program.
 #[test]
 fn the_server_manifest_composes_its_pure_program_catalogue() {
     let manifest = ConnectorManifest::seal().expect("server connector manifest");
     let catalog = manifest
         .compose_pure_program_catalog()
         .expect("pure connector program catalogue");
-    assert_eq!(catalog.connector_count(), 3);
+    assert_eq!(catalog.connector_count(), 4);
     let hive = manifest
         .builders
         .iter()
@@ -716,8 +720,10 @@ fn the_server_manifest_composes_its_pure_program_catalogue() {
         .iter()
         .find(|builder| builder.connector_name.as_str() == "paimon")
         .unwrap();
-    assert!(paimon.pure.is_none());
-    assert!(paimon.read_io_geometry.is_none());
+    let ports = paimon.pure.expect("Paimon pure ports");
+    assert!(ports.read && !ports.write && !ports.write_layout);
+    assert!(paimon.write_io_geometry.is_none());
+    assert!(paimon.read_io_geometry.is_some());
     let iceberg = manifest
         .builders
         .iter()
