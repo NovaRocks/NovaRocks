@@ -140,12 +140,10 @@ pub fn suspended() -> ConnectorError {
         "Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads",
     )
 }
-struct PaimonGenericControl {
-    descriptor: CatalogConnectorBinding,
-}
+use crate::catalog::Catalog as PaimonGenericControl;
 impl ConnectorMetadata for PaimonGenericControl {
     fn catalog_name(&self) -> &CatalogName {
-        &self.descriptor.catalog_name
+        &self.key.catalog_name
     }
     fn list_namespaces(
         &self,
@@ -273,7 +271,7 @@ impl ConnectorMetadata for PaimonGenericControl {
 
 impl ConnectorScanPlanning for PaimonGenericControl {
     fn catalog_name(&self) -> &CatalogName {
-        &self.descriptor.catalog_name
+        &self.key.catalog_name
     }
     fn begin_scan(
         &self,
@@ -345,12 +343,19 @@ impl ConnectorCatalogControlFactory for PaimonControlRoleBindingFactory {
             let catalog_properties = properties.as_catalog_properties().clone();
             validate_role_properties(&catalog_properties, catalogs.as_deref())?;
             let descriptor = descriptor(catalog_properties.handle());
+            let incarnation = LocalConnectorBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes());
             let generic = Arc::new(PaimonGenericControl {
-                descriptor: descriptor.clone(),
+                key: novarocks_connector_types::LocalConnectorBindingKey {
+                    catalog_name: descriptor.catalog_name.clone(),
+                    incarnation,
+                },
+                installation: catalogs.as_ref()
+                    .and_then(|map| map.get(catalog_properties.handle()))
+                    .and_then(PausedPaimonDeployment::installation).cloned(),
             });
             let control = ConnectorControlBinding::try_new(
                 descriptor,
-                LocalConnectorBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes()),
+                incarnation,
                 novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
                     uuid::Uuid::now_v7().into_bytes(),
                 ),
