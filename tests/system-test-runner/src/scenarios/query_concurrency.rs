@@ -48,6 +48,7 @@ mod concurrency_controls;
 #[path = "query_concurrency_trino.rs"]
 mod concurrency_trino;
 mod file_resource_groups;
+pub(super) use file_resource_groups::{client::await_queued as await_metered,configuration::{template as quota_template,shared_inputs as quota_inputs}};
 mod node_execution;
 mod resource_group_memory;
 mod resource_group_quotas;

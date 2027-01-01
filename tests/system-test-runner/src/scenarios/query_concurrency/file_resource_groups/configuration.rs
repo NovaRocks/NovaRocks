@@ -35,7 +35,7 @@ pub(super) fn declare(mut declaration: ScenarioDeclaration) -> ScenarioDeclarati
     shared_inputs(declaration)
 }
 
-pub(in crate::scenarios::query_concurrency) fn shared_inputs(
+pub(in crate::scenarios) fn shared_inputs(
     mut declaration: ScenarioDeclaration,
 ) -> ScenarioDeclaration {
     for source in [
@@ -60,7 +60,7 @@ pub(in crate::scenarios::query_concurrency) fn shared_inputs(
     declaration
 }
 
-pub(in crate::scenarios::query_concurrency) fn template(
+pub(in crate::scenarios) fn template(
     root: &Path,
     groups: &str,
 ) -> Result<std::path::PathBuf> {
