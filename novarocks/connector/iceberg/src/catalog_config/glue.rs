@@ -104,7 +104,7 @@ pub fn prepare_glue_deployment_configuration<'a>(
         glue: Some(settings),
         table_defaults: Default::default(),
         rest_uri: None,
-        hms_uris: None,
+        hms: None,
         properties: sorted_properties(&properties),
         object_store_config: None,
         write: IcebergCatalogWriteConfig::parse(&properties).map_err(invalid)?,

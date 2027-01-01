@@ -2,7 +2,7 @@
 
 use super::{GlueClient, projection, read};
 use crate::catalog::{
-    CatalogListedColumns, CatalogListedRelation, CatalogTableName, delegate::sorted_unique,
+    CatalogListedColumns, CatalogListedRelation, CatalogTableName, names::sorted_unique,
 };
 use aws_sdk_glue::types::Table;
 use futures::{StreamExt, TryStreamExt, stream};

@@ -153,7 +153,7 @@ impl Work {
                         &mut self.seen,
                     )?;
                     if collector.continuation_token().is_none() {
-                        let names = crate::catalog::delegate::sorted_unique(
+                        let names = crate::catalog::names::sorted_unique(
                             self.collector.take().unwrap().finish()?,
                         );
                         self.result = Some(
@@ -193,7 +193,7 @@ impl Work {
                 }
             }
         } else {
-            self.namespace = Some(crate::catalog::delegate::namespace_ident(
+            self.namespace = Some(crate::catalog::names::namespace_ident(
                 &crate::catalog::CatalogNamespaceName::discovery(
                     self.request.namespace.namespace.clone(),
                 ),

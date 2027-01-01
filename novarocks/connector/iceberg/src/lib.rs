@@ -135,10 +135,6 @@ pub(crate) mod iceberg_catalog_rest {
     pub use ::iceberg_catalog_rest::*;
 }
 
-pub mod iceberg_catalog_hms {
-    pub use ::iceberg_catalog_hms::*;
-}
-
 pub mod opendal {
     pub use ::opendal::*;
 }

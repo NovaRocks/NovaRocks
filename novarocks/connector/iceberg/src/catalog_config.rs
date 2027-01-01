@@ -38,7 +38,6 @@ pub use novarocks_connector_types::{
     EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
     REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
 };
-use novarocks_resource_api::SelectedThriftServiceOrigin;
 
 pub use crate::catalog::publication::EVIDENCE_TIMEOUT as PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY;
 use crate::rest_protocol::binding::{is_authentication_header, is_protocol_header};
@@ -519,7 +518,7 @@ pub struct IcebergCatalogConfiguration {
     pub kind: IcebergCatalogKind,
     pub warehouse_uri: String,
     pub rest_uri: Option<String>,
-    pub hms_uris: Option<String>,
+    pub(crate) hms: Option<std::sync::Arc<novarocks_hive_metastore::Client>>,
     pub(crate) glue: Option<GlueSettings>,
     pub(crate) table_defaults: crate::table_properties::TableDefaults,
     pub properties: Vec<(String, String)>,
@@ -948,6 +947,7 @@ pub enum IcebergHmsDeploymentError {
     MissingWarehouse,
     EmptyWarehouse,
     UnsupportedAuthentication,
+    Client(novarocks_hive_metastore::ConfigurationError),
     InvalidConfiguration,
 }
 
@@ -960,6 +960,7 @@ impl IcebergHmsDeploymentError {
             }
             Self::MissingWarehouse | Self::EmptyWarehouse => "hms.warehouse",
             Self::UnsupportedAuthentication => "hive.metastore.authentication.type",
+            Self::Client(error) => error.property,
         }
     }
 }
@@ -968,7 +969,8 @@ impl std::fmt::Display for IcebergHmsDeploymentError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::MissingUri => "Iceberg HMS catalog requires hive.metastore.uri",
-            Self::InvalidUri => "hive.metastore.uri requires one thrift://host:port endpoint",
+            Self::InvalidUri => "hive.metastore.uri requires thrift://host:port endpoints",
+            Self::Client(error) => return std::fmt::Display::fmt(error, formatter),
             Self::MissingWarehouse => "Iceberg HMS catalog requires hms.warehouse",
             Self::EmptyWarehouse => "hms.warehouse requires a nonempty location",
             Self::UnsupportedAuthentication => {
@@ -981,82 +983,39 @@ impl std::fmt::Display for IcebergHmsDeploymentError {
 
 impl std::error::Error for IcebergHmsDeploymentError {}
 
-/// Preflight the role-local HMS definition without opening the catalog or
-/// resolving its host. The legacy catalog property path retains its behavior.
-pub fn prepare_hms_deployment_configuration(
-    uri: Option<IcebergDeploymentText<'_>>,
-    warehouse: Option<IcebergDeploymentText<'_>>,
-    authentication_type: Option<&str>,
+/// Install one coordinator client without resolving an endpoint or retaining
+/// its TLS key material in the public catalog properties.
+pub fn prepare_hms_deployment_configuration<'a>(
+    input: impl Fn(&str) -> Option<IcebergDeploymentText<'a>>,
 ) -> Result<IcebergCatalogConfiguration, IcebergHmsDeploymentError> {
     use IcebergHmsDeploymentError as Error;
-
-    if authentication_type.is_some_and(|value| !value.trim().eq_ignore_ascii_case("NONE")) {
+    if input("hive.metastore.authentication.type")
+        .is_some_and(|v| !v.value.trim().eq_ignore_ascii_case("NONE"))
+    {
         return Err(Error::UnsupportedAuthentication);
     }
-    let uri = uri.ok_or(Error::MissingUri)?;
-    let endpoint = uri.value.trim();
-    if !valid_hms_endpoint(endpoint) {
-        return Err(Error::InvalidUri);
-    }
-    let warehouse = warehouse.ok_or(Error::MissingWarehouse)?;
+    input("hive.metastore.uri").ok_or(Error::MissingUri)?;
+    let client =
+        novarocks_hive_metastore::Client::from_properties(|key| input(key).map(|v| v.value))
+            .map_err(|e| {
+                if e.property == "hive.metastore.uri" {
+                    Error::InvalidUri
+                } else {
+                    Error::Client(e)
+                }
+            })?;
+    let warehouse = input("hms.warehouse").ok_or(Error::MissingWarehouse)?;
     if warehouse.value.trim().is_empty() {
         return Err(Error::EmptyWarehouse);
     }
-    let properties = HashMap::from([
-        ("hive.metastore.uris".to_owned(), endpoint.to_owned()),
-        (
-            "iceberg.catalog.warehouse".to_owned(),
-            warehouse.value.to_owned(),
-        ),
-    ]);
-    let mut config = parse_hive_configuration(properties, None, None)
+    let properties = HashMap::from([(
+        "iceberg.catalog.warehouse".to_owned(),
+        warehouse.value.to_owned(),
+    )]);
+    let mut config = hive_configuration(properties, None, None, client)
         .map_err(|_| Error::InvalidConfiguration)?;
-    config.deployment_sensitivity = DeploymentSensitivity {
-        uri: uri.sensitive,
-        warehouse: warehouse.sensitive,
-    };
+    config.deployment_sensitivity.warehouse = warehouse.sensitive;
     Ok(config)
-}
-
-fn valid_hms_endpoint(value: &str) -> bool {
-    let Some(authority) = value.strip_prefix("thrift://") else {
-        return false;
-    };
-    // Reuse the address admission used by HMS dependency selection before
-    // handing the unresolved address to the SDK.
-    if SelectedThriftServiceOrigin::from_selected_address(authority).is_err() {
-        return false;
-    }
-    url::Url::parse(value).is_ok_and(|uri| {
-        uri.port().is_some()
-            && match uri.host() {
-                Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => true,
-                Some(url::Host::Domain(host)) => valid_hms_domain(host),
-                None => false,
-            }
-    })
-}
-
-fn valid_hms_domain(host: &str) -> bool {
-    // Trino 484 requires a server-based host (java.net.URI.getHost).
-    let host = host.strip_suffix('.').unwrap_or(host);
-    if let Some((_, suffix)) = host.rsplit_once('.')
-        && !suffix
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphabetic)
-    {
-        let mut labels = host.split('.');
-        return labels.clone().count() == 4 && labels.all(|label| label.parse::<u8>().is_ok());
-    }
-    host.split('.').all(|label| {
-        let bytes = label.as_bytes();
-        bytes.first().is_some_and(u8::is_ascii_alphanumeric)
-            && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
-            && bytes
-                .iter()
-                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
-    })
 }
 
 impl IcebergCatalogConfiguration {
@@ -1087,10 +1046,8 @@ impl Debug for IcebergCatalogConfiguration {
                     .endpoint(self.rest_uri.as_deref()),
             )
             .field(
-                "hms_uris",
-                &self
-                    .deployment_sensitivity
-                    .endpoint(self.hms_uris.as_deref()),
+                "hms_endpoints",
+                &self.hms.as_ref().map(|client| client.origins().count()),
             )
             .field("property_count", &self.properties.len())
             .field("object_store_config", &self.object_store_config)
@@ -1264,7 +1221,7 @@ fn normalize_rest_configuration(
             properties.get(key).map(String::as_str)
         })
         .map_err(|key| format!("Invalid Iceberg table default: {key}"))?,
-        hms_uris: None,
+        hms: None,
         properties: sorted_properties(&properties),
         object_store_config,
         deployment_sensitivity: Default::default(),
@@ -1272,45 +1229,49 @@ fn normalize_rest_configuration(
 }
 
 fn parse_hive_configuration(
+    properties: HashMap<String, String>,
+    injected_object_store_config: Option<&ObjectStoreConfig>,
+    endpoint_binding: Option<&ObjectStoreEndpointConfig>,
+) -> Result<IcebergCatalogConfiguration, String> {
+    // The development catalog admits only the public URI input.
+    for key in properties.keys() {
+        let normalized = key.to_ascii_lowercase();
+        if ["kerberos", "sasl", "keytab", "principal"]
+            .iter()
+            .any(|word| normalized.contains(word))
+        {
+            return Err(format!(
+                "unsupported Hive Metastore authentication property `{key}`"
+            ));
+        }
+    }
+    let uris = properties
+        .get("hive.metastore.uris")
+        .or_else(|| properties.get("iceberg.catalog.hive.metastore.uris"));
+    let client = novarocks_hive_metastore::Client::from_properties(|key| match key {
+        "hive.metastore.uri" => uris.map(String::as_str),
+        _ => None,
+    })
+    .map_err(|e| e.to_string())?;
+    hive_configuration(
+        properties,
+        injected_object_store_config,
+        endpoint_binding,
+        client,
+    )
+}
+
+fn hive_configuration(
     mut properties: HashMap<String, String>,
     injected_object_store_config: Option<&ObjectStoreConfig>,
     endpoint_binding: Option<&ObjectStoreEndpointConfig>,
+    client: novarocks_hive_metastore::Client,
 ) -> Result<IcebergCatalogConfiguration, String> {
     let write = IcebergCatalogWriteConfig::parse(&properties)?;
     let (read, _) = IcebergCatalogReadConfig::parse(&properties)?;
     let manifest_reads = IcebergCatalogManifestReadConfig::parse(&properties)?;
     let add_files_enabled = parse_add_files_enabled(&properties)?;
     let maintenance = IcebergCatalogMaintenanceConfig::parse(&properties)?;
-    for key in properties.keys() {
-        let normalized = key.to_ascii_lowercase();
-        if normalized.contains("kerberos")
-            || normalized.contains("sasl")
-            || normalized.contains("keytab")
-            || normalized.contains("principal")
-        {
-            return Err(format!(
-                "hive iceberg catalog v1 supports plaintext thrift only; unsupported auth property `{key}`"
-            ));
-        }
-    }
-    let raw_uris = properties
-        .get("hive.metastore.uris")
-        .or_else(|| properties.get("iceberg.catalog.hive.metastore.uris"))
-        .cloned()
-        .ok_or_else(|| {
-            "hive iceberg catalog requires `hive.metastore.uris` (e.g. thrift://host:9083)"
-                .to_string()
-        })?;
-    let first_uri = raw_uris
-        .split(',')
-        .map(str::trim)
-        .find(|value| !value.is_empty())
-        .ok_or_else(|| "hive.metastore.uris is empty".to_string())?
-        .to_string();
-    let hms_uris = first_uri
-        .strip_prefix("thrift://")
-        .unwrap_or(&first_uri)
-        .to_string();
     let warehouse_uri = properties
         .get("iceberg.catalog.warehouse")
         .or_else(|| properties.get("warehouse"))
@@ -1324,7 +1285,6 @@ fn parse_hive_configuration(
     };
     properties.insert("type".to_string(), "iceberg".to_string());
     properties.insert("iceberg.catalog.type".to_string(), "hive".to_string());
-    properties.insert("hive.metastore.uris".to_string(), first_uri);
     if !warehouse_uri.is_empty() {
         properties.insert(
             "iceberg.catalog.warehouse".to_string(),
@@ -1347,7 +1307,7 @@ fn parse_hive_configuration(
             properties.get(key).map(String::as_str)
         })
         .map_err(|key| format!("Invalid Iceberg table default: {key}"))?,
-        hms_uris: Some(hms_uris),
+        hms: Some(std::sync::Arc::new(client)),
         properties: sorted_properties(&properties),
         object_store_config,
         deployment_sensitivity: Default::default(),

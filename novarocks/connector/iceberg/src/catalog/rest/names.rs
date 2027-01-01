@@ -290,7 +290,7 @@ impl RestEndpoints {
                 break;
             }
         }
-        Ok(super::super::delegate::sorted_unique(collector.finish()?))
+        Ok(super::super::names::sorted_unique(collector.finish()?))
     }
 
     pub(super) async fn table_children(
@@ -334,7 +334,7 @@ impl RestEndpoints {
                 break;
             }
         }
-        Ok(super::super::delegate::sorted_unique(collector.finish()?))
+        Ok(super::super::names::sorted_unique(collector.finish()?))
     }
 }
 

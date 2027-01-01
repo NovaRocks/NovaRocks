@@ -1102,20 +1102,30 @@ mod tests {
             concat!(
                 "connector.name=iceberg\n",
                 "iceberg.catalog.type=HIVE_METASTORE\n",
-                "hive.metastore.uri=${ENV:HMS}\n",
+                "hive.metastore.uri=${ENV:HMS}\nhive.metastore.username=${ENV:FIXED_USER}\nhive.metastore.thrift.catalog-name=east\n",
             ),
             Some("hms.warehouse=file:///warehouse\n"),
         )
         .unwrap();
         let fe = declaration
-            .resolve_role_inputs(registry, ClusterRole::Coordinator, None, |name| {
-                assert_eq!(name, "HMS");
-                Some("thrift://hms.example:9083".into())
-            })
+            .resolve_role_inputs(
+                registry,
+                ClusterRole::Coordinator,
+                None,
+                |name| match name {
+                    "HMS" => Some("thrift://hms.example:9083,thrift://secondary:9083".into()),
+                    "FIXED_USER" => Some("accounting_reader".into()),
+                    _ => panic!("Unexpected variable"),
+                },
+            )
             .unwrap();
         let catalog = fe.prepare_hms_control().unwrap().unwrap();
-        assert_eq!(catalog.hms_uris.as_deref(), Some("hms.example:9083"));
+        assert_eq!(
+            catalog.kind,
+            novarocks_iceberg::catalog_config::IcebergCatalogKind::Hive
+        );
         assert_eq!(catalog.warehouse_uri, "file:///warehouse");
+        assert!(!format!("{catalog:?}").contains("accounting_reader"));
         let be = declaration
             .resolve_role_inputs(registry, ClusterRole::Worker, None, |_| {
                 panic!("BE resolved a metastore input")

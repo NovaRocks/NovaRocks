@@ -89,7 +89,7 @@ skip = [
     { crate = "jiff-tzdb@1.0.0", reason = "transitive through Jiff 1 platform time-zone data" },
     { crate = "jiff-tzdb-platform@1.0.0", reason = "transitive through Jiff 1 platform time-zone data" },
     { crate = "md-5@0.11.0", reason = "transitive through opendal-core" },
-    { crate = "ordered-float@3.9.2", reason = "Apache Thrift 0.25 requires ordered-float 3 while Iceberg and Pilota use 4. The HMS owner removes this entry when Thrift accepts the shared major." },
+    { crate = "ordered-float@3.9.2", reason = "Apache Thrift 0.25 requires ordered-float 3 while Iceberg uses 4. The HMS owner removes this entry when Thrift accepts the shared major." },
 
     # The public OpenDAL/HDFS migration retains disjoint upstream API lines.
     { crate = "aes@0.9.3", reason = "hdfs-native 0.14.6 requires aes 0.9; Iceberg aes-gcm 0.10 retains aes 0.8" },
@@ -118,7 +118,7 @@ skip = [
     { crate = "darling_core@0.20.11", reason = "transitive through darling 0.20" },
     { crate = "darling_macro@0.20.11", reason = "transitive through darling 0.20" },
     { crate = "syn@3.0.5", reason = "transitive through the SQL runner clap derive line and Jiff 1" },
-    { crate = "thiserror@1.0.69", reason = "transitive through Pilota and Prometheus" },
+    { crate = "thiserror@1.0.69", reason = "transitive through lzokay-native and Prometheus" },
     { crate = "thiserror-impl@1.0.69", reason = "transitive through thiserror 1" },
 
     # Allocator, collection, and randomness lines are selected by different upstreams.
@@ -130,7 +130,7 @@ skip = [
     { crate = "indexmap@1.9.3", reason = "transitive through tonic tower 0.4" },
     { crate = "num-bigint@0.4.6", reason = "apache-avro 0.21 and bigdecimal 0.4 retain num-bigint 0.4 while Arrow/Parquet 60 require 0.5; remove when the last 0.4 consumer migrates" },
     { crate = "r-efi@5.3.0", reason = "transitive through getrandom 0.3" },
-    { crate = "rand@0.9.5", reason = "transitive through Iceberg, Avro, HDFS, and Volo" },
+    { crate = "rand@0.9.5", reason = "transitive through Iceberg, Avro, and quinn-proto" },
     { crate = "rand@0.10.2", reason = "transitive through hdfs-native 0.14.6" },
     { crate = "rand_chacha@0.9.0", reason = "transitive through rand 0.9" },
     { crate = "rand_core@0.9.3", reason = "transitive through rand 0.9" },
@@ -158,14 +158,11 @@ skip = [
     { crate = "prost-types@0.14.3", reason = "transitive through the HDFS provider" },
     { crate = "quick-xml@0.37.5", reason = "transitive through reqsign" },
     { crate = "roaring@0.11.5", reason = "Paimon and Iceberg use roaring 0.11; first-party Iceberg and Functions retain roaring 0.10" },
-    { crate = "socket2@0.5.10", reason = "transitive through tonic and Volo" },
+    { crate = "socket2@0.5.10", reason = "transitive through tonic" },
     { crate = "tower@0.4.13", reason = "transitive through tonic 0.12" },
 
     { crate = "zstd@0.13.5", reason = "Iceberg, apache-avro, include-flate-compress and tantivy-sstable retain zstd 0.13; DEP-SEC-3 owns migration; remove when the last 0.13 consumer leaves" },
     { crate = "zstd-safe@7.4.1", reason = "zstd 0.13.5 requires zstd-safe 7; DEP-SEC-3 owns migration; remove when the last zstd-safe 7 consumer leaves" },
-
-    { crate = "toml_datetime@0.7.3", reason = "transitive through toml_edit 0.23" },
-    { crate = "toml_edit@0.23.9", reason = "transitive through proc-macro-crate" },
 
     # Windows support crates are split by upstream minimum-version ranges.
     { crate = "windows-sys@0.52.0", reason = "transitive through ring and socket2 0.5" },

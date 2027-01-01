@@ -1329,22 +1329,11 @@ impl ConnectorMetadata for IcebergMetadata {
             for schema in &schemas {
                 self.ensure_owner(&schema.catalog_name)?;
             }
-            use novarocks_connector_api::connector::RelationListing;
-            if listing == RelationListing::NativeTables
-                && self.runtime.control_state().configuration().kind
-                    == crate::catalog_config::IcebergCatalogKind::Hive
-            {
-                return Err(ConnectorError::new(
-                    novarocks_connector_types::ConnectorErrorKind::Unsupported,
-                    "Hive Metastore cannot distinguish Iceberg tables in a name listing",
-                ));
-            }
-            let columns = listing == RelationListing::Columns;
             let names = schemas.into_iter().map(|s| s.namespace).collect();
             let Some(entries) = self
                 .runtime
                 .novarocks_catalog()
-                .list_relations_for_read(names, columns, context.clone())
+                .list_relations_for_read(names, listing, context.clone())
                 .await?
             else {
                 return Ok(None);

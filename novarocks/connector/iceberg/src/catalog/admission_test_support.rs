@@ -824,7 +824,7 @@ pub(crate) async fn create_static_fixture_table_with_owner(
 ) -> crate::iceberg::table::Table {
     use super::catalog_request::CatalogPublicationRequest;
     let ident = crate::iceberg::TableIdent::new(
-        super::delegate::namespace_ident(&namespace).unwrap(),
+        super::names::namespace_ident(&namespace).unwrap(),
         creation.name.clone(),
     );
     let outcome = publish_catalog_fixture_with_owner(

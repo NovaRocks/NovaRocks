@@ -284,7 +284,7 @@ WHERE table_catalog = 'ice_hms' AND table_schema = 'iru7_${uuid0}'
 ORDER BY table_name;
 
 -- query 57
--- HMS has no view enumeration capability, so it supplies no VIEW rows.
+-- The prepared namespace contains only the three Iceberg tables.
 SELECT table_name
 FROM ice_hms.information_schema.tables
 WHERE table_schema = 'iru7_${uuid0}' AND table_type = 'VIEW'

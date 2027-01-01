@@ -81,7 +81,7 @@ impl IcebergStagedCreateAdapter {
         let initialization_updates = crate::commit::staging::staged_create_updates(&metadata)
             .map_err(|error| invalid(format!("Initialize Glue CTAS metadata: {error}")))?;
         let table = crate::iceberg::table::Table::builder()
-            .identifier(crate::catalog::delegate::table_ident(&target)?)
+            .identifier(crate::catalog::names::table_ident(&target)?)
             .metadata(Arc::new(metadata))
             .file_io(crate::fs_io::build_file_io_for_location(&location, binding))
             .runtime(

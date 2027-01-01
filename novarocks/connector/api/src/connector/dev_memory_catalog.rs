@@ -30,7 +30,6 @@ const ICEBERG_TYPE: &str = "iceberg.catalog.type";
 const REST_URI: &str = "uri";
 const REST_PREFIX: &str = "prefix";
 const HIVE_URI: &str = "hive.metastore.uris";
-const HIVE_FRAMED: &str = "hive.metastore.thrift.framed";
 const ICEBERG_WAREHOUSE: &str = "iceberg.catalog.warehouse";
 const PAIMON_TYPE: &str = "paimon.catalog.type";
 const PAIMON_WAREHOUSE: &str = "warehouse";
@@ -189,7 +188,7 @@ pub fn canonical_dev_memory_catalog_properties<'a>(
             }
             let required = match kind {
                 "rest" => {
-                    exclude(&canonical, &[HIVE_URI, HIVE_FRAMED])?;
+                    exclude(&canonical, &[HIVE_URI])?;
                     REST_URI
                 }
                 "hive" => {
@@ -224,7 +223,6 @@ fn iceberg_key(key: &str) -> Option<&'static str> {
         "hive.metastore.uris" | "iceberg.catalog.hive.metastore.uris" | "hive.metastore.uri" => {
             Some(HIVE_URI)
         }
-        "hive.metastore.thrift.framed" => Some(HIVE_FRAMED),
         "fs.cache.enabled" => Some("fs.cache.enabled"),
         "iceberg.metadata-cache.enabled" => Some("iceberg.metadata-cache.enabled"),
         "iceberg.add-files-procedure.enabled" => Some("iceberg.add-files-procedure.enabled"),
@@ -282,8 +280,7 @@ fn canonical_value<'a>(key: &str, value: &'a str) -> Option<&'a str> {
         ICEBERG_WAREHOUSE | PAIMON_WAREHOUSE => uncredentialed_warehouse(value),
         "fs.cache.enabled"
         | "iceberg.metadata-cache.enabled"
-        | "iceberg.add-files-procedure.enabled"
-        | HIVE_FRAMED => {
+        | "iceberg.add-files-procedure.enabled" => {
             return ["true", "false"]
                 .into_iter()
                 .find(|candidate| value.eq_ignore_ascii_case(candidate));
@@ -657,14 +654,12 @@ mod tests {
             [
                 (ICEBERG_TYPE, "HIVE_METASTORE"),
                 ("hive.metastore.uri", "thrift://hms:9083"),
-                ("hive.metastore.thrift.framed", "TRUE"),
             ],
         )
         .unwrap();
         assert_eq!(
             canonical,
             [
-                (HIVE_FRAMED.to_owned(), "true".to_owned()),
                 (HIVE_URI.to_owned(), "thrift://hms:9083".to_owned()),
                 (ICEBERG_TYPE.to_owned(), "hive".to_owned()),
             ]

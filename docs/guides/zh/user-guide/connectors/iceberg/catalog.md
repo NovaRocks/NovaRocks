@@ -27,7 +27,7 @@ Catalog 负责按名称查找表定义和提交快照。按[角色配置与类�
 
 ## 查找 Iceberg 表
 
-在 REST 或 Glue 目录中，用当前用户的权限列出可见的 Iceberg 表。按库名筛选能减少请求。Glue 的普通外部表、视图及物化视图不会列入结果。Hive Metastore 的名称清单无法区分表类型，查询这个系统表会报不支持。
+在 REST、Glue 或 Hive Metastore 目录中，用当前用户的权限列出可见的 Iceberg 表。按库名筛选能减少请求。Glue 与 HMS 库中的普通外部表、视图及物化视图不会列入结果。HMS 需要额外读取表参数来判断格式。
 
 ```sql
 SELECT table_schema, table_name
@@ -271,33 +271,24 @@ iceberg.catalog.type=hive_metastore
 hive.metastore.uri=thrift://metastore.example:9083
 ```
 
-`hive.metastore.uri` 只接受一个 Thrift 地址。另在 `novarocks/catalog-extensions/hms.properties` 中设置 `hms.warehouse` 为实际仓库位置。
+`hive.metastore.uri` 可配置一个或多个逗号分隔的 Thrift 地址。另在 `novarocks/catalog-extensions/hms.properties` 中设置 `hms.warehouse` 为实际仓库位置。
 
 **Hive Metastore（HMS）是永久只读兼容入口。** NovaRocks 可以读取由 Spark 等外部引擎写入的表，查询元数据表并进行 branch 或 snapshot ID 时间旅行。HMS 上的建库、建表、ALTER、ref/view 变更、CTAS、DML、TRUNCATE、`add_files`、维护、ANALYZE、OPTIMIZE 与 MV 管理均在第一次外部副作用之前拒绝；不会因为这些请求写出数据或规划文件，也不会建立统计或 OPTIMIZE 作业。HMS 定义由各角色的部署文件管理。
 
 被拒绝时，错误会说明 `Hive Metastore catalog is a read-only compatibility entry`，列出操作并提示使用 Iceberg REST catalog 写入。长期边界见 [ADR-0169](../../../../../adr/ADR-0169-read-only-hms-and-single-writer-admission.md)。
 
-**HMS 读取的三项回退。** HMS 直接使用上游 `iceberg-catalog-hms`，不维护补丁。上游做不到的三处，读取行为与 REST 不同：
+在协调器的目录文件中设置 `hive.metastore.thrift.catalog-name` 可以选择 HMS 内的具名目录。省略时选择服务的默认目录。设置 `hive.metastore.username` 后，协调器在每次建立连接时先以该固定名称调用 `set_ugi`。SQL 用户的权限检查和各角色访问对象存储所用的凭据仍分别生效。TLS、超时和重试设置见[目录配置](../../configuration/connector-keys.md#hivemetastoreuri)。
 
-- **列表返回库中的全部名称。** `SHOW TABLES` 与 `information_schema.tables` 列出 Metastore 库中的全部条目，包括 Hive 表、Hive 视图与 Iceberg 视图。名称与 Trino 一致，类型不区分：`information_schema.tables` 把每个条目都标为 `BASE TABLE`，视图不会以 `VIEW` 出现。读取非 Iceberg 条目报 `No 'metadata_location' set on table`，并归为数据损坏；它表示该条目不是 Iceberg 表，不是 Iceberg 元数据损坏。列举不再按固定条目数或名字字节总量拒绝；完整枚举仍受原请求期限、取消与实际 I/O 资源约束。HMS 不支持视图列举，因此按 `table_type = 'VIEW'` 过滤时没有 VIEW 行，不因缺少这项能力报错。
-- **缺表报为服务不可用。** 读取不存在的表时，错误不是 `unknown table`，而是 `Unavailable` 类的 connector 错误：正文为 `Operation failed for hitting thrift error`，其后的错误来源中含 `NoSuchObjectException` 与表名。看到这一组合时先核对库名与表名；它表示缺表，不是 Metastore 故障。按错误类别自动重试的调用方可能会重试它。
-- **元数据读取不计入请求。** FE 读取 HMS 表的 metadata JSON、manifest list 与 manifest（包括元数据表与时间旅行规划）时，使用构造 catalog 时建立、不带请求上下文的 FileIO，不计入本次请求的存储准入、取消检查与依赖记账；取消查询要等在途读取结束。对 Metastore 的 Thrift 调用仍按请求准入，BE 读取数据文件不受影响。
+`SHOW TABLES` 与 `information_schema.tables` 保留可见的普通表名。要排除其他格式，可以查询 `system.iceberg_tables`。对 Iceberg 表，协调器按本次观察的元数据指针选择当前或历史快照。元数据、清单和数据文件的访问都继承相应的请求控制。
 
-以库 `sales` 为例：其中有 Iceberg 表 `orders`、Hive 表 `customers` 与 Hive 视图 `orders_v`，表 `returns` 不存在。
+| 观察到的情况 | 如何处理 |
+| --- | --- |
+| 表不存在 | 核对 HMS 目录、库和表名。 |
+| 对象不是 Iceberg 基表 | 确认对象格式，普通 Hive 表请从 Hive 目录读取。 |
+| Iceberg 表没有 `metadata_location` 或指向的元数据文件已丢失或损坏 | 核对写入方发布的表指针和对象。 |
+| 读取被拒绝 | 分别核对 HMS 的服务身份、协调器的元数据访问和 Worker 的文件权限。 |
 
-| 语句 | 结果 |
-|---|---|
-| `SHOW TABLES FROM hms.sales` | `customers`、`orders`、`orders_v`，与 Trino 列出的名称一致 |
-| `SELECT table_name, table_type FROM hms.information_schema.tables WHERE table_schema = 'sales'` | 三行，均为 `BASE TABLE`；`orders_v` 的类型不准确 |
-| `SELECT table_name FROM hms.information_schema.tables WHERE table_schema = 'sales' AND table_type = 'VIEW'` | 零行；HMS 没有视图列举能力，条目类型回退仍保留 |
-| `SELECT * FROM hms.sales.orders` | 正常返回；FE 侧元数据读取不计入本次请求 |
-| `SELECT * FROM hms.sales.customers` | `No 'metadata_location' set on table`，归为数据损坏 |
-| `SELECT * FROM hms.sales.returns` | `Unavailable` 类 connector 错误，正文 `Operation failed for hitting thrift error`，来源中含 `NoSuchObjectException` |
-| `INSERT INTO hms.sales.orders ...` | 拒绝：只读兼容入口 |
-
-这三项是为不维护补丁而接受的回退，取舍与重新评估条件见 [HMS 版 ADR-0216](../../../../../adr/ADR-0216-hms-uses-upstream-catalog-with-read-fallbacks.md)。系统关系与无视图列举能力时的语义见 [ADR-0226](../../../../../adr/ADR-0226-engine-metadata-through-typed-system-relations.md)，固定列举额度的退役范围见 [ADR-0227](../../../../../adr/ADR-0227-metadata-listing-and-task-transport-use-real-capacity-boundaries.md)。
-
-Hive 的 connector 实现与 runtime 构造入口为 `catalog/hive.rs` 和 `catalog_runtime::build_hms_catalog`。本地 HMS fixture 由 `docker/iceberg-hive/` 管理，连接选定的版本化 REST fixture 网络供 Spark/对象存储访问。运行 `iceberg-hms` 前先按该目录操作说明启动 HMS。HMS 用例按显式准备结果运行，准备者负责异常收尾。
+读取边界见 [ADR-0487](../../../../../adr/ADR-0487-read-iceberg-hms-pointers-under-the-original-request.md)。
 
 ## 生命周期与边界
 

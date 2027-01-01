@@ -57,10 +57,11 @@ pub(crate) mod admission;
 #[cfg(test)]
 pub(crate) mod admission_test_support;
 pub(crate) mod catalog_request;
-pub(crate) mod delegate;
 pub(crate) mod error;
 pub(crate) mod factory;
 pub(crate) mod glue;
+pub(crate) mod names;
+mod pointer;
 pub(crate) use glue::drop::{DropSource, PreparedTableDrop};
 pub(crate) mod hive;
 
@@ -150,9 +151,7 @@ impl CatalogListedColumns {
         let source = if let Some(cached) = self.cached {
             ListedColumnSource::Projection(cached)
         } else {
-            ListedColumnSource::Metadata(Arc::new(
-                glue::read::read_metadata(&pointer, binding).await?,
-            ))
+            ListedColumnSource::Metadata(Arc::new(pointer::read_metadata(&pointer, binding).await?))
         };
         Ok((pointer, source))
     }
@@ -635,7 +634,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     async fn list_relations_for_read(
         &self,
         _schemas: Vec<Arc<str>>,
-        _columns: bool,
+        _purpose: novarocks_connector_api::connector::RelationListing,
         _context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Option<Vec<CatalogListedRelation>>, ConnectorError> {
         Ok(None)

@@ -430,9 +430,10 @@ impl NovaRocksCatalog for GlueCatalog {
     async fn list_relations_for_read(
         &self,
         schemas: Vec<Arc<str>>,
-        columns: bool,
+        purpose: novarocks_connector_api::connector::RelationListing,
         context: ConnectorRequestContext,
     ) -> Result<Option<Vec<super::CatalogListedRelation>>, ConnectorError> {
+        let columns = purpose == novarocks_connector_api::connector::RelationListing::Columns;
         self.listing
             .run(
                 &context,

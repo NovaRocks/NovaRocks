@@ -256,6 +256,9 @@ async fn read_catalog(
         "deleted partition still visible"
     );
 
+    let filter = r#"hive_filter_field_params__table_type = "iceberg" or hive_filter_field_params__table_type = "ICEBERG""#;
+    let native = client.table_names_by_filter(ctx, db, filter).await?;
+    ensure!(native == ["refunds"], "wrong filtered table names");
     let refunds = client
         .table(ctx, db, "refunds")
         .await?
@@ -270,7 +273,7 @@ async fn read_catalog(
     );
     // The producer read this UUID from the exact metadata file addressed by HMS.
     Ok(
-        json!({"catalog":side.catalog, "schema":db, "tables":tables, "flat_orders":flat_stats,
+        json!({"catalog":side.catalog, "schema":db, "tables":tables, "native":native, "flat_orders":flat_stats,
         "orders":partitions, "deleted":REMOVED, "metadata_location":side.refunds.metadata_location,
         "table_uuid":side.refunds.table_uuid}),
     )

@@ -667,7 +667,13 @@ mod rest_sessions {
     #[test]
     fn user_sessions_allow_rest_file_delegation_and_leave_hive_authentication_unchanged() {
         assert_eq!(
-            prepare_hms_deployment_configuration(None, None, Some("USER")).unwrap_err(),
+            prepare_hms_deployment_configuration(|key| (key
+                == "hive.metastore.authentication.type")
+                .then_some(novarocks_iceberg::catalog_config::IcebergDeploymentText {
+                    value: "USER",
+                    sensitive: false
+                }))
+            .unwrap_err(),
             IcebergHmsDeploymentError::UnsupportedAuthentication
         );
         let mut input = inputs(None);

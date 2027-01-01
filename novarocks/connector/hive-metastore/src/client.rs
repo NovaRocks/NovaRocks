@@ -192,6 +192,23 @@ impl Client {
             .collect()
     }
 
+    /// Execute a connector-defined HMS predicate in the selected catalog.
+    /// The filter is a literal, never interpolated SQL or user input.
+    pub async fn table_names_by_filter(
+        &self,
+        ctx: &ConnectorRequestContext,
+        db: &str,
+        filter: &'static str,
+    ) -> Result<Vec<String>> {
+        let name = self.qualified(db);
+        let (_, names) = self
+            .send(ctx, Method::GetTableNamesByFilter, move |client| {
+                client.get_table_names_by_filter(name, filter.to_owned(), -1)
+            })
+            .await?;
+        Ok(names)
+    }
+
     pub async fn table(&self, ctx: &ConnectorRequestContext, db: &str, name: &str) -> Reply<Table> {
         let mut budget = Budget::new();
         if !self.legacy_table.load(Ordering::Relaxed) {

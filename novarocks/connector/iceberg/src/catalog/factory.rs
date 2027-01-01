@@ -74,27 +74,17 @@ impl NovaRocksCatalogFactory {
                 client.glue.clone().ok_or("Glue client is missing")?,
                 evidence_policy,
             ))),
-            IcebergCatalogKind::Hive => {
-                let selected = configuration
-                    .hms_uris
-                    .as_deref()
-                    .ok_or_else(|| "HMS generation has no selected address".to_owned())?;
-                let selected =
-                    novarocks_resource_api::SelectedThriftServiceOrigin::from_selected_address(
-                        selected,
-                    )
-                    .map_err(|e| e.to_string())?
-                    .into_owned();
-                Ok(Arc::new(
-                    super::hive::NovaRocksHiveCatalog::adopt(
-                        client.hms().cloned().ok_or_else(|| {
-                            "Hive configuration produced no exact HMS client".to_owned()
-                        })?,
-                        selected,
-                    )
-                    .with_evidence_policy(evidence_policy),
-                ))
-            }
+            IcebergCatalogKind::Hive => Ok(Arc::new(super::hive::HiveCatalog::new(
+                configuration
+                    .hms
+                    .clone()
+                    .ok_or("Missing Hive Metastore client")?,
+                client
+                    .hms_runtime
+                    .clone()
+                    .ok_or("Missing Iceberg runtime")?,
+                evidence_policy,
+            ))),
         }
     }
 
@@ -124,11 +114,6 @@ mod tests {
 
     /// Build a catalog for a test the way production does.
     ///
-    /// Production never constructs a client here: the generation already has
-    /// one and this adopts it. A second construction path used to exist, and it
-    /// had already drifted -- it wrapped a different Hive client than adoption
-    /// did, and it built a second client of its own, which is exactly the
-    /// two-clients-one-lake failure `adopt` documents.
     async fn adopted(
         configuration: &IcebergCatalogConfiguration,
     ) -> Result<Arc<dyn NovaRocksCatalog>, String> {
@@ -239,19 +224,7 @@ mod tests {
         assert_eq!(catalog.implementation_name(), "rest");
     }
 
-    /// The behavior change this owner exists for.
-    ///
-    /// Absence must be readable from the error's kind alone.
-    ///
-    /// The owner classifies reads purely by `iceberg::ErrorKind`; the
-    /// message-sniffing fallback that used to recognize a missing table from
-    /// wording like "does not exist" is gone. This pins the contract for the
-    /// backend that can be exercised in-process, so a regression shows up as a
-    /// failing test rather than as `IF EXISTS` reporting an unavailable control
-    /// plane. The read-only HMS entry is the accepted exception for loads: the
-    /// upstream HMS catalog reports `NoSuchObjectException` as `Unexpected`, so
-    /// a missing HMS table is reported as unavailable (ADR-0216). HMS existence
-    /// checks use `table_exists`, which the upstream catalog maps precisely.
+    /// A typed absence is distinct from an unavailable service.
     #[tokio::test]
     async fn absence_is_reported_as_not_found_rather_than_unavailable() {
         let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();

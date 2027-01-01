@@ -29,12 +29,10 @@ use crate::catalog_config::{
     IcebergCatalogConfiguration, IcebergCatalogKind, IcebergRestDeploymentAccess,
 };
 
-/// One generation's catalog facts. HMS retains its exact SDK read
-/// client; REST retains only the connector-owned endpoints and their session.
-/// Production has no generic REST SDK facade or second configuration owner.
+/// Each generation keeps the runtime and clients of its installed backend.
 pub struct IcebergCatalogClient {
     pub(crate) glue: Option<Arc<crate::catalog::glue::GlueClient>>,
-    hms: Option<Arc<crate::iceberg_catalog_hms::HmsCatalog>>,
+    pub(crate) hms_runtime: Option<crate::iceberg::Runtime>,
     rest_endpoints: Option<Arc<crate::rest_protocol::endpoints::RestEndpoints>>,
     rest_access_delegation: RestAccessDelegationMode,
 }
@@ -48,10 +46,6 @@ pub(crate) enum RestAccessDelegationMode {
 }
 
 impl IcebergCatalogClient {
-    pub(crate) fn hms(&self) -> Option<&Arc<crate::iceberg_catalog_hms::HmsCatalog>> {
-        self.hms.as_ref()
-    }
-
     pub(crate) fn rest_endpoints(
         &self,
     ) -> Option<&Arc<crate::rest_protocol::endpoints::RestEndpoints>> {
@@ -223,61 +217,6 @@ pub(crate) async fn build_vended_rest_generation_for_test(
     Ok(generation.endpoints)
 }
 
-pub async fn build_hms_catalog(
-    configuration: &IcebergCatalogConfiguration,
-    binding: IcebergReadBinding,
-    runtime: crate::iceberg::Runtime,
-) -> Result<crate::iceberg_catalog_hms::HmsCatalog, String> {
-    use crate::iceberg::CatalogBuilder;
-    use crate::iceberg_catalog_hms::{
-        HMS_CATALOG_PROP_THRIFT_TRANSPORT, HMS_CATALOG_PROP_URI, HMS_CATALOG_PROP_WAREHOUSE,
-        HmsCatalogBuilder, THRIFT_TRANSPORT_BUFFERED, THRIFT_TRANSPORT_FRAMED,
-    };
-
-    if configuration.kind != IcebergCatalogKind::Hive {
-        return Err(format!(
-            "build Hive Iceberg catalog called for {:?} configuration",
-            configuration.kind
-        ));
-    }
-    let hms_uri = configuration.hms_uris.clone().ok_or_else(|| {
-        "hive iceberg catalog entry missing hms_uris (CREATE EXTERNAL CATALOG must set `hive.metastore.uris`)"
-            .to_string()
-    })?;
-    let mut properties = HashMap::new();
-    properties.insert(HMS_CATALOG_PROP_URI.to_string(), hms_uri);
-    if !configuration.warehouse_uri.is_empty() {
-        properties.insert(
-            HMS_CATALOG_PROP_WAREHOUSE.to_string(),
-            configuration.warehouse_uri.clone(),
-        );
-    }
-    let framed = configuration
-        .properties
-        .iter()
-        .find(|(key, _)| key == "hive.metastore.thrift.framed")
-        .is_some_and(|(_, value)| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
-    properties.insert(
-        HMS_CATALOG_PROP_THRIFT_TRANSPORT.to_string(),
-        if framed {
-            THRIFT_TRANSPORT_FRAMED.to_string()
-        } else {
-            THRIFT_TRANSPORT_BUFFERED.to_string()
-        },
-    );
-    HmsCatalogBuilder::default()
-        .with_runtime(runtime)
-        .with_storage_factory(storage_factory(&configuration.warehouse_uri, binding))
-        .load("hms".to_string(), properties)
-        .await
-        .map_err(|error| format!("build HMS iceberg catalog: {error}"))
-}
-
 /// Construct the single concrete client retained by one control generation.
 pub async fn build_catalog_client(
     configuration: &IcebergCatalogConfiguration,
@@ -319,7 +258,7 @@ pub(crate) async fn build_catalog_client_with_rest_access_delegation(
             .await?;
             Ok(IcebergCatalogClient {
                 glue: None,
-                hms: None,
+                hms_runtime: None,
                 rest_endpoints: Some(endpoints),
                 rest_access_delegation,
             })
@@ -333,20 +272,17 @@ pub(crate) async fn build_catalog_client_with_rest_access_delegation(
                 crate::catalog::glue::GlueClient::install(settings, binding, runtime).await?;
             Ok(IcebergCatalogClient {
                 glue: Some(Arc::new(glue)),
-                hms: None,
+                hms_runtime: None,
                 rest_endpoints: None,
                 rest_access_delegation: RestAccessDelegationMode::Static,
             })
         }
-        IcebergCatalogKind::Hive => {
-            let hms = Arc::new(build_hms_catalog(configuration, binding, runtime).await?);
-            Ok(IcebergCatalogClient {
-                glue: None,
-                hms: Some(hms),
-                rest_endpoints: None,
-                rest_access_delegation: RestAccessDelegationMode::Static,
-            })
-        }
+        IcebergCatalogKind::Hive => Ok(IcebergCatalogClient {
+            glue: None,
+            hms_runtime: Some(runtime),
+            rest_endpoints: None,
+            rest_access_delegation: RestAccessDelegationMode::Static,
+        }),
     }
 }
 

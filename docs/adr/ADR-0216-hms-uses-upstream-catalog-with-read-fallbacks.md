@@ -2,9 +2,9 @@
 id: ADR-0216
 title: "The read-only HMS entry uses the upstream catalog crate and accepts read fallbacks"
 domain: [crate-boundary, provider-spi]
-status: active
+status: superseded
 supersedes: []
-superseded-by: null
+superseded-by: ADR-0487
 partially-superseded-by:
   - id: ADR-0227
     scope: "Fixed listing-capacity refusal in the all-name listing fallback; read-only entry, BASE TABLE typing, missing-table and metadata-I/O fallbacks remain active"
@@ -24,6 +24,8 @@ code-anchors:
   - "Cargo.toml ([patch.crates-io])"
   - "novarocks/connector/iceberg/src/catalog/hive.rs (NovaRocksHiveCatalog::load_table_for_read)"
 ---
+
+本文记录此前的取舍。现行读取契约见 [ADR-0487](ADR-0487-read-iceberg-hms-pointers-under-the-original-request.md)。
 
 ## 问题
 
