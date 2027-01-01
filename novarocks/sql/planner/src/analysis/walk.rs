@@ -310,6 +310,11 @@ pub(crate) fn try_for_each_relation_expression<E>(
             {
                 return Ok(false);
             }
+            if let Some(nearest) = &join.nearest
+                && !each(&nearest.key)?
+            {
+                return Ok(false);
+            }
             for column in join.using.iter().filter(|column| column.is_computed()) {
                 if !each(&column.value)? {
                     return Ok(false);
