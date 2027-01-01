@@ -1,6 +1,6 @@
 # Paimon Connector
 
-静态 S3 Filesystem Catalog 支持列库、列表、查看字段和查询普通 Parquet 追加表。历史选择、系统表、主键表和写操作尚未开放。NovaRocks 使用 paimon-rust 0.6.0 候选源码。临时依赖见 ADR-0483，存储授权见 ADR-0484。
+静态 S3 Filesystem 和 Hive Metastore 目录支持列库、列表、查看字段和查询普通追加表和主键表的当前快照。可按快照号、时间或主分支标签查询历史。系统表和写操作尚未开放。NovaRocks 使用 paimon-rust 0.6.0 候选源码。临时依赖见 ADR-0483，存储授权见 ADR-0484。
 
 ## 静态配置
 
@@ -29,15 +29,51 @@ SHOW TABLES FROM paimon_prod.fixture;
 DESCRIBE paimon_prod.fixture.append_rename;
 ```
 
-目录按 `<database>.db/<table>` 定位，表定义与数据快照由 SDK 解释。列表中的表可能具有尚不支持的种类、选项或字段。遇到这些情况，查询会明确报错。暂不解析包含路径分隔符、分支或系统表语法的名称。
+Filesystem 目录按 `<database>.db/<table>` 定位，表定义与数据快照由 SDK 解释。列表中的表可能具有尚不支持的种类、选项或字段。遇到这些情况，查询会明确报错。暂不解析包含路径分隔符、分支或系统表语法的名称。
 
 同一语句保留首次选择的字段、表位置和快照。无数据的表保留为空。只改列名时，新语句可以看到新定义，快照号仍可能与旧语句相同。每个主体分别取得读取授权。
 
 外部写者须在查询与任务重试结束前保留 Schema、快照、清单和文件。NovaRocks 不写入租约或标签。Filesystem 通过受权位置与最早可读 Schema 的指纹识别对象，无法保证辨认同位置、同定义的重建。请避免在途复用路径。
 
-## 查询追加表
+## 通过 Hive Metastore 查表
 
-表的全部字段须为 INT、BIGINT、DATE 或 STRING/VARCHAR。主键、删除向量、字段聚合、外部数据文件和非 Parquet 文件会触发拒绝。查询按字段 ID 绑定改名列。过滤、聚合、连接和全局 LIMIT 由执行引擎处理，当前版本仍读取完整逻辑行。
+保留静态 S3 配置和 `warehouse`，将目录类型改为 `hive`。以下配置使用一个 Thrift 服务和服务内的 `eu` 目录。
+
+```properties
+paimon.catalog.type=hive
+hive.metastore.uri=thrift://hms.internal:9083
+hive.metastore.thrift.catalog-name=eu
+hive.metastore.username=${ENV:PAIMON_HMS_USER}
+```
+
+省略 `hive.metastore.thrift.catalog-name` 时使用服务默认目录。固定服务用户为可选项。暂不支持 TLS、多地址和身份代理。Filesystem 配置不能带有 HMS 属性。
+
+FE 只接受已识别的 Paimon 输入与输出格式组合，从登记的存储描述中读取表位置。位置必须在已授权的仓库前缀内。视图、路径覆盖、额外访问限制、旧类名和不完整的存储描述均不支持。指定目录不可用时查询失败。Worker 只读取已经选定的位置。字段、分区与快照以该位置的 Paimon 元数据为准。真实 HMS 服务及自动登记的兼容性验证为 NOT_RUN。
+
+## 查询历史
+
+在表名后使用以下选择器。示例中的快照号和标签需要由外部写入端保留。
+
+```sql
+SELECT * FROM paimon.fixture.orders FOR VERSION AS OF 17;
+SELECT * FROM paimon.fixture.orders FOR VERSION AS OF 'release_1';
+SELECT * FROM paimon.fixture.orders FOR TIMESTAMP AS OF TIMESTAMP '2026-12-31 12:00:00.123 UTC';
+```
+
+整数表示正快照号，带引号的数字仍表示标签。时间向下取整到毫秒。只接受主分支上与分支名无冲突的普通标签。历史查询使用对应快照的字段名。改名后即使快照号未变，历史字段也可能与当前定义不同。找不到历史版本会报错。暂不支持切换分支、物化视图专用准备路径中的历史查询或 `$schemas`、`$snapshots`、`$partitions`、`$files` 系统表。实际外部数据的历史查询验证为 NOT_RUN。
+
+## 查询当前快照
+
+SDK 按表定义、快照和文件信息选择解码与归并方式。NovaRocks 保留完整 Split 中的文件次序、删除向量空位和行范围。旧文件的字段按 ID 对应到当前定义。外部路径和未获准传输的选项会使查询失败。查询按需读取可安全裁剪的列。追加表的整数和日期条件可用于筛选文件。只有 SDK 确认可精确执行的完整分区条件才移除 SQL 复算。动态分区过滤只在规划开始前采用。无过滤的追加表可以提前结束 Split 规划，执行引擎仍负责全局 LIMIT。主键表的过滤保留在 SQL 层。
+
+| 范围 | 查询入口与限制 | 外部数据验收 |
+| --- | --- | --- |
+| 格式 | 按文件交给 SDK 处理 Parquet、ORC、Avro，允许混合格式 | 多条带和混合格式 NOT_RUN |
+| 主键 | 由 SDK 解析固定桶、动态桶、业务序列、删除向量及合并引擎 | 压实前后、跨文件更新及删除、first-row、partial-update、aggregation 均为 NOT_RUN |
+| 标量 | 布尔、有符号整数、浮点、精度至 38 的 Decimal、字符串、二进制、日期、无时区 TIMESTAMP(3/6) | 宿主检查类型、精度与可空性，历史文件端到端 NOT_RUN |
+| 暂不支持 | 嵌套列、带本地时区的时间戳、无法无损映射的类型 | 在建立列定义时拒绝 |
+
+表中的 NOT_RUN 表示尚未在外部数据上验证这些组合。SDK 接受相应选项时，仍须满足本表的类型和访问限制。
 
 ```sql
 SELECT id, amount

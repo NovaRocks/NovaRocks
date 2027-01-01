@@ -62,6 +62,29 @@ fn task_durations_check_the_minimum_before_rounding_and_require_a_local_deadline
     }
 }
 
+#[test]
+fn optimize_top_n_ranking_reaches_the_coordinator_through_either_spelling() {
+    use crate::launch::tests::prepare_task_config;
+    use novarocks_cluster_types::ClusterRole::Coordinator;
+    use novarocks_query::sql::session::registry::SessionPropertyRegistry;
+
+    let fixture = tempfile::tempdir().unwrap();
+    for key in [
+        "optimizer.optimize-top-n-ranking",
+        "optimizer.optimize-top-n-row-number",
+    ] {
+        let public = format!("{key}=FaLsE\n");
+        let role = prepare_task_config(fixture.path(), Coordinator, &public, "").unwrap();
+        let baseline = role.config.prepared_session_defaults.unwrap();
+        let registry = SessionPropertyRegistry::with_configured_baseline(vec![], baseline).unwrap();
+        let (_, _, _, settings, _, _) =
+            registry.new_session_sql_state().into_query_attempt_inputs();
+        assert_eq!(settings.optimize_top_n_ranking, Some(false), "{key}");
+        assert_eq!(settings.skip_redundant_sort, Some(true));
+        assert_eq!(settings.distributed_sort, Some(true));
+    }
+}
+
 /// Inspect the private prepared FE baseline before a statement can override it.
 #[test]
 fn filtering_semi_join_rewrite_is_a_coordinator_boolean() {

@@ -50,6 +50,15 @@ INSERT INTO pk_date_decimal VALUES
 INSERT INTO pk_no_stats VALUES (1, 'legacy-a-new'), (3, 'legacy-c');
 DELETE FROM pk_no_stats WHERE id = 2;
 
+INSERT INTO orders_change VALUES (1,50);
+DELETE FROM orders_change WHERE id=2;
+INSERT INTO pk_first VALUES (1,'later'),(2,'second');
+INSERT INTO pk_partial VALUES (1,NULL,22);
+INSERT INTO unsupported_aggregation VALUES (1,2);
+INSERT INTO unsupported_dv VALUES (1,'new'),(2,'dv2');
+ALTER TABLE mixed_append SET TBLPROPERTIES ('file.format'='orc');
+INSERT INTO mixed_append SELECT id FROM range(65536);
+
 SELECT concat('NR_ORACLE|s2|append_none|', to_json(named_struct('id', id, 'value', value)))
 FROM append_none ORDER BY id;
 SELECT concat('NR_ORACLE|s2|append_partitioned|', to_json(named_struct('part', part, 'id', id, 'value', value)))
@@ -117,3 +126,15 @@ SELECT concat('NR_ORACLE|s2|append_rename|', to_json(named_struct('id', id, 'old
 FROM append_rename ORDER BY id;
 SELECT concat('NR_ORACLE|s2|pk_sequence_late_lower|', to_json(named_struct('count', count(*))))
 FROM pk_sequence WHERE id = 5 AND value = 'late-lower';
+
+SELECT concat('NR_ORACLE|s2|orders_change|', to_json(named_struct('id', id, 'amount', amount))) FROM orders_change ORDER BY id;
+SELECT concat('NR_ORACLE|s2|pk_first|', to_json(named_struct('id', id, 'value', value))) FROM pk_first ORDER BY id;
+SELECT concat('NR_ORACLE|s2|pk_partial|', to_json(named_struct('id', id, 'a', a, 'b', b))) FROM pk_partial ORDER BY id;
+SELECT concat('NR_ORACLE|s2|pk_history|', to_json(named_struct('id', id, 'seq', seq))) FROM pk_history ORDER BY id;
+SELECT concat('NR_ORACLE|s2|mixed_append|', to_json(named_struct('n', count(*), 'total', sum(id), 'distinct', count(DISTINCT id)))) FROM mixed_append;
+SELECT concat('NR_ORACLE|s2|negative_time|', to_json(named_struct('id', id,'t', coalesce(CAST(t AS STRING),'null')))) FROM negative_time ORDER BY id;
+
+SELECT concat('NR_ORACLE|s2|orders_limit|', to_json(named_struct('order_id', order_id,
+  'amount', amount, 'dt', CAST(dt AS STRING)))) FROM orders_limit ORDER BY order_id;
+SELECT concat('NR_ORACLE|s2|orders_wide|', to_json(named_struct('order_id', order_id,
+  'length', length(payload), 'dt', CAST(dt AS STRING)))) FROM orders_wide ORDER BY order_id;

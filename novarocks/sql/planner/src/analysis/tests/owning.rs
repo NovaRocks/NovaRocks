@@ -752,6 +752,7 @@ fn recursive_query_and_relation_owners_keep_original_query_fields_and_move_child
             condition: Some(marker()),
             using: Vec::new(),
             lateral: None,
+            nearest: None,
         }));
     }
     let mut copy = tree.clone();

@@ -151,6 +151,7 @@ code-anchors:
 
 ### join-execution
 
+- [ADR-0487](ADR-0487-rank-nearest-candidates-by-left-occurrence.md) — NEAREST 如何按左行实例选取一条完整候选，保留子查询、补空与排序语义（active）
 - [ADR-0473](ADR-0473-plan-subqueries-at-their-consuming-relation.md) — 子查询在哪一层计算，成员比较如何区分用途，相关分区怎样保留完整候选（active，部分替代 ADR-0250、ADR-0270、ADR-0327）
 - [ADR-0471](ADR-0471-build-either-side-of-preserving-joins.md) — 半连接、反连接和左右外连接可以由哪一侧建表，何时能广播或过滤，一行命中后省去什么（active）
 - [ADR-0357](ADR-0357-separate-call-arity-scalar-demand-and-relational-probes.md) — 调用宽度、标量选行与子查询探测如何分别决定合法性和错误范围（active，部分替代 ADR-0255 和 ADR-0288）
@@ -269,6 +270,7 @@ code-anchors:
 
 ### provider-spi
 
+- [ADR-0486](ADR-0486-bind-native-historical-selections.md) — Paimon 如何按请求类型固定历史字段、快照与主体授权（active）
 - [ADR-0485](ADR-0485-carry-paimon-splits-with-frozen-read-recipes.md) — Paimon 如何固定读取配方并跨角色传递完整 SDK 分片（active）
 - [ADR-0484](ADR-0484-route-paimon-reads-through-host-storage.md) — Paimon 如何在角色本地授权仓库读取、控制范围请求和复用有代际证明的磁盘页（active）
 - [ADR-0483](ADR-0483-bound-paimon-reader-dependency-patches.md) — Paimon 如何限定两个 Rust 依赖补丁、保持宿主传输策略并按包退出（active，部分替代 ADR-0204 和 ADR-0170，保留授权与分布式验收要求）

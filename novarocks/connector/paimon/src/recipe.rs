@@ -51,6 +51,7 @@ pub(crate) struct Recipe {
     pub(crate) schema: TableSchema,
     pub(crate) snapshot: Option<Snapshot>,
     pub(crate) projection: Vec<i32>,
+    pub(crate) choices: crate::pushdown::Choices,
 }
 
 #[derive(Clone)]
@@ -80,6 +81,7 @@ pub(crate) fn invalid() -> Error {
 impl Recipe {
     pub(crate) fn validate(&self) -> Result<(), Error> {
         check_schema(&self.schema)?;
+        self.choices.check(&self.schema)?;
         if !ordinary(&self.database)
             || !ordinary(&self.name)
             || self.branch != "main"
@@ -88,16 +90,13 @@ impl Recipe {
                 .options()
                 .get("path")
                 .is_some_and(|p| p != &self.location)
-            || !self
-                .location
-                .ends_with(&format!("/{}.db/{}", self.database, self.name))
+            || crate::file_io::Warehouse::parse(&self.location).is_err()
         {
             return Err(invalid());
         }
         let ids: BTreeSet<_> = self.schema.fields().iter().map(|f| f.id()).collect();
         if ids.len() != self.schema.fields().len()
             || self.projection.iter().any(|id| !ids.contains(id))
-            || self.projection.iter().collect::<BTreeSet<_>>().len() != self.projection.len()
         {
             return Err(invalid());
         }
@@ -158,9 +157,10 @@ impl PaimonReadView {
             name: t.identity.table.to_string(),
             location: t.location.clone(),
             branch: t.branch.clone(),
-            schema: t.schema.as_ref().clone(),
+            schema: view.schema.as_ref().clone(),
             snapshot: view.snapshot.as_deref().cloned(),
             projection,
+            choices: Default::default(),
         })
     }
     pub(crate) fn encode(recipe: Recipe) -> Result<Self, Error> {
@@ -206,15 +206,24 @@ impl PaimonReadView {
     }
     pub fn project(&self, columns: Vec<i32>) -> Result<Self, Error> {
         Self::encode(Recipe {
+            choices: crate::pushdown::Choices {
+                narrow: !columns.is_empty(),
+                ..self.recipe.choices.clone()
+            },
             projection: columns,
             ..self.recipe.as_ref().clone()
         })
     }
     pub(crate) fn table(&self, install: &Installation, io: &ManagedIo) -> Result<Table, Error> {
         let r = &self.recipe;
-        if !r.matches(install.handle())
-            || install.warehouse().relative(&r.location)? != format!("{}.db/{}", r.database, r.name)
-        {
+        let root = install.warehouse();
+        let allowed = if install.metastore().is_some() {
+            crate::hms::discovery::authorized(root, &r.location)?;
+            true
+        } else {
+            root.relative(&r.location)? == format!("{}.db/{}", r.database, r.name)
+        };
+        if !r.matches(install.handle()) || !allowed {
             return Err(Error::new(
                 Kind::PermissionDenied,
                 "Paimon scan belongs to another catalog",
@@ -231,8 +240,17 @@ impl PaimonReadView {
         Ok(table.copy_with_pinned_snapshot(r.snapshot.as_ref()))
     }
     pub(crate) fn builder<'a>(&self, table: &'a Table) -> Result<ReadBuilder<'a>, Error> {
-        // Keep every predicate input in the SDK batch. Only the page
-        // boundary selects output channels until projection is negotiated.
-        Ok(table.new_read_builder())
+        let mut builder = self.projected_builder(table)?;
+        crate::pushdown::configure(&mut builder, self.recipe.choices.filter.clone(), None);
+        Ok(builder)
+    }
+    pub(crate) fn projected_builder<'a>(&self, table: &'a Table) -> Result<ReadBuilder<'a>, Error> {
+        let mut builder = table.new_read_builder();
+        if self.recipe.choices.narrow && !self.projection().is_empty() {
+            let inputs = self.inputs()?;
+            let names: Vec<_> = inputs.iter().map(|k| k.name()).collect();
+            builder.with_projection(&names).map_err(sdk_error)?;
+        }
+        Ok(builder)
     }
 }

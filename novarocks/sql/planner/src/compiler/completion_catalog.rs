@@ -1125,12 +1125,12 @@ impl<'a> CatalogNeedCollector<'a> {
                 }
                 Ok(())
             }
-            ast::Relation::Nearest(_) => {
-                Err(crate::analyze_error::AnalyzeError::unsupported_expression(
-                    "relation profile is not supported",
-                    relation.span(),
-                )
-                .into())
+            ast::Relation::Nearest(node) => {
+                self.collect_relation(&node.relation, scope)?;
+                if let Some(predicate) = &node.where_clause {
+                    self.collect_expr(predicate, scope)?;
+                }
+                self.collect_expr(&node.match_expression, scope)
             }
         }
     }
