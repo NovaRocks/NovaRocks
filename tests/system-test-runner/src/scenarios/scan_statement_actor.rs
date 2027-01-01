@@ -45,7 +45,8 @@ pub(in crate::scenarios) struct ScanActor<T> {
     cancel: novarocks_test_trino_client::CancelHandle,
     deadline: Instant,
     outcome: Arc<Mutex<Option<SqlOutcome>>>,
-    pub(in crate::scenarios) observation: Option<novarocks_cluster_harness::QueryLifecycleStatementObservation>,
+    pub(in crate::scenarios) observation:
+        Option<novarocks_cluster_harness::QueryLifecycleStatementObservation>,
 }
 impl<T: Send + 'static> ScanActor<T> {
     pub fn start(

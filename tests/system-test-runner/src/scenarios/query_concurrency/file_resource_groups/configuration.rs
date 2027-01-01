@@ -60,10 +60,7 @@ pub(in crate::scenarios) fn shared_inputs(
     declaration
 }
 
-pub(in crate::scenarios) fn template(
-    root: &Path,
-    groups: &str,
-) -> Result<std::path::PathBuf> {
+pub(in crate::scenarios) fn template(root: &Path, groups: &str) -> Result<std::path::PathBuf> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join(BASE);

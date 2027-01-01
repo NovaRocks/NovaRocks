@@ -85,9 +85,9 @@ const FIXTURE_SETUP_TIMEOUT: Duration = Duration::from_secs(600);
 const FIXTURE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(120);
 const FIXTURE_PROCESS_POLL: Duration = Duration::from_millis(20);
 
+mod cache;
 mod read_faults;
 mod scan_quota;
-mod cache;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
@@ -167,9 +167,15 @@ impl Scenario for PaimonCatalogDiscovery {
             names == ["id", column],
             "wrong Paimon field order or rename"
         );
-        let rows=session.execute("SELECT id FROM paimon_catalog.fixture.append_rename ORDER BY id").and_then(paimon_integer_rows)?;
-        ensure!(rows==[1,2],"Paimon discovery lost rows");
-        expect_error_any(session.execute("SELECT id FROM paimon_catalog.fixture.unsupported_orc"),&["unsupported paimon read layout"],"unsupported Paimon file layout")
+        let rows = session
+            .execute("SELECT id FROM paimon_catalog.fixture.append_rename ORDER BY id")
+            .and_then(paimon_integer_rows)?;
+        ensure!(rows == [1, 2], "Paimon discovery lost rows");
+        expect_error_any(
+            session.execute("SELECT id FROM paimon_catalog.fixture.unsupported_orc"),
+            &["unsupported paimon read layout"],
+            "unsupported Paimon file layout",
+        )
     }
 }
 
@@ -226,10 +232,11 @@ impl Scenario for PaimonReadData {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let fixture=load_shared_fixture("schema")?;
-        let direct=fixture.catalog("paimon_direct",&fixture.endpoint);
-        let mut launch=paimon_launch_config(scenario_root,"paimon_read_data",&fixture,Some(direct))?;
-        super::connector::apply_reader_cache(scenario_root,&mut launch.config_overlay)?;
+        let fixture = load_shared_fixture("schema")?;
+        let direct = fixture.catalog("paimon_direct", &fixture.endpoint);
+        let mut launch =
+            paimon_launch_config(scenario_root, "paimon_read_data", &fixture, Some(direct))?;
+        super::connector::apply_reader_cache(scenario_root, &mut launch.config_overlay)?;
         Ok(launch)
     }
 
@@ -300,9 +307,12 @@ impl Scenario for PaimonReadData {
         ensure!(empty == [0], "empty Paimon table returned {empty:?}");
 
         let selected = self.intent.take(3)?;
-        let rows=selected_rows(context,&mut control,&selected,paimon_integer_rows)?;
-        ensure!(rows==[1,1],"Paimon date filtering changed duplicate multiplicity");
-        cache::verify(context,&mut control)?;
+        let rows = selected_rows(context, &mut control, &selected, paimon_integer_rows)?;
+        ensure!(
+            rows == [1, 1],
+            "Paimon date filtering changed duplicate multiplicity"
+        );
+        cache::verify(context, &mut control)?;
         wait_for_distributed_reader_lifecycle(context, &before)?;
         await_resource_convergence(context, &baseline, "Paimon read-data queries")?;
 
@@ -446,11 +456,18 @@ impl Scenario for PaimonSnapshotAndSchema {
                 .context("read newly published Paimon S2")?;
             ensure!(s2 == [1, 2, 3], "fresh query did not observe S2: {s2:?}");
 
-            for (stage,field) in [("compacted","old_name"),("schema","name")]{
-                advance_owned_fixture(&owned,stage,context.deadline())?;
+            for (stage, field) in [("compacted", "old_name"), ("schema", "name")] {
+                advance_owned_fixture(&owned, stage, context.deadline())?;
                 verify_fixture(&owned.root)?;
-                let rows=control.execute(format!("SELECT id, {field} FROM {CATALOG}.fixture.append_rename ORDER BY id")).and_then(paimon_int_text)?;
-                ensure!(rows==[(1,"before-a".into()),(2,"before-b".into())],"Paimon rename changed prior rows at {stage}");
+                let rows = control
+                    .execute(format!(
+                        "SELECT id, {field} FROM {CATALOG}.fixture.append_rename ORDER BY id"
+                    ))
+                    .and_then(paimon_int_text)?;
+                ensure!(
+                    rows == [(1, "before-a".into()), (2, "before-b".into())],
+                    "Paimon rename changed prior rows at {stage}"
+                );
             }
             await_resource_convergence(context, &baseline, "Paimon snapshot/schema reads")?;
 
@@ -603,14 +620,16 @@ impl Scenario for PaimonCancelAndBudget {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::query_concurrency::quota_inputs(crate::scenario::ScenarioDeclaration::container(file!())
-            .with_workers(super::connector::ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PublishedDataset)
-            .with_heavy(PREPARED_DATASET)
-            .with_environment(&SHARED_PAIMON_INPUTS)
-            .with_observation(ScenarioObservation::Prelaunch(
-                "reader for the canceled scan",
-            )))
+        super::query_concurrency::quota_inputs(
+            crate::scenario::ScenarioDeclaration::container(file!())
+                .with_workers(super::connector::ACCEPTANCE_WORKERS)
+                .with_fixture(ScenarioFixture::PublishedDataset)
+                .with_heavy(PREPARED_DATASET)
+                .with_environment(&SHARED_PAIMON_INPUTS)
+                .with_observation(ScenarioObservation::Prelaunch(
+                    "reader for the canceled scan",
+                )),
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -622,13 +641,13 @@ impl Scenario for PaimonCancelAndBudget {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let mut launch=paimon_launch_config(
+        let mut launch = paimon_launch_config(
             scenario_root,
             "paimon_cancel",
             &load_shared_fixture("schema")?,
             None,
         )?;
-        launch.role_template_dir=Some(scan_quota::template(scenario_root)?);
+        launch.role_template_dir = Some(scan_quota::template(scenario_root)?);
         Ok(launch)
     }
 
@@ -788,8 +807,21 @@ impl Scenario for PaimonUnsupportedAndBinding {
             "Paimon ANALYZE",
         )?;
 
-        for table in ["unsupported_orc","unsupported_avro_data","unsupported_aggregation","unsupported_nested","unsupported_timestamp_ltz"] {
-            expect_error_any(control.execute(format!("SELECT * FROM {CATALOG}.fixture.{table}")),&["unsupported paimon read layout","paimon requires a supported ordinary"],table)?;
+        for table in [
+            "unsupported_orc",
+            "unsupported_avro_data",
+            "unsupported_aggregation",
+            "unsupported_nested",
+            "unsupported_timestamp_ltz",
+        ] {
+            expect_error_any(
+                control.execute(format!("SELECT * FROM {CATALOG}.fixture.{table}")),
+                &[
+                    "unsupported paimon read layout",
+                    "paimon requires a supported ordinary",
+                ],
+                table,
+            )?;
         }
 
         // An independent FE preparation exercises the invalid binding while
@@ -928,9 +960,9 @@ impl Scenario for IcebergPaimonRead {
         ensure!(
             joined
                 == [
-                    (1,"10".to_string(),"ice-a".to_string()),
-                    (1,"10".to_string(),"ice-a".to_string()),
-                    (4,"10".to_string(),"ice-d".to_string()),
+                    (1, "10".to_string(), "ice-a".to_string()),
+                    (1, "10".to_string(), "ice-a".to_string()),
+                    (4, "10".to_string(), "ice-d".to_string()),
                 ],
             "cross-connector join returned {joined:?}"
         );
@@ -1262,8 +1294,10 @@ fn paimon_launch_config_with_credentials(
         child.insert(SECRET_KEY_ENV.to_owned(), secret.clone());
     }
     let mut catalogs = vec![fixture.catalog(name, &fixture.endpoint)];
-    if name=="paimon_read_data"{
-        catalogs[0].properties.insert("fs.cache.enabled".into(),"true".into());
+    if name == "paimon_read_data" {
+        catalogs[0]
+            .properties
+            .insert("fs.cache.enabled".into(), "true".into());
     }
     catalogs.extend(iceberg);
     for (target, role) in [(RoleTarget::Fe, "fe"), (RoleTarget::AllBe, "be")] {

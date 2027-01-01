@@ -18,9 +18,15 @@
 //! Isolate the metered read. A subsequent constant query, with unused
 //! concurrency slots, must wait for scan credit to recover.
 use super::*;
-use crate::{actors::trino_protocol::TrinoClient,scenarios::{query_concurrency as groups,trino_protocol::{success,query_observation::with_original_query}}};
+use crate::{
+    actors::trino_protocol::TrinoClient,
+    scenarios::{
+        query_concurrency as groups,
+        trino_protocol::{query_observation::with_original_query, success},
+    },
+};
 
-const CONFIG:&str=r#"{
+const CONFIG: &str = r#"{
     "physicalDataScanQuotaPeriod":"1s",
     "rootGroups":[
         {"name":"meter","hardConcurrencyLimit":2,"maxQueued":1,"hardPhysicalDataScanLimit":"8kB"},
@@ -29,27 +35,45 @@ const CONFIG:&str=r#"{
     "selectors":[{"source":"paimon_meter","group":"meter"},{"group":"control"}]
 }"#;
 
-pub(super) fn template(root:&Path)->Result<PathBuf>{groups::quota_template(root,CONFIG)}
-pub(super) fn verify(context:&mut ScenarioContext)->Result<()>{
-    let actor=TrinoClient::new(context.trino_port(),context.sql_user(),context.deadline(),&context.scenario_root().join("quota"))?;
-    let meter=actor.with_session(&[("x-trino-source","paimon_meter")]);
-    success(&meter,"SELECT 1")?;
-    success(&meter,"SELECT sum(id) FROM paimon_cancel.fixture.split_scale")?;
-    with_original_query(&meter,"SELECT 2",|query|{
-        let status=groups::await_metered(query,"Paimon quota successor",context.deadline())?;
-        ensure!(status["state"]=="QUEUED","scan quota did not block successor");
-        success(&actor,"SELECT 3")?;
-        let mut seen=false;
-        while query.open{
-            let v=query.get(&meter)?.assert_success()?;
-            ensure!(v["id"]==query.id&&v.get("error").is_none(),"quota successor failed");
-            if let Some(data)=v.get("data"){
-                ensure!(!seen && data==&serde_json::json!([[2]]),"wrong quota successor page");
-                seen=true;
+pub(super) fn template(root: &Path) -> Result<PathBuf> {
+    groups::quota_template(root, CONFIG)
+}
+pub(super) fn verify(context: &mut ScenarioContext) -> Result<()> {
+    let actor = TrinoClient::new(
+        context.trino_port(),
+        context.sql_user(),
+        context.deadline(),
+        &context.scenario_root().join("quota"),
+    )?;
+    let meter = actor.with_session(&[("x-trino-source", "paimon_meter")]);
+    success(&meter, "SELECT 1")?;
+    success(
+        &meter,
+        "SELECT sum(id) FROM paimon_cancel.fixture.split_scale",
+    )?;
+    with_original_query(&meter, "SELECT 2", |query| {
+        let status = groups::await_metered(query, "Paimon quota successor", context.deadline())?;
+        ensure!(
+            status["state"] == "QUEUED",
+            "scan quota did not block successor"
+        );
+        success(&actor, "SELECT 3")?;
+        let mut seen = false;
+        while query.open {
+            let v = query.get(&meter)?.assert_success()?;
+            ensure!(
+                v["id"] == query.id && v.get("error").is_none(),
+                "quota successor failed"
+            );
+            if let Some(data) = v.get("data") {
+                ensure!(
+                    !seen && data == &serde_json::json!([[2]]),
+                    "wrong quota successor page"
+                );
+                seen = true;
             }
         }
-        ensure!(seen,"missing quota successor answer");
+        ensure!(seen, "missing quota successor answer");
         Ok(())
     })
 }
-
