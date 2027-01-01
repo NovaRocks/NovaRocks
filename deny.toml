@@ -89,6 +89,7 @@ skip = [
     { crate = "jiff-tzdb@1.0.0", reason = "transitive through Jiff 1 platform time-zone data" },
     { crate = "jiff-tzdb-platform@1.0.0", reason = "transitive through Jiff 1 platform time-zone data" },
     { crate = "md-5@0.11.0", reason = "transitive through opendal-core" },
+    { crate = "ordered-float@3.9.2", reason = "Apache Thrift 0.25 requires ordered-float 3 while Iceberg and Pilota use 4. The HMS owner removes this entry when Thrift accepts the shared major." },
 
     # The public OpenDAL/HDFS migration retains disjoint upstream API lines.
     { crate = "aes@0.9.3", reason = "hdfs-native 0.14.6 requires aes 0.9; Iceberg aes-gcm 0.10 retains aes 0.8" },

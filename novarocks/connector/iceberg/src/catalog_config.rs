@@ -25,8 +25,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{Debug, Formatter};
 
 use novarocks_fs::{
-    AliyunEcsStorageScope, ObjectStoreConfig, ObjectStoreEndpointConfig,
-    normalize_aws_s3_catalog_properties, object_store_config_from_aws_s3_catalog_properties,
+    ObjectStoreConfig, ObjectStoreEndpointConfig, normalize_aws_s3_catalog_properties,
+    object_store_config_from_aws_s3_catalog_properties,
 };
 
 use novarocks_cluster_types::ClusterRole;
@@ -51,8 +51,6 @@ mod oauth2;
 mod rest_deployment;
 pub(crate) use rest_deployment::RestClientSettings;
 mod signing;
-pub(crate) use signing::RestSigning;
-mod storage_deployment;
 pub use credential_origins::{
     IcebergRestCredentialOrigins, InvalidIcebergRestCredentialOrigin,
     REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY,
@@ -64,6 +62,10 @@ pub use definition::{
 pub use deployment_settings::{
     IcebergCatalogDeploymentSettings, IcebergCatalogDeploymentSettingsError,
 };
+pub use novarocks_storage_deployment::{
+    EcsStorageScopes, S3Deployment, S3DeploymentAuthority, S3DeploymentError, S3DeploymentInput,
+    prepare_s3_deployment,
+};
 pub use oauth2::{IcebergOAuth2Credential, IcebergOAuth2Identity, IcebergOAuth2IdentityError};
 pub use rest_deployment::{
     IcebergOAuth2Deployment, IcebergOAuth2DeploymentInput, IcebergRestDeploymentAccess,
@@ -71,26 +73,7 @@ pub use rest_deployment::{
     IcebergRestDeploymentPreflightError, IcebergRestSession, PreparedIcebergRestDeployment,
     prepare_role_rest_deployment_configuration,
 };
-pub use storage_deployment::{
-    IcebergS3Deployment, IcebergS3DeploymentAuthority, IcebergS3DeploymentError,
-    IcebergS3DeploymentInput, prepare_s3_deployment,
-};
-
-/// The canonical scopes covered by the declaration for each consumer.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct IcebergEcsStorageScopes {
-    pub metadata: AliyunEcsStorageScope,
-    pub data: AliyunEcsStorageScope,
-}
-
-impl IcebergEcsStorageScopes {
-    pub fn for_role(&self, role: ClusterRole) -> &AliyunEcsStorageScope {
-        match role {
-            ClusterRole::Coordinator => &self.metadata,
-            ClusterRole::Worker => &self.data,
-        }
-    }
-}
+pub(crate) use signing::RestSigning;
 
 /// The two catalog switches are independent of role-local manager settings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

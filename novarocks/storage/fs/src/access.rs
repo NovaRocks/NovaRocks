@@ -45,6 +45,7 @@ use crate::read::ReadReceipt;
 #[cfg(unix)]
 mod local_generation;
 
+mod object_keys;
 #[path = "object_store_signing.rs"]
 mod object_store_signing;
 #[path = "oss_signing.rs"]
@@ -129,7 +130,8 @@ pub struct FsLocation {
 
 impl FsLocation {
     pub fn parse(raw: impl AsRef<str>) -> FileResult<Self> {
-        let original = raw.as_ref().trim();
+        let raw = raw.as_ref();
+        let original = raw.trim();
         if original.is_empty() {
             return Err(FileError::invalid("fs location is empty"));
         }
@@ -147,8 +149,20 @@ impl FsLocation {
         match uri_scheme.as_str() {
             "file" => Self::parse_file(original, uri_scheme, rest),
             "s3" | "s3a" | "oss" => {
+                // The bytes following the bucket separator belong to the key,
+                // including leading slashes and trailing whitespace.
+                let original = raw.trim_start();
+                let (_, rest) = split_uri_scheme(original).expect("known object scheme");
                 let (authority, path) =
                     parse_authority_and_path(original, rest, true, uri_scheme.as_str())?;
+                if authority.as_deref().is_none_or(|bucket| {
+                    matches!(bucket, "." | "..")
+                        || bucket.contains(['?', '#', '@', ':', '\\', '%'])
+                        || bucket.chars().any(char::is_whitespace)
+                }) {
+                    return Err(FileError::invalid("invalid object-store bucket"));
+                }
+                object_keys::validate(&path)?;
                 Ok(Self {
                     original: original.to_string(),
                     scheme: FsScheme::ObjectStore,
@@ -244,7 +258,7 @@ impl ResolvedFsPath {
         operator_relative_path: impl Into<String>,
     ) -> FileResult<Self> {
         let operator_relative_path = operator_relative_path.into();
-        if operator_relative_path.trim().is_empty() {
+        if location.scheme() != FsScheme::ObjectStore && operator_relative_path.trim().is_empty() {
             return Err(FileError::invalid("operator-relative path is empty"));
         }
         Ok(Self {
@@ -294,6 +308,19 @@ impl FsAccessHandle {
 
     pub fn page_reference(&self) -> Option<FileReference> {
         self.page_reference
+    }
+
+    /// Apply S3 bucket-region discovery only to this catalog's read view.
+    /// An explicit endpoint is never replaced by an AWS endpoint.
+    pub fn with_s3_cross_region_reads(mut self, fixed_endpoint: bool) -> Self {
+        let base = self.operator.base_context();
+        let transport = HttpTransporter::new(object_store_signing::CrossRegionReads {
+            inner: base.http_transport().clone(),
+            fixed_endpoint,
+        });
+        let context = base.with_http_transport(transport);
+        self.operator = self.operator.with_context(context);
+        self
     }
 
     /// Derive only a request view. The pooled operator, signer, client and
@@ -390,6 +417,9 @@ impl FsAccessHandle {
                 FileError::invalid(format!("file path index out of bounds: {path_index}"))
             })?
             .clone();
+        if self.scheme == FsScheme::ObjectStore && path.operator_relative_path().is_empty() {
+            return Err(FileError::invalid("a file requires a nonempty object key"));
+        }
         Ok(BoundFile {
             access: self.clone(),
             path,
@@ -411,6 +441,9 @@ impl FsAccessHandle {
         let location = FsLocation::parse(location)?;
         let operator_relative_path = self.resolve_bound_relative_path(&location)?;
         let path = ResolvedFsPath::new(location, operator_relative_path)?;
+        if self.scheme == FsScheme::ObjectStore && path.operator_relative_path().is_empty() {
+            return Err(FileError::invalid("a file requires a nonempty object key"));
+        }
         Ok(BoundFile {
             access: self.clone(),
             path,
@@ -477,7 +510,11 @@ impl FsAccessHandle {
                         "object-store file uses a different bucket",
                     ));
                 }
-                location.path().trim_start_matches('/').to_string()
+                location
+                    .path()
+                    .strip_prefix('/')
+                    .unwrap_or(location.path())
+                    .to_string()
             }
             FsScheme::Hdfs => {
                 if location.authority() != self.authority.as_deref() {
@@ -512,15 +549,17 @@ impl FsAccessHandle {
     ) -> FileResult<FsListStream> {
         cancellation.check()?;
         let location = FsLocation::parse(prefix.as_ref())?;
-        let bound = self.bind_location(
-            location.original(),
-            FileIdentity::new(location.original(), 0, None),
-        )?;
-        let list_path = bound
-            .operator_relative_path()
-            .trim_end_matches('/')
-            .to_string()
-            + "/";
+        let relative = self.resolve_bound_relative_path(&location)?;
+        if self.scheme == FsScheme::ObjectStore {
+            return object_keys::list(
+                &self.operator,
+                location,
+                relative,
+                recursive,
+                cancellation.clone(),
+            );
+        }
+        let list_path = relative.trim_end_matches('/').to_string() + "/";
         let lister = self
             .operator
             .lister_with(&list_path)
@@ -771,9 +810,14 @@ pub fn parse_object_store_path_parse_only(location: &str) -> FileResult<(String,
     let bucket = location
         .authority()
         .ok_or_else(|| FileError::invalid("object-store location missing bucket"))?;
+    ensure_non_empty_path(location.original(), "object-store", location.path())?;
     Ok((
         bucket.to_string(),
-        location.path().trim_start_matches('/').to_string(),
+        location
+            .path()
+            .strip_prefix('/')
+            .expect("object path")
+            .to_owned(),
     ))
 }
 
@@ -939,10 +983,8 @@ impl BoundFile {
         cancellation: &FileCancellation,
     ) -> FileResult<Bytes> {
         cancellation.check()?;
-        let read = self
-            .access
-            .operator
-            .read_with(self.operator_relative_path());
+        let (operator, path) = object_keys::read_view(self);
+        let read = operator.read_with(path);
         let read = match self.condition() {
             Some(ReadCondition::Version(version)) => read.version(version),
             Some(ReadCondition::ETag(tag)) => read.if_match(tag),
@@ -1115,10 +1157,8 @@ impl BoundFile {
         let start = span.start;
         let end = span.end;
         let expected = (end - start) as usize;
-        let open = self
-            .access
-            .operator
-            .reader_with(self.operator_relative_path());
+        let (operator, path) = object_keys::read_view(self);
+        let open = operator.reader_with(path);
         let open = match self.condition() {
             Some(ReadCondition::Version(version)) => open.version(version),
             Some(ReadCondition::ETag(tag)) => open.if_match(tag),
@@ -1208,10 +1248,8 @@ impl BoundFile {
 
     async fn stat_metadata(&self, cancellation: &FileCancellation) -> FileResult<Metadata> {
         cancellation.check()?;
-        let stat = self
-            .access
-            .operator
-            .stat_with(self.operator_relative_path());
+        let (operator, path) = object_keys::read_view(self);
+        let stat = operator.stat_with(path);
         let stat = match self.condition() {
             Some(ReadCondition::Version(version)) => stat.version(version),
             Some(ReadCondition::ETag(tag)) => stat.if_match(tag),
@@ -2337,7 +2375,7 @@ enum ObjectStoreCredentialProviderIdentity {
     /// Startup-composed material named by an exact static reference.
     Static(StaticCredentialReference),
     /// Static material owned by this role's installed catalog generation.
-    DeploymentStatic(CatalogHandle),
+    DeploymentStatic(CatalogHandle, ProviderInstance<()>),
     Aws(CatalogHandle, ProviderInstance),
     Anonymous(CatalogHandle),
     /// Identity derived from the authority that will sign the request.
@@ -2351,22 +2389,58 @@ pub trait AwsSigningProvider: Send + Sync {
 
 /// Keep the instance alive for the lifetime of a pool entry. A new installation
 /// can use different local credentials with an unchanged public catalog version.
-#[derive(Clone)]
-struct ProviderInstance(Arc<dyn AwsSigningProvider>);
-impl PartialEq for ProviderInstance {
+struct ProviderInstance<T: ?Sized = dyn AwsSigningProvider>(Arc<T>);
+impl<T: ?Sized> Clone for ProviderInstance<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+impl<T: ?Sized> PartialEq for ProviderInstance<T> {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 }
-impl Eq for ProviderInstance {}
-impl std::hash::Hash for ProviderInstance {
+impl<T: ?Sized> Eq for ProviderInstance<T> {}
+impl<T: ?Sized> std::hash::Hash for ProviderInstance<T> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         std::ptr::hash(Arc::as_ptr(&self.0).cast::<()>(), state);
     }
 }
-impl Debug for ProviderInstance {
+impl<T: ?Sized> Debug for ProviderInstance<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.write_str("AwsSigningProvider")
+        f.write_str("StorageProviderInstance")
+    }
+}
+
+/// Configured ECS roles can change independently of the public catalog.
+/// Credentials refresh within this provider instance, including across
+/// file bindings for the same scope.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct EcsStorageIdentity(ProviderInstance<crate::AliyunEcsRamRoleConfig>);
+
+impl EcsStorageIdentity {
+    pub fn new(config: crate::AliyunEcsRamRoleConfig) -> Self {
+        Self(ProviderInstance(Arc::new(config)))
+    }
+
+    pub fn config(&self) -> &crate::AliyunEcsRamRoleConfig {
+        &self.0.0
+    }
+}
+
+/// Distinguish two installations with the same public catalog version,
+/// even if their role-local static keys differ. Only the token enters pool keys.
+#[derive(Clone)]
+pub struct StaticObjectStoreIdentity {
+    material: ObjectStoreSecretMaterial,
+    instance: ProviderInstance<()>,
+}
+impl StaticObjectStoreIdentity {
+    pub fn new(material: ObjectStoreSecretMaterial) -> Self {
+        Self {
+            material,
+            instance: ProviderInstance(Arc::new(())),
+        }
     }
 }
 
@@ -2385,6 +2459,7 @@ enum ObjectStoreCredentialSource {
     },
     DeploymentStatic {
         catalog: CatalogHandle,
+        instance: ProviderInstance<()>,
         material: ObjectStoreSecretMaterial,
     },
     Aws(CatalogHandle, ProviderInstance),
@@ -2398,9 +2473,12 @@ impl ObjectStoreCredentialSource {
             Self::Static { reference, .. } => {
                 ObjectStoreCredentialProviderIdentity::Static(reference.clone())
             }
-            Self::DeploymentStatic { catalog, .. } => {
-                ObjectStoreCredentialProviderIdentity::DeploymentStatic(catalog.clone())
-            }
+            Self::DeploymentStatic {
+                catalog, instance, ..
+            } => ObjectStoreCredentialProviderIdentity::DeploymentStatic(
+                catalog.clone(),
+                instance.clone(),
+            ),
             Self::Aws(catalog, provider) => {
                 ObjectStoreCredentialProviderIdentity::Aws(catalog.clone(), provider.clone())
             }
@@ -2518,12 +2596,16 @@ impl<'a> ObjectStoreAccessContext<'a> {
     pub fn for_deployment_static(
         endpoint_config: ObjectStoreEndpointConfig,
         catalog: CatalogHandle,
-        material: ObjectStoreSecretMaterial,
+        identity: StaticObjectStoreIdentity,
         provider_pool: &'a ObjectStoreProviderPool,
     ) -> Self {
         Self {
             endpoint_config,
-            credentials: ObjectStoreCredentialSource::DeploymentStatic { catalog, material },
+            credentials: ObjectStoreCredentialSource::DeploymentStatic {
+                catalog,
+                material: identity.material,
+                instance: identity.instance,
+            },
             provider_pool,
         }
     }
@@ -2960,7 +3042,11 @@ fn object_store_handle(
     let paths = locations
         .into_iter()
         .map(|location| {
-            let relative_path = location.path().trim_start_matches('/').to_string();
+            let relative_path = location
+                .path()
+                .strip_prefix('/')
+                .unwrap_or_default()
+                .to_owned();
             ResolvedFsPath::new(location, relative_path)
         })
         .collect::<FileResult<Vec<_>>>()?;
@@ -3025,7 +3111,10 @@ fn build_object_store_operator(
         }
     }
     .map_err(|error| map_opendal_error("initialize object store operator", error))?
-    .layer(ObjectStorePresignLayer::new(Arc::clone(&signer)));
+    .layer(ObjectStorePresignLayer::new(
+        Arc::clone(&signer),
+        object_keys::bucket_url(endpoint)?,
+    ));
     if matches!(credentials, ObjectStoreCredentialSource::Authority(_)) {
         // Preserve the original authority denial classifier below RetryLayer.
         operator = operator.layer(CredentialDenialLayer { denial });
@@ -3061,6 +3150,7 @@ fn build_object_store_operator(
 /// touching the network while it remains valid.
 /// A remote acquisition happens only when the authority itself decides one is
 /// due, and it runs on the authority's own executor, never on this thread.
+#[derive(Clone)]
 struct AuthoritySigningSource {
     authority: Arc<StorageAuthority>,
     denial: Arc<CredentialDenialLatch>,
@@ -3812,6 +3902,26 @@ fn split_uri_scheme(value: &str) -> Option<(&str, &str)> {
     Some((scheme, &value[colon + 1..]))
 }
 
+/// The same partition-specific regional endpoint for the original installation
+/// and for a bucket-region response. Never follow a response-provided host.
+pub fn regional_s3_endpoint(region: &str) -> FileResult<String> {
+    if region.is_empty()
+        || !region
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        return Err(FileError::invalid(
+            "S3 region requires an explicit endpoint",
+        ));
+    }
+    let suffix = if region.starts_with("cn-") {
+        "amazonaws.com.cn"
+    } else {
+        "amazonaws.com"
+    };
+    Ok(format!("https://s3.{region}.{suffix}"))
+}
+
 fn parse_authority_and_path(
     original: &str,
     rest: &str,
@@ -3836,7 +3946,9 @@ fn parse_authority_and_path(
     } else {
         &without_prefix[authority.len()..]
     };
-    ensure_non_empty_path(original, scheme, path)?;
+    if scheme == "hdfs" {
+        ensure_non_empty_path(original, scheme, path)?;
+    }
     Ok((
         (!authority.is_empty()).then(|| authority.to_string()),
         path.to_string(),

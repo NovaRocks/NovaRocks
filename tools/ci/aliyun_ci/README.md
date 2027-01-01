@@ -56,6 +56,21 @@ python3 -m aliyun_ci --config "$dev_config" dev-run \
 
 时间不足时按[原机续期](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/SKILL.md#原机续期)操作。`dev-status` 显示工作截止时间 `deadline` 和自动释放时间 `auto_release`。下一轮开始前，`dev-extend` 可以同步延后这两个时间，保留原机和工作盘。已交付的轮次仍遵守原超时。
 
+### 在线扩容独立工作盘
+
+用 `dev-status` 确认当前实例和盘 ID。原盘的实际容量可变，重连、换机和交接时核对盘 ID、来源、保留属性、设备和文件系统身份。申请与首次挂载回执保留当时的读数。`dev-run --data-disk-size-gib` 只选择新盘容量，重连已有独立盘时不生效。
+
+确认费用和目标总容量后，用有 [ecs:ResizeDisk](https://help.aliyun.com/zh/ecs/developer-reference/api-ecs-2014-05-26-resizedisk) 权限的控制端执行。下面的示例将已挂载的工作盘扩至 300 GiB。只能增大。
+
+```bash
+python3 -m aliyun_ci --config "$dev_config" dev-resize \
+  --task "$task" --disk-id "$disk_id" --size-gib 300
+```
+
+控制端只对本任务已初始化的独立工作盘发出在线扩容请求。挂盘脚本确认原盘、整盘 ext4 和挂载关系后运行 `resize2fs`，按文件系统块数和块大小核实结果。如果请求中断、云端已扩容或内核还未识别新容量，可在确认盘状态后重试原命令。目标相同时只完成文件系统操作。用 `resize.json` 核实文件系统字节数，用 `dev-status` 查看云盘当前容量。
+
+旧任务若固定了早期挂盘脚本，在部署配置顶层将 `storage_sha` 设为含此次修复的受信完整提交。它只更新独立工作盘的挂载、扩容和卸载脚本。原任务的 `preparation_sha`、系统镜像和源码提交保持各自的绑定。
+
 ### 按 ID 接用已结束任务的工作盘
 
 前一任务须完成清理、归档和计算释放。已挂载的盘还须有正常卸载回执。接盘任务若在挂载前结束，须能确认原卷未被使用。用阿里云控制台或 `DescribeDisks` 选取原工作盘，核对任务回执、真实 DiskId、同区可用和 `DeleteWithInstance=false`。接盘与原任务换机只能有一个成功。仅被抢占的任务仍需按原名恢复。
@@ -66,7 +81,7 @@ python3 -m aliyun_ci --config "$dev_config" dev-run \
   --data-disk-id "$disk_id"
 ```
 
-首次申请只选已有盘 ID 或新盘容量。指定 ID 时沿用原容量和 UUID，失败不会另建盘。重连省略 ID 仍沿用原申请。盘上保留工作树、`target/` 和依赖，Cargo 自行决定复用。脏工作树和覆盖冲突会阻止切换。每项任务独立记录源码、OSS 前缀及测试结果。
+首次申请只选已有盘 ID 或新盘容量。指定 ID 时登记当前容量并沿用原 UUID，失败不会另建盘。重连省略 ID 仍沿用原申请。盘上保留工作树、`target/` 和依赖，Cargo 自行决定复用。脏工作树和覆盖冲突会阻止切换。每项任务独立记录源码、OSS 前缀及测试结果。
 
 `--task` 使用 Workbench 任务名。源码导入核实后按 ID 改名，例如 `nr-dev-BUILD-02-8ca24ee3c3fa`。最后一段为提交 SHA 前 12 位。仅挂回或导入失败时保留原名。后续测试失败不回退名称。查看 `disk_name` 独立核对改名结果。详见[操作与权限](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/references/controller.md#按-id-交接工作盘)和 [ADR-0413](../../../docs/adr/ADR-0413-pin-development-runtime-scripts-independently-of-system-images.md)。
 
