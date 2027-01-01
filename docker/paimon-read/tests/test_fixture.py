@@ -302,7 +302,8 @@ class FixtureContractTest(unittest.TestCase):
         old = {"base": [(1, 10), (2, 10)]}
         active = {**old, "update": [(1, 50)], "tombstone": [(2, 10)]}
         fixture.check_changes("s2", active, old, active)
-        for bad in ({"update": [], "tombstone": []}, {**old, "update": []}):
+        for bad in ({"update": [], "tombstone": []}, {**old, "update": []},
+                    {**old, "update": [], "unrelated": []}):
             with self.assertRaises(fixture.FixtureError):
                 fixture.check_changes("s2", bad, old, active)
 

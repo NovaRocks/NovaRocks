@@ -596,7 +596,9 @@ def check_changes(stage, files, previous, values):
         return
     old = [name for name in files if name in previous and (1, 10) in values.get(name, [])]
     new = [name for name in files if name not in previous and (1, 50) in values.get(name, [])]
-    if not old or not new or len(files.keys() - previous.keys()) < 2:
+    deleted = [name for name in files if name not in previous and name not in new
+               and any(key == 2 for key, _ in values.get(name, []))]
+    if not old or not new or not deleted:
         raise FixtureError("orders_change needs an old file plus separate update and delete commits")
 
 
@@ -655,7 +657,14 @@ def validate_layout(output_dir, stage, markers, formats):
 
     check_changes(stage, file_map(markers, "orders_change"),
                   file_map(previous, "orders_change") if previous else {}, formats["change_rows"])
-    actual = {str(row["file_format"]).lower() for row in file_map(markers, "mixed_append").values()}
+    mixed = file_map(markers, "mixed_append")
+    actual = {str(row["file_format"]).lower() for row in mixed.values()}
+    if stage != "s1":
+        active = [formats["orc"].get(name) for name, row in mixed.items()
+                  if str(row["file_format"]).lower() == "orc"]
+        if (not active or any(not entry or entry["stripes"] < 1 for entry in active)
+                or sum(entry["rows"] for entry in active) != 65536):
+            raise FixtureError("incomplete ORC footer coverage for mixed_append")
     if actual != ({"parquet"} if stage == "s1" else {"orc", "parquet"}):
         raise FixtureError("mixed_append active formats differ from the stage")
     check_sequence(stage, file_map(markers, "pk_sequence"), formats["sequence_rows"],

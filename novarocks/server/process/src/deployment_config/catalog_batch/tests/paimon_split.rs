@@ -252,6 +252,11 @@ pub(super) async fn exercise(
                 let raw = codec.encode_private(split).unwrap();
                 bytes += raw.len();
                 files += split.file_count();
+                eprintln!(
+                    "{name} snapshot {} level/delete_count/has_dv in file order: {:?}",
+                    split.snapshot_id(),
+                    split.file_observations()
+                );
                 let weight = split.split_weight().raw_value();
                 let size = split.retained_size_in_bytes();
                 let payload =
