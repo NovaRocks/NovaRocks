@@ -13,8 +13,8 @@ use futures::stream::BoxStream;
 use novarocks_fs::FileCancellation;
 use novarocks_hive_metastore::{Parameters, Partition, partition_values};
 use projection::Projection;
-use selection::Origin;
 pub(super) use selection::Prepared;
+use selection::{Domains, Origin};
 use std::collections::BTreeMap;
 pub(super) use value::{Constant, KeyType};
 
@@ -67,14 +67,6 @@ impl Selected {
 pub(super) fn blocked(p: Option<&Parameters>) -> bool {
     p.and_then(|p| p.get("object_not_readable"))
         .is_some_and(|v| !v.is_empty())
-}
-
-fn dropped() -> Error {
-    Error::new(
-        Kind::NotFound,
-        "HIVE_PARTITION_DROPPED_DURING_QUERY: Selected partition disappeared",
-    )
-    .with_public_failure_detail()
 }
 
 impl Plan {
@@ -154,47 +146,109 @@ impl Plan {
     }
 }
 
+// HiveSplitManager.partitionExponentially in Trino 484. Count candidate
+// names, not the number left after filtering the resulting window.
+fn batches<'a>(
+    mut names: impl Iterator<Item = Result<String, Error>> + 'a,
+    mut size: usize,
+    max: usize,
+    stop: &'a FileCancellation,
+) -> impl Iterator<Item = Result<Vec<String>, Error>> + 'a {
+    std::iter::from_fn(move || {
+        let batch = names
+            .by_ref()
+            .take(size)
+            .map(|name| {
+                stop.check()?;
+                name
+            })
+            .collect::<Result<Vec<_>, Error>>();
+        size = size.saturating_mul(2).min(max);
+        if matches!(&batch, Ok(values) if values.is_empty()) {
+            None
+        } else {
+            Some(batch)
+        }
+    })
+}
+
+impl Plan {
+    fn filter_batch(
+        &self,
+        names: Vec<String>,
+        current: &Domains,
+        stop: &FileCancellation,
+    ) -> Result<Vec<String>, Error> {
+        if current.is_all() {
+            return Ok(names);
+        }
+        let mut kept = Vec::new();
+        for name in names {
+            stop.check()?;
+            if self.matching(&name, current)?.is_some() {
+                kept.push(name);
+            }
+        }
+        Ok(kept)
+    }
+}
+
 impl Prepared {
+    pub(super) fn filter_columns(
+        &self,
+        id: Id,
+        requested: &BTreeSet<Key>,
+    ) -> BTreeMap<Key, String> {
+        self.plan
+            .keys
+            .iter()
+            .filter_map(|key| {
+                let handle = Key(id, Some(key.ordinal));
+                requested
+                    .contains(&handle)
+                    .then(|| (handle, key.name.clone()))
+            })
+            .collect()
+    }
+
     pub(super) fn load<'a>(
         &'a self,
         listing: &'a Listing,
         request: &'a ConnectorRequestContext,
         stop: &'a FileCancellation,
         table: &'a Table,
+        filter: &'a tokio::sync::watch::Receiver<Domains>,
     ) -> BoxStream<'a, Result<Selected, Error>> {
         Box::pin(async_stream::try_stream! {
-            let mut names = self.names(stop);
+            let names = self.names(stop);
             let mut loaded = 0usize;
             let projected = table.columns.iter()
                 .filter(|c| matches!(c.ty, PhysicalType::Partition(_)))
                 .map(|c| c.ordinal)
                 .collect();
-            // HiveConfig and HiveSplitManager.partitionExponentially in Trino 484.
-            let mut size = 10;
-            loop {
-                let mut batch = Vec::with_capacity(size);
-                for name in names.by_ref() {
-                    stop.check()?;
-                    batch.push(name?);
-                    if batch.len() == size {
-                        break;
-                    }
-                }
+            let windows = batches(names, listing.loaders.first_batch, listing.loaders.max_batch, stop);
+            for window in windows {
+                let batch = window?;
+                // Wait for catalog capacity before sampling the current domain.
+                // An empty filtered batch still consumes its original name window.
+                let slot = listing.acquire(stop).await?;
+                let filtered = self.plan.filter_batch(batch, &filter.borrow(), stop);
+                let batch = filtered?;
                 if batch.is_empty() {
-                    break;
+                    continue;
                 }
-                stop.check()?;
                 let mut details = match &self.origin {
                     Origin::Metastore(_) => listing.client
                         .partitions_by_names(request, &self.plan.schema, &self.plan.table, &batch)
-                        .await.map_err(Error::from)?.ok_or_else(dropped)?,
+                        .await.map_err(Error::from)?.ok_or_else(Error::hive_partition_dropped)?,
                     Origin::Projected(_) => BTreeMap::new(),
                 };
+                drop(slot);
                 for name in batch {
                     stop.check()?;
                     let part = match &self.origin {
                         Origin::Projected(projection) => projection.partition(&self.plan,&name)?,
-                        Origin::Metastore(_) => details.remove(&name).flatten().ok_or_else(dropped)?,
+                        Origin::Metastore(_) => details.remove(&name).flatten().ok_or_else(Error::hive_partition_dropped)?,
                     };
                     // Count individual metadata pulls, independent of batch size,
                     // file count, and the number of emitted splits.
@@ -204,7 +258,6 @@ impl Prepared {
                     }
                     yield self.plan.select(name, part, &projected)?;
                 }
-                size = (size * 2).min(100);
             }
         })
     }

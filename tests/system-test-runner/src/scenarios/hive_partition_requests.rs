@@ -85,6 +85,7 @@ impl Scenario for HivePartitionRequests {
             [
                 ("eager", 2, 2),
                 ("deferred", 1, 2),
+                ("single_batch", 1, 2),
                 ("wide", 1, 3),
                 ("canonical", 2, 1),
                 ("required", 2, 1),
@@ -93,6 +94,21 @@ impl Scenario for HivePartitionRequests {
             .map(|(name, eager, scan)| {
                 let mut catalog = base.clone();
                 catalog.name = name.into();
+                // With one loader both earlier directories are consumed before
+                // the limit fails. This makes the exact request trace observable.
+                if matches!(name, "deferred" | "single_batch") {
+                    catalog
+                        .properties
+                        .insert("hive.split-loader-concurrency".into(), "1".into());
+                }
+                if name == "single_batch" {
+                    for key in ["min", "max"] {
+                        catalog.properties.insert(
+                            format!("hive.metastore.partition-batch-size.{key}"),
+                            "1".into(),
+                        );
+                    }
+                }
                 catalog.properties.extend([
                     (
                         "hive.max-partitions-for-eager-load".into(),
@@ -187,17 +203,28 @@ impl Scenario for HivePartitionRequests {
             for i in 1..=3 {
                 f.put_amounts_in(&format!("bucket{i}"), "data/part", &[i * 10])?;
             }
-            for catalog in ["eager", "deferred", "wide"] {
+            for catalog in ["eager", "deferred", "single_batch", "wide"] {
                 let sql = format!(
                     "WITH SESSION enable_dynamic_filtering=false SELECT sum(p) FROM {catalog}.sales.items WHERE p IN (1,3)"
                 );
                 let eager = catalog == "eager";
-                f.install(number_replies(
+                let mut replies = number_replies(
                     filtered_names(&[""], &NUMBERS),
                     if eager { &[1, 3] } else { &[1, 2, 3] },
-                ));
+                );
+                if catalog == "single_batch" {
+                    replies.pop();
+                    for (index, name) in NUMBERS.iter().enumerate() {
+                        let i = index + 1;
+                        replies.push(details(
+                            &[name],
+                            &[part(&i.to_string(), &format!("s3://bucket{i}/data"), true)],
+                        ));
+                    }
+                }
+                f.install(replies);
                 let start = f.storage.request_log().len();
-                let failure = if catalog == "deferred" {
+                let failure = if matches!(catalog, "deferred" | "single_batch") {
                     let e = reject(&actor, &sql, "HIVE_EXCEEDED_PARTITION_LIMIT")?;
                     ensure!(e["errorCode"] == 16777245 && e["errorType"] == "USER_ERROR");
                     Some(e)
@@ -206,6 +233,17 @@ impl Scenario for HivePartitionRequests {
                     None
                 };
                 let log = f.storage.request_log();
+                if catalog == "single_batch" {
+                    let pulls = f
+                        .observed()
+                        .into_iter()
+                        .filter(|tag| tag.starts_with("details"))
+                        .collect::<Vec<_>>();
+                    ensure!(
+                        pulls == ["details p=1", "details p=2", "details p=3"],
+                        "{pulls:?}"
+                    );
+                }
                 // LIST precedes yielding a split. A later failure can cancel
                 // earlier workers before they get to read any bytes.
                 let listed = |i| {

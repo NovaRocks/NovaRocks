@@ -1975,6 +1975,7 @@ Query cancellation and cleanup of canceled execution
 
 - `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 - `system-scenario:catalog/sdk-listing-cancellation` · [definition](../system-test-runner/src/scenarios/listing.rs)
+- `system-scenario:connector/hive-incremental-splits` · [definition](../system-test-runner/src/scenarios/hive_incremental_splits.rs)
 - `system-scenario:connector/paimon-cancel-and-budget` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:exchange/merging-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:exchange/merging-cancel-held-head` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
@@ -2380,6 +2381,7 @@ Data-split placement and scan producer execution across pipelines
 
 **System primary**
 
+- `system-scenario:connector/hive-incremental-splits` · [definition](../system-test-runner/src/scenarios/hive_incremental_splits.rs)
 - `system-scenario:scan/build-before-probe` · [definition](../system-test-runner/src/scenarios/scan_order.rs)
 - `system-scenario:scan/iceberg-cache-affinity` · [definition](../system-test-runner/src/scenarios/iceberg_large_read.rs)
 - `system-scenario:scan/iceberg-cache-catalog-eligibility` · [definition](../system-test-runner/src/scenarios/connector.rs)
@@ -2762,6 +2764,7 @@ Native Task creation, progress, retry, and closure
 
 **System secondary**
 
+- `system-scenario:connector/hive-incremental-splits` · [definition](../system-test-runner/src/scenarios/hive_incremental_splits.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
 - `system-scenario:query-concurrency/success-before-release-ack` · [definition](../system-test-runner/src/scenarios/query_concurrency/success_before_release.rs)
@@ -2881,6 +2884,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-insert` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
+- `system-scenario:connector/hive-incremental-splits` · [definition](../system-test-runner/src/scenarios/hive_incremental_splits.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)
 - `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)

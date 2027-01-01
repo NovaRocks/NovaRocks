@@ -172,6 +172,7 @@ impl LoopbackS3Fixture {
             config,
             objects: Mutex::new(BTreeMap::new()),
             denied_bucket: Mutex::new(None),
+            paused_list: Mutex::new(None),
             remove_before_get: Mutex::new(None),
             requests: Mutex::new(Vec::new()),
             accepted_requests: AtomicU64::new(0),
@@ -263,6 +264,23 @@ impl LoopbackS3Fixture {
         Ok(())
     }
 
+    /// Hold exactly one matching LIST before looking up its objects. Dropping
+    /// the release sender also resumes the server on assertion failure.
+    pub fn pause_list_for_test(
+        &self,
+        bucket: &str,
+        prefix: &str,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered, observed) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        *self.state.paused_list.lock().unwrap() = Some(PausedList {
+            prefix: format!("{bucket}/{prefix}"),
+            entered,
+            wait,
+        });
+        (observed, resume)
+    }
+
     pub fn deny_bucket_for_test(&self, bucket: &str) {
         *self.state.denied_bucket.lock().unwrap() = Some(bucket.to_owned());
     }
@@ -322,7 +340,14 @@ impl Drop for LoopbackS3Fixture {
     }
 }
 
+struct PausedList {
+    prefix: String,
+    entered: std::sync::mpsc::Sender<()>,
+    wait: std::sync::mpsc::Receiver<()>,
+}
+
 struct SharedState {
+    paused_list: Mutex<Option<PausedList>>,
     endpoint_id: u64,
     authorized: Mutex<Vec<String>>,
     config: LoopbackS3Config,
@@ -1038,6 +1063,15 @@ fn list_response(state: &SharedState, bucket: &str, request: &ParsedRequest) -> 
         .map(String::as_str)
         .unwrap_or_default();
     let prefix_id = format!("{bucket}/{prefix}");
+    let pause = state
+        .paused_list
+        .lock()
+        .unwrap()
+        .take_if(|p| p.prefix == prefix_id);
+    if let Some(pause) = pause {
+        let _ = pause.entered.send(());
+        let _ = pause.wait.recv();
+    }
     let start_after_id = format!("{bucket}/{start_after}");
     let bucket_prefix = format!("{bucket}/");
     let objects = state

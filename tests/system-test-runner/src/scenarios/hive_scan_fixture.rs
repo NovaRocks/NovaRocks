@@ -40,6 +40,7 @@ pub(super) struct Fixture {
 struct Calls {
     replies: Vec<Reply>,
     observed: Vec<String>,
+    paused: Option<(String, tokio::sync::oneshot::Receiver<()>)>,
 }
 
 #[derive(Clone)]
@@ -135,6 +136,12 @@ impl Fixture {
             ..Default::default()
         };
     }
+    pub(super) fn pause_reply(&self, tag: &str) -> tokio::sync::oneshot::Sender<()> {
+        let (resume, wait) = tokio::sync::oneshot::channel();
+        self.calls.lock().unwrap().paused = Some((tag.to_owned(), wait));
+        resume
+    }
+
     pub(super) fn observed(&self) -> Vec<String> {
         self.calls.lock().unwrap().observed.clone()
     }
@@ -188,7 +195,14 @@ fn metastore(calls: Arc<Mutex<Calls>>) -> Result<(Runtime, String)> {
                         return;
                     }
                     if let Some(reply) = offered.iter().find(|reply| reply.request == request) {
-                        calls.lock().unwrap().observed.push(reply.tag.clone());
+                        let paused = {
+                            let mut calls = calls.lock().unwrap();
+                            calls.observed.push(reply.tag.clone());
+                            calls.paused.take_if(|(tag, _)| *tag == reply.tag)
+                        };
+                        if let Some((_, wait)) = paused {
+                            let _ = wait.await;
+                        }
                         let _ = socket.write_all(&reply.answer).await;
                         return;
                     }

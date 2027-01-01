@@ -9,6 +9,17 @@ fn partition_defaults_and_positive_integer_limits_are_catalog_local() {
         "thrift://localhost:9083".into(),
     )]);
     let default = Config::parse(&values, true).unwrap();
+    assert_eq!(
+        (default.loaders.first_batch, default.loaders.max_batch),
+        (10, 100)
+    );
+    assert_eq!(
+        (
+            default.loaders.concurrency,
+            default.loaders.catalog_concurrency
+        ),
+        (64, 1000)
+    );
     assert_eq!(default.partitions.scan, 1_000_000);
     assert_eq!(default.partitions.eager, 100_000);
     assert_eq!(default.partitions.compact, 1000);
@@ -22,7 +33,9 @@ fn partition_defaults_and_positive_integer_limits_are_catalog_local() {
     assert!(Config::parse(&values, true).is_err());
     values.insert(PROJECTION.into(), "false".into());
     assert!(!Config::parse(&values, false).unwrap().partitions.projection);
-    for key in [SCAN, EAGER, COMPACT] {
+    for key in [
+        SCAN, EAGER, COMPACT, MIN_BATCH, MAX_BATCH, LOADERS, ITERATORS,
+    ] {
         for n in ["0", "-1", "2147483648", "1.5"] {
             values.insert(key.into(), n.into());
             assert!(Config::parse(&values, true).is_err());
