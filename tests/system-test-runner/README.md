@@ -41,7 +41,7 @@ runner="$(ci_bound_binary novarocks-system-tests)"
 真实双 STS identity。使用共享服务的参照场景从所选 `runtime/local/env.sh` 和明确提供的
 角色目录或参照回执读取输入。
 
-CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test-runner` 为库，保留原 `CARGO_MANIFEST_DIR`。完整 `--list` 包括显式与暂停场景；默认 `--list-default` 与无 selector 使用同一集合，排除显式专项与暂停场景。Paimon 及 mixed UEA4 暂停项继续显示 DISABLED 并在 fixture/launch 前拒绝显式选择，production connector 仍注册。`performance` launch profile 选择 clean harness 配置，不表示测量实验。
+CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test-runner` 为库，保留原 `CARGO_MANIFEST_DIR`。完整 `--list` 包括显式与暂停场景；默认 `--list-default` 与无 selector 使用同一集合，排除显式专项与暂停场景。Paimon 和跨目录专项可显式选择，默认集合不包含它们。`performance` launch profile 选择 clean harness 配置，不表示测量实验。
 
 ## 声明与收束材料
 
@@ -588,3 +588,13 @@ both be inspected; a successful SQL prefix cannot discharge unfinished cleanup.
 ### `connector/rest-sigv4-vended`
 
 默认场景以 1 FE 和 3 BE 运行。独立验签服务区分 FE 和 BE，隔离的对象服务检查文件身份。场景从 USER 目录聚合数据写入通过 Glue 集成的表桶，对照普通目录的暂存创建、授权拒绝、统计和删除。核对 `vended-requests.json` 的签名观察和 `vended-effects.json` 的提交与对象操作。该场景不访问真实 AWS。
+
+## Paimon 读取专项
+
+在同一候选上用 `--list-declarations` 核对 18 个显式场景。按场景设置环境变量，用 `--only <name> --cluster-size 3` 加上对应的启动配置先执行 `--check-run-inputs`。预检通过后去掉预检参数再执行。保留声明、READY 哈希、快照、查询标识、各节点的输入与清理记录。预检和注册表测试不能证明读取结果。
+
+- 11 个名称含 paimon 的 connector 场景使用 [独立发布](../../docker/paimon-read/README.md)。按声明区分共享只读、私有阶段变更、HMS 和跨目录输入。系统表场景验证明确拒绝。压实前后须对照各自的快照和独立答案。
+- [五个目录规划场景](../benchmarks/uea4a4/README.md) 使用 `--launch-profile performance` 和两份 `NOVAROCKS_UEA4A4_*` 清单。普通 schema 发布不能替代多文件规划输入。
+- `scan/producer-readiness` 与 `query-cancel/held-scan-producer` 使用 `--launch-profile fault-scenario`、Iceberg REST 和 `NOVAROCKS_PAIMON_FIXTURE_MANIFEST` 对应的 schema 发布。以实际任务接收记录确认 append_snappy 的单一分片，核对被阻塞时的进展、取消终态及资源归还。
+
+默认 CI 只核对选择、离线合同与相关回归。外部数据读取、故障注入、配额与缓存命中、吞吐和容量须单独验证。每次升级后核对 Server 的锁定依赖和特性，复跑宿主 HTTP、存储与线上协议回归，再使用同版输入复验以上三组场景。

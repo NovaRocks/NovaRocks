@@ -1118,7 +1118,7 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub(super) fn catalog(&self, name: &str, endpoint: &str) -> RoleCatalogFixture {
-        dormant_paimon_catalog(
+        static_paimon_catalog(
             name,
             &self.warehouse,
             endpoint,
@@ -1382,7 +1382,7 @@ fn selected_rows<T>(
 type QueryActor = ScanActor<Vec<i64>>;
 
 /// Both roles resolve their own storage references from the static declaration.
-pub(super) fn dormant_paimon_catalog(
+pub(super) fn static_paimon_catalog(
     name: &str,
     warehouse: &str,
     endpoint: &str,
