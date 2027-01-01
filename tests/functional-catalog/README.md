@@ -1829,22 +1829,18 @@ Paimon catalog admission and query behavior
 **SQL primary**
 
 - `sql-case:paimon/append_and_types`
+- `sql-case:paimon/deduplicate_current_snapshot`
 - `sql-case:paimon/filter_limit`
 - `sql-case:paimon/iceberg_paimon_read`
+- `sql-case:paimon/schema_evolution`
 - `sql-case:paimon/unsupported_capabilities`
-- `sql-case:paimon_extended/append_and_types` (paused: Deferred Paimon primary keys and extended types require SDK evidence)
-- `sql-case:paimon_extended/deduplicate_current_snapshot` (paused: Deferred Paimon primary keys and extended types require SDK evidence)
-- `sql-case:paimon_extended/filter_limit` (paused: Deferred Paimon primary keys and extended types require SDK evidence)
-- `sql-case:paimon_extended/iceberg_paimon_read` (paused: Deferred Paimon primary keys and extended types require SDK evidence)
-- `sql-case:paimon_extended/schema_evolution` (paused: Deferred Paimon primary keys and extended types require SDK evidence)
-- `sql-case:paimon_extended/unsupported_capabilities` (paused: Deferred Paimon primary keys and extended types require SDK evidence)
 
 **System primary**
 
 - `system-scenario:connector/iceberg-paimon-read` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-cancel-and-budget` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-catalog-discovery` · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-merge-filter-correctness` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-merge-filter-correctness` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-read-data` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-read-faults` · [definition](../system-test-runner/src/scenarios/paimon/read_faults.rs)
 - `system-scenario:connector/paimon-snapshot-and-schema` · [definition](../system-test-runner/src/scenarios/paimon.rs)

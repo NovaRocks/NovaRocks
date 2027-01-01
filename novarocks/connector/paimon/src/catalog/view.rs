@@ -70,6 +70,7 @@ pub(crate) fn check_schema(schema: &TableSchema) -> Result<()> {
     if schema.core_options().table_type().map_err(|_| invalid())? != TableType::Table {
         return Err(unsupported());
     }
+    crate::options::check_model(schema)?;
     // Only SDK options with table-local read semantics are portable. Do not
     // copy unknown options, selectors or storage configuration into a handle.
     for key in schema.options().keys() {
@@ -88,6 +89,8 @@ pub(crate) fn check_schema(schema: &TableSchema) -> Result<()> {
                 | "postpone.batch-write-fixed-bucket"
                 | "write-only"
                 | "deletion-vectors.enabled"
+                | "deletion-vectors.merge-on-read"
+                | "sequence.field.sort-order"
                 | "merge-engine"
                 | "sequence.field"
                 | "changelog-producer"

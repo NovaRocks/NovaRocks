@@ -32,7 +32,7 @@ use novarocks_connector_types::{
 use novarocks_scalar_types::{
     CompileControlError, FunctionValueType, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
 };
-use paimon::spec::{DataField, DataType as PaimonType};
+use paimon::spec::DataField;
 use std::sync::Arc;
 
 type Created<T> = std::result::Result<T, Compile<Error>>;
@@ -59,23 +59,13 @@ pub(crate) fn typed(
     creation: &mut Creation<'_>,
 ) -> Created<(Field, FunctionValueType)> {
     creation.work(field.name().len() + 1)?;
-    match field.data_type() {
-        PaimonType::Boolean(_)
-        | PaimonType::TinyInt(_)
-        | PaimonType::SmallInt(_)
-        | PaimonType::Int(_)
-        | PaimonType::BigInt(_)
-        | PaimonType::Float(_)
-        | PaimonType::Double(_)
-        | PaimonType::VarChar(_)
-        | PaimonType::VarBinary(_)
-        | PaimonType::Date(_) => {}
-        PaimonType::Decimal(d) if d.precision() <= 38 => {}
-        PaimonType::Timestamp(t) if matches!(t.precision(), 3 | 6) => {}
-        _ => return Err(unsupported().into()),
-    }
+    let logical =
+        crate::schema::PaimonDataType::from_sdk(field.data_type()).map_err(|_| unsupported())?;
     let arrow = paimon::arrow::paimon_type_to_arrow_field(field.name(), field.data_type())
         .map_err(|_| unsupported())?;
+    if !logical.accepts(arrow.data_type()) {
+        return Err(unsupported().into());
+    }
     creation.request(ValueTypeRef::storage_allocation_layout().map_err(|_| unsupported())?)?;
     let semantic = ValueTypeRef::try_from_external_field(&arrow, creation.storage())
         .map_err(|_| unsupported())?;

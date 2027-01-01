@@ -33,6 +33,9 @@ workspace = true
 test = true
 doctest = false
 
+[features]
+testkit = []
+
 [dependencies]
 arrow.workspace = true
 async-trait.workspace = true

@@ -24,6 +24,7 @@ ALTER TABLE schema_evolution DROP COLUMN retired;
 INSERT INTO schema_evolution (id, name, added) VALUES
   (1, 'after-a', 'added-a'), (3, 'after-c', 'added-c');
 
+
 SELECT concat('NR_ORACLE|schema|schema_evolution|', to_json(named_struct(
   'name', name, 'id', id, 'added', added)))
 FROM schema_evolution ORDER BY id;
@@ -92,3 +93,10 @@ SELECT concat('NR_ORACLE|schema|append_rename|', to_json(named_struct('id', id, 
 FROM append_rename ORDER BY id;
 SELECT concat('NR_ORACLE|schema|pk_sequence_late_lower|', to_json(named_struct('count', count(*))))
 FROM pk_sequence WHERE id = 5 AND value = 'late-lower';
+
+SELECT concat('NR_ORACLE|schema|orders_change|', to_json(named_struct('id', id, 'amount', amount))) FROM orders_change ORDER BY id;
+SELECT concat('NR_ORACLE|schema|pk_first|', to_json(named_struct('id', id, 'value', value))) FROM pk_first ORDER BY id;
+SELECT concat('NR_ORACLE|schema|pk_partial|', to_json(named_struct('id', id, 'a', a, 'b', b))) FROM pk_partial ORDER BY id;
+SELECT concat('NR_ORACLE|schema|pk_history|', to_json(named_struct('id', id, 'seq', seq))) FROM pk_history ORDER BY id;
+SELECT concat('NR_ORACLE|schema|mixed_append|', to_json(named_struct('n', count(*), 'total', sum(id), 'distinct', count(DISTINCT id)))) FROM mixed_append;
+SELECT concat('NR_ORACLE|schema|negative_time|', to_json(named_struct('id', id,'t', coalesce(CAST(t AS STRING),'null')))) FROM negative_time ORDER BY id;

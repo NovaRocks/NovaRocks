@@ -51,6 +51,12 @@ MARKERS = ("ORACLE", "SNAPSHOT", "SCHEMA", "FILE", "MANIFEST")
 FIXTURE_KIND = "novarocks-paimon-read-v1"
 ALL_TABLES = (
     "orders",
+    "orders_change",
+    "pk_first",
+    "pk_partial",
+    "pk_history",
+    "mixed_append",
+    "negative_time",
     "split_scale",
     "append_rename",
     "append_none",
@@ -79,6 +85,12 @@ ALL_TABLES = (
 )
 SNAPSHOT_ADVANCES = {
     "s2": (
+        "orders_change",
+        "mixed_append",
+        "pk_first",
+        "pk_partial",
+        "unsupported_aggregation",
+        "unsupported_dv",
         "append_none",
         "append_partitioned",
         "pk_default",
@@ -90,6 +102,7 @@ SNAPSHOT_ADVANCES = {
         "pk_no_stats",
     ),
     "compacted": (
+        "orders_change",
         "pk_default",
         "pk_sequence",
         "pk_composite",
@@ -578,6 +591,17 @@ def file_map(markers, table):
     return result
 
 
+def check_changes(stage, files, previous, values):
+    if stage != "s2":
+        return
+    old = [name for name in files if name in previous and (1, 10) in values.get(name, [])]
+    new = [name for name in files if name not in previous and (1, 50) in values.get(name, [])]
+    deleted = [name for name in files if name not in previous and name not in new
+               and any(key == 2 for key, _ in values.get(name, []))]
+    if not old or not new or not deleted:
+        raise FixtureError("orders_change needs an old file plus separate update and delete commits")
+
+
 def check_sequence(stage, active, rows, previous):
     higher = [name for name in active if (10, "early-higher") in rows.get(name, [])]
     lower = [name for name in active if (9, "late-lower") in rows.get(name, [])]
@@ -631,6 +655,18 @@ def validate_layout(output_dir, stage, markers, formats):
         raise FixtureError("append_rename changed before the schema barrier")
     markers["rename"] = rename
 
+    check_changes(stage, file_map(markers, "orders_change"),
+                  file_map(previous, "orders_change") if previous else {}, formats["change_rows"])
+    mixed = file_map(markers, "mixed_append")
+    actual = {str(row["file_format"]).lower() for row in mixed.values()}
+    if stage != "s1":
+        active = [formats["orc"].get(name) for name, row in mixed.items()
+                  if str(row["file_format"]).lower() == "orc"]
+        if (not active or any(not entry or entry["stripes"] < 1 for entry in active)
+                or sum(entry["rows"] for entry in active) != 65536):
+            raise FixtureError("incomplete ORC footer coverage for mixed_append")
+    if actual != ({"parquet"} if stage == "s1" else {"orc", "parquet"}):
+        raise FixtureError("mixed_append active formats differ from the stage")
     check_sequence(stage, file_map(markers, "pk_sequence"), formats["sequence_rows"],
                    file_map(previous, "pk_sequence") if previous else {})
     orders = file_map(markers, "orders")
@@ -1006,6 +1042,7 @@ def inspect_object_formats(
     manifest_codecs: dict[str, set[str]] = {}
     inspected: list[dict[str, str]] = []
     rename_schemas, order_copies, sequence_rows = {}, {}, {}
+    change_rows, stripes = {}, {}
     for item in objects:
         key = str(item["key"])
         table = object_table(key)
@@ -1015,6 +1052,11 @@ def inspect_object_formats(
         if table == "append_rename" and re.fullmatch(r"schema-[0-9]+", basename):
             schema = json.loads(read_remote_object(runtime, warehouse_uri, key))
             rename_schemas[basename[7:]] = schema["fields"]
+        if table == "mixed_append" and basename.endswith(".orc"):
+            import pyarrow.orc as orc
+            data = orc.ORCFile(io.BytesIO(read_remote_object(runtime, warehouse_uri, key)))
+            stripes[basename] = {"stripes": data.nstripes, "rows": data.nrows}
+            inspected.append({"key": key, "kind": "orc-footer"})
         is_parquet = basename.endswith(".parquet")
         is_manifest = "/manifest/" in f"/{key}" and basename.startswith("manifest-")
         if not is_parquet and not is_manifest:
@@ -1029,6 +1071,9 @@ def inspect_object_formats(
                         row == {"id": 1, "amount": 10}
                         for row in data.read(columns=["id", "amount"]).to_pylist()
                     )
+                if table == "orders_change":
+                    change_rows[basename] = [(r["id"], r["amount"])
+                                             for r in data.read(columns=["id", "amount"]).to_pylist()]
                 if table == "pk_sequence":
                     sequence_rows[basename] = [
                         (row["seq"], row["value"])
@@ -1094,7 +1139,7 @@ def inspect_object_formats(
         },
         "inspected": inspected,
         "rename_schemas": rename_schemas, "order_copies": order_copies,
-        "sequence_rows": sequence_rows,
+        "sequence_rows": sequence_rows, "change_rows": change_rows, "orc": stripes,
     }
 
 

@@ -1,6 +1,6 @@
 # Paimon Connector
 
-静态 S3 Filesystem Catalog 支持列库、列表、查看字段和查询普通 Parquet 追加表。历史选择、系统表、主键表和写操作尚未开放。NovaRocks 使用 paimon-rust 0.6.0 候选源码。临时依赖见 ADR-0483，存储授权见 ADR-0484。
+静态 S3 Filesystem Catalog 支持列库、列表、查看字段和查询普通追加表和主键表的当前快照。历史选择、系统表和写操作尚未开放。NovaRocks 使用 paimon-rust 0.6.0 候选源码。临时依赖见 ADR-0483，存储授权见 ADR-0484。
 
 ## 静态配置
 
@@ -35,9 +35,18 @@ DESCRIBE paimon_prod.fixture.append_rename;
 
 外部写者须在查询与任务重试结束前保留 Schema、快照、清单和文件。NovaRocks 不写入租约或标签。Filesystem 通过受权位置与最早可读 Schema 的指纹识别对象，无法保证辨认同位置、同定义的重建。请避免在途复用路径。
 
-## 查询追加表
+## 查询当前快照
 
-表的全部字段须为 INT、BIGINT、DATE 或 STRING/VARCHAR。主键、删除向量、字段聚合、外部数据文件和非 Parquet 文件会触发拒绝。查询按字段 ID 绑定改名列。过滤、聚合、连接和全局 LIMIT 由执行引擎处理，当前版本仍读取完整逻辑行。
+SDK 按表定义、快照和文件信息选择解码与归并方式。NovaRocks 保留完整 Split 中的文件次序、删除向量空位和行范围。旧文件的字段按 ID 对应到当前定义。外部路径和未获准传输的选项会使查询失败。过滤、聚合、连接和全局 LIMIT 由执行引擎处理，当前版本仍读取完整逻辑行。
+
+| 范围 | 查询入口与限制 | 外部数据验收 |
+| --- | --- | --- |
+| 格式 | 按文件交给 SDK 处理 Parquet、ORC、Avro，允许混合格式 | 多条带和混合格式 NOT_RUN |
+| 主键 | 由 SDK 解析固定桶、动态桶、业务序列、删除向量及合并引擎 | 压实前后、跨文件更新及删除、first-row、partial-update、aggregation 均为 NOT_RUN |
+| 标量 | 布尔、有符号整数、浮点、精度至 38 的 Decimal、字符串、二进制、日期、无时区 TIMESTAMP(3/6) | 宿主检查类型、精度与可空性，历史文件端到端 NOT_RUN |
+| 暂不支持 | 嵌套列、带本地时区的时间戳、无法无损映射的类型 | 在建立列定义时拒绝 |
+
+表中的 NOT_RUN 表示尚未在外部数据上验证这些组合。SDK 接受相应选项时，仍须满足本表的类型和访问限制。
 
 ```sql
 SELECT id, amount
