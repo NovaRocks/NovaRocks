@@ -74,8 +74,11 @@ impl ConnectorReadError {
     pub fn into_compile(self) -> novarocks_sql::compiler::SqlCompileError {
         use novarocks_sql::compiler::SqlCompileError;
         if let Self::Connector { error, .. } = &self
-            && error.failure_fact().reason()
-                == novarocks_failure_types::connector_reason::PARTITION_FILTER_REQUIRED
+            && matches!(
+                error.failure_fact().reason(),
+                novarocks_failure_types::connector_reason::PARTITION_FILTER_REQUIRED
+                    | novarocks_failure_types::connector_reason::INVALID_COLUMN_PROPERTY
+            )
         {
             return SqlCompileError::CompilationSource(
                 self.into_original_cause().expect("connector source"),
