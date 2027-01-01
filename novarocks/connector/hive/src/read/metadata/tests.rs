@@ -63,6 +63,7 @@ fn worker(kind: MetadataTable, columns: Vec<FieldRead>) -> Table {
         id: [3; 16],
         metadata_kind: Some(kind),
         metadata: None,
+        file_domains: Default::default(),
         path_filter: None,
         directory: None,
         recursive: false,

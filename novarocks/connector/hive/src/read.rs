@@ -6,6 +6,7 @@ mod metadata;
 mod nested;
 pub(crate) mod pages;
 mod partition;
+mod predicate;
 mod scalar;
 mod splits;
 pub(crate) use splits::DirectoryCache;
@@ -96,6 +97,7 @@ pub(crate) struct Table {
     metadata: Option<Arc<metadata::Prepared>>,
     #[serde(skip)]
     path_filter: Option<PathFilter>,
+    file_domains: predicate::FileDomains,
     directory: Option<Directory>,
     recursive: bool,
     by_name: bool,
@@ -189,6 +191,7 @@ impl Table {
                 source: Some(source_name),
                 metadata_kind: Some(kind),
                 metadata: Some(Arc::new(prepared)),
+                file_domains: Default::default(),
                 path_filter: None,
                 directory: None,
                 partitions: None,
@@ -257,6 +260,7 @@ impl Table {
             source: Some(source_name),
             metadata_kind: None,
             metadata: None,
+            file_domains: Default::default(),
             path_filter: filter.map(|filter| PathFilter {
                 summary: filter.summary.clone(),
                 predicate: filter.split_predicate.clone(),
@@ -275,6 +279,7 @@ impl Table {
     fn project(&self, keys: &[Assignment<Key>], prune: bool) -> Result<Self, Error> {
         let mut out = self.clone();
         out.columns.clear();
+        out.file_domains = Default::default();
         if keys.len() == 1 && keys[0].column() == &Key(self.id, None) {
             return Ok(out);
         }
@@ -300,6 +305,9 @@ impl Table {
                 Vec::new()
             };
             out.columns.push(column);
+        }
+        if let Some(filter) = &self.path_filter {
+            out.file_domains = predicate::FileDomains::project(&out.columns, &filter.summary);
         }
         Ok(out)
     }

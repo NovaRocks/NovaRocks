@@ -8,6 +8,7 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
     let t = Table {
         metadata_kind: None,
         metadata: None,
+        file_domains: Default::default(),
         path_filter: None,
         id: [5; 16],
         source: Some(SchemaTableName::try_new("sales", "orders").unwrap()),
@@ -88,6 +89,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
     let t = Table {
         metadata_kind: None,
         metadata: None,
+        file_domains: Default::default(),
         path_filter: None,
         id,
         source: Some(SchemaTableName::try_new("sales", "orders").unwrap()),

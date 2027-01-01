@@ -348,6 +348,7 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
             Split::File(_) => return Err(invalid()),
         };
         let columns = table.columns.clone();
+        let predicates = table.file_domains.clone();
         let by_name = table.by_name;
         let zone = self.zone;
         let resources = self.resources.clone();
@@ -374,6 +375,8 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
             drop(filter);
             context.check_active()?;
             let Some(domains) = selected else { return };
+            let domains=predicates.intersect(split.id,domains)?;
+            if domains.is_none(){return;}
             let requested = Requested { columns: &columns, split, by_name, zone };
             let mut reader = Reader::open(
                 file, range, options, context, requested, domains, &resources,
