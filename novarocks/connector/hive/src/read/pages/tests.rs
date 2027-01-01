@@ -253,3 +253,37 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
     );
     assert_eq!(retained.load(Ordering::Acquire), 0);
 }
+
+#[test]
+fn exact_name_wins_and_missing_columns_retain_the_target_layout() {
+    let schema=SchemaDescriptor::new(Arc::new(parquet::schema::parser::parse_message_type(
+        "message orders {optional boolean AMOUNT; optional int32 other; optional int64 amount;}"
+    ).unwrap()));
+    let columns = [
+        FieldRead {
+            name: "amount".into(),
+            ordinal: 1,
+            ty: PhysicalType::File(Scalar::Bigint),
+        },
+        FieldRead {
+            name: "added".into(),
+            ordinal: 3,
+            ty: PhysicalType::File(Scalar::Decimal(8, 2)),
+        },
+    ];
+    let by_name = Projection::bind(&schema, requested(&columns)).unwrap();
+    assert_eq!(by_name.leaves, [2]);
+    assert!(matches!(
+        by_name.output[1],
+        Output::Missing(DataType::Decimal128(8, 2))
+    ));
+    let positional = Projection::bind(
+        &schema,
+        Requested {
+            by_name: false,
+            ..requested(&columns)
+        },
+    )
+    .unwrap();
+    assert_eq!(positional.leaves, [1]);
+}

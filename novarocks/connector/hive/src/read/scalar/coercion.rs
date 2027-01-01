@@ -68,8 +68,8 @@ pub(super) fn convert(value: Value<'_>, target: Scalar) -> Result<Option<Value<'
         (V::Text(s), Tinyint | Smallint | Integer | Bigint) => {
             numeric::parse_integer(&s, target).map(V::Int)
         }
-        (V::Text(s), Float) => s.trim().parse().ok().map(V::Real),
-        (V::Text(s), Double) => s.trim().parse().ok().map(V::Double),
+        (V::Text(s), Float) => novarocks_functions::parse_java_real(&s).map(V::Real),
+        (V::Text(s), Double) => novarocks_functions::parse_java_double(&s).map(V::Double),
         (V::Text(s), Date) => Some(V::Date(temporal::parse_date(&s)?)),
         (V::Text(s), Timestamp(p)) => temporal::parse_timestamp(&s, p)?.map(V::Time),
         (V::Time(t), Date) => Some(V::Date(temporal::day(t)?)),

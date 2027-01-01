@@ -91,8 +91,12 @@ impl Scalar {
             Self::Smallint => Value::SmallInt(raw.parse().map_err(|_| invalid_value())?),
             Self::Bigint => Value::BigInt(raw.parse().map_err(|_| invalid_value())?),
             Self::Integer => Value::Integer(raw.parse().map_err(|_| invalid_value())?),
-            Self::Float => Value::Real(raw.trim().parse().map_err(|_| invalid_value())?),
-            Self::Double => Value::Double(raw.trim().parse().map_err(|_| invalid_value())?),
+            Self::Float => {
+                Value::Real(novarocks_functions::parse_java_real(raw).ok_or_else(invalid_value)?)
+            }
+            Self::Double => Value::Double(
+                novarocks_functions::parse_java_double(raw).ok_or_else(invalid_value)?,
+            ),
             Self::Decimal(p, s) => Value::Decimal {
                 unscaled: exact_decimal(raw, p, s).ok_or_else(invalid_value)?,
                 precision: p,

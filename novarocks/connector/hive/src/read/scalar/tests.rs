@@ -100,3 +100,106 @@ fn intermediate_decimal_rounding_cannot_be_elided() {
     assert_eq!(numeric::coefficient(&[0, 0x80]).unwrap(), 128);
     assert!(numeric::coefficient(&[1; 17]).is_err());
 }
+
+#[test]
+fn non_orc_float_grammar_and_rounding_are_width_specific() {
+    for bad in ["inf", "nan", "1_000", "Infinityd", "\u{a0}2", ""] {
+        assert_eq!(convert(text(bad), Float).unwrap(), None);
+        assert_eq!(convert(text(bad), Double).unwrap(), None);
+    }
+    assert_eq!(
+        convert(text(" 0x1.8p1f "), Float).unwrap(),
+        Some(V::Real(3.0))
+    );
+    assert_eq!(
+        convert(text("+1.25d"), Double).unwrap(),
+        Some(V::Double(1.25))
+    );
+    assert_eq!(
+        convert(text("-Infinity"), Double).unwrap(),
+        Some(V::Double(f64::NEG_INFINITY))
+    );
+    assert!(matches!(convert(text("NaN"), Float).unwrap(), Some(V::Real(f)) if f.is_nan()));
+    // Just above a binary32 midpoint. Rounding to binary64 first loses the difference.
+    assert_eq!(
+        convert(text("1.000000059604644775390626"), Float).unwrap(),
+        Some(V::Real(f32::from_bits(0x3f800001)))
+    );
+}
+
+#[test]
+fn parquet_annotations_constrain_the_intermediate_type() {
+    use parquet::schema::{parser::parse_message_type, types::SchemaDescriptor};
+    let schema = SchemaDescriptor::new(Arc::new(
+        parse_message_type(
+            "message physical {
+            optional int32 posted (DATE);
+            optional int32 amount (DECIMAL(9,2));
+            optional int64 raw;
+            optional int64 event (TIMESTAMP(MICROS,true));
+            optional binary flag (UTF8);
+            optional int96 legacy;
+            optional fixed_len_byte_array(4) total (DECIMAL(9,0));
+        }",
+        )
+        .unwrap(),
+    ));
+    for (i, read) in [
+        (0, Date),
+        (1, Decimal(12, 1)),
+        (2, Bigint),
+        (3, Timestamp(9)),
+        (4, String),
+        (5, Timestamp(3)),
+        (6, Bigint),
+    ] {
+        Physical::bind(&schema.column(i), read).unwrap();
+    }
+    for (i, read) in [
+        (0, Integer),
+        (1, Bigint),
+        (2, Timestamp(9)),
+        (3, Date),
+        (4, Boolean),
+        (5, Bigint),
+    ] {
+        assert!(Physical::bind(&schema.column(i), read).is_err());
+    }
+    let amount = Physical::bind(&schema.column(1), Decimal(12, 1)).unwrap();
+    assert!(
+        amount
+            .decode(
+                &Raw::Int32(vec![1_000_000_000]),
+                0,
+                Decimal(12, 1),
+                Zone::UTC
+            )
+            .is_err()
+    );
+    let flag = Leaf::bind(&schema.column(4), String, Bigint).unwrap();
+    let column = ParquetLeafColumn {
+        values: Raw::Binary(vec!["1".into(), "invalid".into(), "3".into()]),
+        definitions: vec![1, 0, 1, 1],
+        repetitions: vec![],
+    };
+    let values = flag.array(&column, 4, Zone::UTC).unwrap();
+    assert_eq!(
+        values
+            .as_any()
+            .downcast_ref::<arrow_array::Int64Array>()
+            .unwrap(),
+        &arrow_array::Int64Array::from(vec![Some(1), None, None, Some(3)])
+    );
+    let binary = Raw::Binary(vec![vec![0xff].into()]);
+    assert!(
+        Physical::Bytes
+            .decode(&binary, 0, String, Zone::UTC)
+            .is_err()
+    );
+    assert_eq!(
+        Physical::Bytes
+            .decode(&binary, 0, Binary, Zone::UTC)
+            .unwrap(),
+        V::Binary(&[0xff])
+    );
+}

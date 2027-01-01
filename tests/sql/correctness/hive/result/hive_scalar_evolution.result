@@ -1,0 +1,21 @@
+-- query 1
+-- types	bigint	bigint	varchar(2)	timestamp(3)	date
+amount	units	label	event_at	added
+25	2	é山	2500-01-01 00:00:00.123	NULL
+7	3	NULL	NULL	NULL
+
+-- query 2
+-- types	bigint	bigint
+amount	units
+2	25
+3	7
+
+-- query 3
+-- types	timestamp(6)
+event_at
+2500-01-01 00:00:00.123456
+
+-- query 4
+-- types	bigint	timestamp(9)
+amount	event_at
+250	2500-01-01 00:00:00.123456000

@@ -246,6 +246,7 @@ Connector metadata planning, admission, and scan preparation
 
 - `system-scenario:connector/hive-file-discovery` · [definition](../system-test-runner/src/scenarios/hive_file_discovery.rs)
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
+- `system-scenario:connector/hive-temporal-files` · [definition](../system-test-runner/src/scenarios/hive_temporal_files.rs)
 - `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
 
 ### `catalog.publication`
@@ -421,6 +422,10 @@ Decimal precision, arithmetic, storage, and overflow behavior
 - `sql-case:decimal/test_decimal_to_double`
 - `sql-case:decimal/test_read_write_decimal256`
 - `sql-case:decimal/trino_decimal_operators`
+
+**System secondary**
+
+- `system-scenario:connector/hive-temporal-files` · [definition](../system-test-runner/src/scenarios/hive_temporal_files.rs)
 
 ### `dictionary`
 
@@ -1678,6 +1683,7 @@ Object-store access and object read, write, and delete behavior
 - `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
 - `system-scenario:connector/hive-split-pressure` · [definition](../system-test-runner/src/scenarios/hive_split_pressure.rs)
+- `system-scenario:connector/hive-temporal-files` · [definition](../system-test-runner/src/scenarios/hive_temporal_files.rs)
 - `system-scenario:connector/iceberg-file-generation` · [definition](../system-test-runner/src/scenarios/iceberg_file_generation.rs)
 - `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
@@ -2377,6 +2383,10 @@ Date and time functions, formatting, and boundary arithmetic
 - `sql-case:join/temporal_zoned_shuffle`
 - `sql-case:materialized-view/b8a_mv_definition_effects`
 
+**System secondary**
+
+- `system-scenario:connector/hive-temporal-files` · [definition](../system-test-runner/src/scenarios/hive_temporal_files.rs)
+
 ### `scan.parallelism`
 
 Data-split placement and scan producer execution across pipelines
@@ -2469,6 +2479,7 @@ SQL cast admission, value conversion, and row-level conversion errors
 - `sql-case:function/function_cast`
 - `sql-case:function/function_cast_string_to_datetime`
 - `sql-case:function/function_to_datetime`
+- `sql-case:hive/hive_scalar_evolution`
 - `sql-case:project/project_cast_decimal_empty_string_semantics`
 - `sql-case:project/project_cast_json_to_map`
 - `sql-case:project/project_cast_json_to_struct`
@@ -2477,6 +2488,10 @@ SQL cast admission, value conversion, and row-level conversion errors
 - `sql-case:project/project_cast_time_semantics`
 - `sql-case:project/project_cast_varchar_to_boolean_numeric_semantics`
 - `sql-case:project/trc_6b_cast_contexts`
+
+**System primary**
+
+- `system-scenario:connector/hive-temporal-files` · [definition](../system-test-runner/src/scenarios/hive_temporal_files.rs)
 
 ### `sql.prepared`
 

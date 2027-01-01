@@ -51,3 +51,6 @@ primary = "optimizer.predicate"
 
 [case_functions.hive_partition_projection]
 primary = "catalog.planning"
+
+[case_functions.hive_scalar_evolution]
+primary = "sql.cast"

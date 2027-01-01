@@ -180,6 +180,24 @@ impl FailureProjection for HivePartitionSchemaMismatch {
     }
 }
 
+/// Hive cannot change representations for historical date or timestamp values.
+pub const HIVE_INVALID_TIMESTAMP_COERCION: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(83).unwrap());
+
+#[derive(Debug)]
+pub struct HiveInvalidTimestampCoercion;
+impl std::fmt::Display for HiveInvalidTimestampCoercion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Coercion on historical dates is not supported")
+    }
+}
+impl std::error::Error for HiveInvalidTimestampCoercion {}
+impl FailureProjection for HiveInvalidTimestampCoercion {
+    fn failure_fact(&self) -> FailureFact {
+        FailureFact::new(FailureClass::Data, HIVE_INVALID_TIMESTAMP_COERCION)
+    }
+}
+
 /// A requested partition name was listed earlier but no longer resolves.
 pub const HIVE_PARTITION_DROPPED_DURING_QUERY: FailureReason =
     FailureReason::new(domain::CONNECTOR, NonZeroU16::new(80).unwrap());

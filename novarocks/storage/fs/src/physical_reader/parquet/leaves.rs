@@ -69,7 +69,6 @@ impl ParquetFooterRead {
                 .map(|&leaf| schema.get_column_root_idx(leaf))
                 .collect(),
         );
-        request.predicates = Arc::new([]);
         let plan = open.plan(&request, &footer)?;
         let groups = plan
             .groups
@@ -229,6 +228,16 @@ fn read_column(
         ByteArrayColumnReader(r) => read!(r, Binary),
         FixedLenByteArrayColumnReader(r) => read!(r, Fixed),
     };
+    // The decoder counts values only at the maximum definition level.
+    // A malformed level above that maximum must not index the dense values.
+    if definitions.iter().any(|&level| !(0..=def).contains(&level))
+        || repetitions.iter().any(|&level| !(0..=rep).contains(&level))
+    {
+        return Err(FileError::new(
+            FileErrorKind::Corrupt,
+            "Parquet level exceeds the column schema",
+        ));
+    }
     Ok(ParquetLeafColumn {
         values,
         definitions,

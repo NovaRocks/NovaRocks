@@ -1053,6 +1053,18 @@ FE 打开加密 PEM 私钥的口令。使用本机环境引用提供。
 
 目录权限默认 `allow-all`，也可选择 `read-only`、`system` 或 `file`。系统权限始终有效，当前只提供读取能力。各模式的检查见[访问控制](../security/access.md)。
 
+### `hive.parquet.use-column-names`
+
+<!-- doc:config catalog/*.properties -->
+
+默认 `true`，按名称匹配 Parquet 列。关闭后按原始顶层列位置读取，即使只查询一个列也保留其在表中的位置。列顺序不同可能改变结果，见[读取旧文件](catalogs.md#读取演进前的-parquet-文件)。
+
+### `hive.parquet.time-zone`
+
+<!-- doc:config catalog/*.properties -->
+
+默认使用各节点的本地时区。建议在所有角色显式指定同一时区，例如 `UTC` 或 `Asia/Shanghai`。仅影响 INT96 和按 UTC 调整的 INT64 时间戳。此项没有会话覆盖。
+
 ### `hive.timestamp-precision`
 
 <!-- doc:config catalog/*.properties -->

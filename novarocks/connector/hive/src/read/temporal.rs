@@ -108,11 +108,7 @@ fn modern(days: i32) -> Result<i32, Error> {
     // Hive's text and date coercers reject dates before 1900-01-01. Direct
     // reads and partition parsing are independent of this restriction.
     if days < -25_567 {
-        return Err(Error::new(
-            Kind::CorruptData,
-            "HIVE_INVALID_TIMESTAMP_COERCION: Coercion on historical dates is not supported",
-        )
-        .with_public_failure_detail());
+        return Err(Error::hive_invalid_timestamp_coercion());
     }
     Ok(days)
 }

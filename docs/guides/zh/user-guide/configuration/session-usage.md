@@ -648,6 +648,12 @@ SHOW SESSION LIKE 'lake.incremental_refresh_enabled';
 
 ## Hive 目录
 
+### `parquet_use_column_names`
+
+<!-- doc:session Hive -->
+
+默认沿用目录的 `hive.parquet.use-column-names`，未配置时为 `true`。`SET SESSION shop.parquet_use_column_names = false` 会让 shop 按顶层位置读 Parquet，文件列顺序改变时可能取到另一列。`RESET SESSION shop.parquet_use_column_names` 恢复目录设置。
+
 ### `timestamp_precision`
 
 <!-- doc:session Hive -->

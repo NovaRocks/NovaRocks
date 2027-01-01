@@ -28,6 +28,7 @@ under the License.
 ```properties
 connector.name=hive
 hive.metastore.uri=thrift://metastore.example:9083
+hive.parquet.time-zone=UTC
 ```
 
 如需选择另一套同名库表，在所有角色加上 `hive.metastore.thrift.catalog-name=sales_east`。如需固定 HMS 身份，可在协调器设置 `hive.metastore.username=${ENV:HMS_USER}`。它只影响协调器发送的 `set_ugi`。SQL 用户仍分别受系统访问规则约束。每个目录可以独立设置 [HMS 连接和目录权限](connector-keys.md#hive-目录)。
@@ -58,11 +59,17 @@ s3.aws-secret-key=${ENV:SHOP_SECRET_KEY}
 SELECT amount FROM shop.sales.flat_orders WHERE note IS NULL ORDER BY amount;
 ```
 
-当前只读取普通、非分桶的 Parquet 数据，文件列限 Hive BIGINT 和 STRING，按名称匹配文件中的同型列。目录顶层的可见非空文件都会参与读取，不要求扩展名。跳过以点或下划线开头的文件、零字节对象和下层目录。可见文件损坏会使查询失败。没有可读文件时 `count(*)` 返回零，列举失败则报错。
+当前可读取普通、非分桶的 Parquet 数据。支持布尔、整数、浮点、定点数、字符、二进制、日期和时间戳列。目录顶层的可见非空文件都会参与读取，不要求扩展名。跳过以点或下划线开头的文件、零字节对象和下层目录。可见文件损坏会使查询失败。没有可读文件时 `count(*)` 返回零，列举失败则报错。
+
+### 读取演进前的 Parquet 文件
+
+默认按名称匹配，先查同名列，再忽略大小写查找。假设表依次声明 `amount BIGINT` 和 `units BIGINT`，旧文件先写 `units=2`，再写 `amount=25`。读取金额会得到 25。对旧文件使用 `WITH SESSION shop.parquet_use_column_names=false` 会按位置取第一列，结果变成 2。只有文件顺序确实与表定义对应时才适合关闭按名读取。文件中缺失的列按表类型补 NULL。
+
+建议所有节点显式设置相同的 `hive.parquet.time-zone`。它用于 INT96 以及标记为已按 UTC 调整的 INT64 时间戳。未调整的 INT64 保留文件中的本地时间。`hive.timestamp-precision` 控制结果精度。例如使用 UTC 时，`2500-01-01 00:00:00.123456789` 按微秒读取为 `2500-01-01 00:00:00.123457`。
 
 ### 读取普通 HMS 分区
 
-支持普通内表和外表的 DATE、INT、BIGINT、STRING 分区键。查询可以用分区键等值条件减少需要读取的分区。例如，`orders` 的新分区为 Parquet，旧分区为 ORC，可以只读新分区。
+普通内表和外表支持标量分区键。时间戳键按毫秒解析，不跟随数据列精度。查询可以用分区键等值条件减少需要读取的分区。例如，`orders` 的新分区为 Parquet，旧分区为 ORC，可以只读新分区。
 
 ```sql
 SELECT ds, sum(amount)
@@ -73,7 +80,7 @@ GROUP BY ds;
 
 协调器从 HMS 获取原始分区名并按等值条件筛选，再取入选分区的详情。文件可以在其他桶中。请为相应位置分别授予列举和读取权限。不要把表根目录和分区名拼接成路径，也不要合并路径中的连续斜杠。
 
-入选分区必须使用受支持的 Parquet 格式，数据列定义与表一致。上例去掉条件会选中旧 ORC 分区，查询将失败。分区键按详情的值补入每个实际行，默认分区标记作为 NULL。两份原始分区名 `p=007`、`p=7` 在整数键上都可以命中 `p=7`，两份数据都参与计算。列举后分区消失、已派发的文件缺失或权限被拒绝都可能导致查询失败。
+入选分区必须使用受支持的 Parquet 格式。查询实际需要的列先按分区定义读文件，再转为当前表类型。例如旧分区的 INT 可以提升到 BIGINT。无法转换的必要列报 HIVE_PARTITION_SCHEMA_MISMATCH。上例去掉条件会选中旧 ORC 分区，查询将失败。分区键按详情的值补入每个实际行，默认分区标记作为 NULL。两份原始分区名 `p=007`、`p=7` 在整数键上都可以命中 `p=7`，两份数据都参与计算。列举后分区消失、已派发的文件缺失或权限被拒绝都可能导致查询失败。
 
 列出表名不代表可以扫描事务表、视图或其他格式的表。Hive 目录不开放写入。读取 Iceberg 表请按下节配置 Iceberg Connector。
 

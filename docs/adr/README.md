@@ -416,6 +416,7 @@ code-anchors:
 - [ADR-0492](ADR-0492-select-hive-files-before-emitting-parquet-ranges.md) — Hive 按实际目录筛选文件并逐次交付清单引用（active）
 - [ADR-0493](ADR-0493-poll-hive-partition-and-directory-loaders-together.md) — Hive 在同一来源中推进分区和目录（active）
 - [ADR-0494](ADR-0494-account-hive-file-descriptors-and-schedule-final-ranges.md) — Hive 按文件描述计缓冲并按最终范围调度（active）
+- [ADR-0495](ADR-0495-read-hive-scalars-before-partition-coercion.md) — Hive 先按文件和分区读取标量，再转换到表类型（active）
 - [ADR-0490](ADR-0490-select-hive-partitions-for-each-logical-scan.md) — Hive 在逻辑改写后按扫描选分区，按实际取出的详情执行限额（active）
 - [ADR-0489](ADR-0489-authorize-hive-columns-at-the-resolved-table.md) — Hive 如何区分来源表名、目标列和元数据关系的列权限（active）
 - [ADR-0482](ADR-0482-separate-hive-metastore-connection-failover-from-read-retries.md) — HMS 首轮怎样按实际地址准入、校验身份和换址，方法重试何时结束（active）
