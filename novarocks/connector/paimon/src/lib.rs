@@ -23,7 +23,7 @@ pub mod access;
 mod catalog;
 pub mod domain;
 mod file_io;
-pub mod options;
+mod options;
 mod pages;
 mod read;
 mod read_compiler;
