@@ -122,7 +122,14 @@ def check_disk_choice(config, oss, opening, size, disk_id):
             actual = (dev_disk.original(config, oss, opening) or {}).get('disk_id')
         if disk_id != actual:
             raise ValueError('requested work disk differs from the original task')
-    if size is not None and ('handoff_from' in opening or size != opening.get('data_disk_size_gib')):
+    if size is None:
+        return
+    if 'handoff_from' in opening:
+        raise ValueError('an inherited disk has no creation size')
+    # Size selects a new disk. It cannot resize or reject an existing work disk.
+    if 'disk_owner' in opening and dev_disk.original(config, oss, opening):
+        return
+    if size != opening.get('data_disk_size_gib'):
         raise ValueError('requested data disk size differs from the original attempt; use a new task or close this attempt')
 
 
@@ -579,7 +586,10 @@ def allocate(config, ecs, oss, opening, timeline, now, sleep):
         receipt = {'instance_id': identifier, 'disks': disks, 'disk_id': disk_id}
         if bound:
             receipt['binding_sha256'] = image_binding.digest(bound)
-        oss.put(root + '/running-disks.json', encode(receipt), write_once=True)
+        key = root + '/running-disks.json'
+        first = optional(oss, key) or elect(oss, key, receipt)
+        if dev_disk.attachment_identity(first) != dev_disk.attachment_identity(receipt):
+            raise ValueError('disk attachment differs from the original running instance')
     elif bound or 'work_disk' in opening:
         if bound and instance.get('InstanceType') != bound['instance_type']:
             raise ValueError('actual instance type differs from its qualified numeric hardware template')

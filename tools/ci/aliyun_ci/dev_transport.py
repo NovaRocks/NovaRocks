@@ -172,7 +172,10 @@ def guest_connection(factory, config, ecs, opening, instance, directory, timelin
             record = guest.storage['layout']
             identity = {k: record[k] for k in ('disk_id', 'uuid', 'label', 'size_gib', 'user', 'home', 'uid', 'gid', 'root', 'bindings')}
             if (record['format_state'] != 'formatted' or identity['disk_id'] != disk['disk_id']
-                    or identity['uuid'] != disk['request']['uuid'] or cloud.elect(oss, volume_key, identity) != identity):
+                    or identity['uuid'] != disk['request']['uuid']):
+                raise ValueError('mounted filesystem differs from original work disk')
+            original = volume if volume is not None else cloud.elect(oss, volume_key, identity)
+            if dict(original, size_gib=None) != dict(identity, size_gib=None):
                 raise ValueError('mounted filesystem differs from original work disk')
             observation = cloud.attempt_root(config, opening) + '/storage/' + timeline.observer + '.json'
             cloud.elect(oss, observation, guest.storage)
