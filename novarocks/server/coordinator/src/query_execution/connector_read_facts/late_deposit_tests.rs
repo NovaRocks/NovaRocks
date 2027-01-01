@@ -964,6 +964,7 @@ fn original_connector_completion_fixture(
             ConnectorRelationNeed {
                 id: need.id(),
                 request: RelationRequest::Base {
+                    discrete_predicates: false,
                     read: Box::new(need.clone()),
                     estimate: RelationEstimate::default(),
                 },

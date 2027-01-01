@@ -164,6 +164,7 @@ impl Batch {
         )
         .map_err(|e| SqlCompileError::Compilation(e.to_string()))?;
         self.issue(RelationRequest::Base {
+            discrete_predicates: false,
             read: Box::new(read),
             estimate,
         })?;

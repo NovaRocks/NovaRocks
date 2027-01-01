@@ -225,7 +225,9 @@ impl CoordinatorConnectorReadFacts {
                 return Err("connector relation planning closed".into());
             }
             let result = match &need.request {
-                RelationRequest::Base { read, estimate } => Some(self.base(read, estimate).await?),
+                RelationRequest::Base { read, estimate, .. } => {
+                    Some(self.base(read, estimate).await?)
+                }
                 RelationRequest::Apply { inputs, proposal } => {
                     let available = inputs
                         .iter()

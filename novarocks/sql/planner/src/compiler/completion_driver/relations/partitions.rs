@@ -21,11 +21,14 @@ impl Batch {
         arena: &ScalarArena,
         common: &FinalPlanCommon,
         policy: DecimalOverflowPolicy,
+        parent_eligible: bool,
         control: &SqlCompileControl,
     ) -> ResultOf<()> {
         control.check()?;
+        let eligible = common.session.optimizer_settings.metadata_queries_enabled()
+            && metadata::eligible(&node.op, parent_eligible, arena);
         for child in &mut node.children {
-            self.partitions(child, arena, common, policy, control)?;
+            self.partitions(child, arena, common, policy, eligible, control)?;
         }
         let Op::LogicalScan(scan) = &mut node.op else {
             return Ok(());
@@ -125,6 +128,7 @@ impl Batch {
             split_predicate,
         });
         self.issue(RelationRequest::Base {
+            discrete_predicates: eligible && !read.columns().is_empty(),
             read: Box::new(read),
             estimate: RelationEstimate::default(),
         })?;

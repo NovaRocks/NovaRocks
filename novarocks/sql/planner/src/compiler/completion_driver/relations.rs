@@ -30,6 +30,7 @@ use novarocks_scalar_types::FunctionValueType;
 
 mod expressions;
 mod logical;
+mod metadata;
 mod partitions;
 mod physical;
 
@@ -258,7 +259,7 @@ pub(super) fn begin(
         next,
         ..Default::default()
     };
-    batch.partitions(&mut plan.expr, &plan.arena, &common, policy, control)?;
+    batch.partitions(&mut plan.expr, &plan.arena, &common, policy, false, control)?;
     if allow_relations {
         batch.logical(&plan.expr, &plan, &mut Vec::new(), control)?;
     }

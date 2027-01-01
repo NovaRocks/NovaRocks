@@ -837,6 +837,8 @@ impl fmt::Debug for ConnectorReadPredicateNeed {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RelationRequest {
     Base {
+        /// Request complete fixed tuples for an eligible aggregation only.
+        discrete_predicates: bool,
         read: Box<ConnectorReadNeed>,
         estimate: novarocks_connector_types::relation::RelationEstimate,
     },
