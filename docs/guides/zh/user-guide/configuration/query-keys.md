@@ -157,6 +157,14 @@ FE 已完成查询的历史目标数量。和最小寿命一起生效，不能�
 
 `config.properties` · FE、BE · 布尔 · 默认值为 `true`。示例为 `distributed-sort=false`。
 
+### `query.execution-policy`
+
+<!-- doc:config config.properties -->
+
+新会话的 [`execution_policy`](session-usage.md#execution_policy) 默认值。改后用新连接的 SHOW SESSION 核对。
+
+`config.properties` · FE · `phased` 或 `all-at-once` · 默认值为 `phased`。示例为 `query.execution-policy=all-at-once`。
+
 ### `enable-dynamic-filtering`
 
 <!-- doc:config config.properties -->

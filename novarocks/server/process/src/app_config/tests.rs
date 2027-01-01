@@ -102,11 +102,6 @@ fn exchange_unit_bound_refuses_a_request_limit_that_cannot_hold_the_envelope() {
 fn query_control_config_defaults_are_fixed() {
     let runtime = RuntimeConfig::default();
 
-    assert_eq!(
-        runtime.connector_split_initial_dynamic_filter_wait_cap_ms,
-        None
-    );
-
     assert_eq!(runtime.catalog_prune_interval_ms, 30_000);
     assert_eq!(runtime.catalog_prune_rpc_timeout_ms, 5_000);
     assert_eq!(runtime.catalog_prune_max_inflight, 16);

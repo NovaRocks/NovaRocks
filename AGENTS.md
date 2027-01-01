@@ -595,6 +595,9 @@ SQL client
   [ADR-0391](docs/adr/ADR-0391-derive-runtime-filter-completion-from-join-distribution.md)。
   普通 Join 的 Driver 跨批收集完整分区。Worker 在 `runtime_filter/domain/session/membership.rs` 按分区和原 Task 锁外取并。
   广播副本只向远端交付可用产物。FE 首批等待与 Split 读取共用同一份投影，见 [ADR-0426](docs/adr/ADR-0426-collect-join-membership-by-task.md)。
+  只有 FE 为可选过滤等待，且只等来源能用的列。BE 按批读取最新的完整结果。`novarocks/coordination/host/src/split/supply.rs`
+  推进首等，并按 `phased` 推迟探测侧取 Split，见 [ADR-0481](docs/adr/ADR-0481-wait-for-runtime-filters-once-before-the-first-split.md)
+  和 [ADR-0480](docs/adr/ADR-0480-order-scans-by-withholding-their-splits.md)。各扫描的等待由同目录 `split/observation.rs` 记录，供查询详情和 EXPLAIN ANALYZE 读取。
   每条广播成员通道只选一个本地生产 Task 向 FE 反馈。Worker 按通道保留，FE 按原 Task 整份读取和确认，见 [ADR-0415](docs/adr/ADR-0415-deliver-runtime-filter-feedback-by-original-task.md)。
   `compiled_scan_binding.rs`、`compiled_writer_binding.rs` 和 `compiled_runtime_filter.rs`
   分别承接这些角色本地投影；`type_decode.rs` 是 RF 等消费者共用的类型解码 owner。
@@ -1754,8 +1757,8 @@ the guide differ.
   `novarocks/sql/planner/src/optimizer/**` and `novarocks/sql/planner/src/planner/**`.
   完成物理计划的 C/B 等待图、输入消费分类与 SCC 的单一作者是
   `novarocks/execution/physical-plan/src/wait_graph.rs`；SQL 原 `distributed/build/wait_graph.rs`
-  保留 facade，`contract_lowering.rs` 在冻结前解除可选 RF 等待或准确拒绝必需数据环。
-  FrozenPlan 验证使用同一作者重新核对实际 activation，不静默解除等待；观察式入口的图阶段
+  保留 facade，`contract_lowering.rs` 在冻结前确定 CTE 留存，并准确拒绝必需数据环。可选过滤的 FE 首等与 `phased` 的
+  扫描次序由 FE 在同一张图上逐组试加，成环的组撤回。FrozenPlan 验证使用同一作者重新核对；观察式入口的图阶段
   沿原调用者 checkpoint，不能回落到 plain 验证或宣称其他 legacy 验证遍历也已受控。
 - **表达式单元契约/编译**：先读
   [ADR-0238](docs/adr/ADR-0238-self-contained-expression-units-and-explicit-environments.md)，

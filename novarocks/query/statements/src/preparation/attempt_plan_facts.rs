@@ -113,6 +113,8 @@ pub struct AttemptScanFacts {
     pub dynamic_filters: Vec<(u32, ConnectorReadColumnHandle)>,
     pub constraint: ConnectorReadConstraint,
     pub split_samples: Box<[f64]>,
+    /// See [`super::package_reads::FrozenReadEncoding::session`].
+    pub session: novarocks_connector_api::connector::read_stack::ConnectorSession,
 }
 
 /// One exchange edge, as the pieces that place and connect tasks read it.

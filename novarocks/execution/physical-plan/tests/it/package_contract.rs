@@ -22,8 +22,8 @@ use novarocks_connector_types::{
 };
 use novarocks_expression_types::{ExprKind, MissingLegacyBindingMetadata};
 use novarocks_physical_plan::testkit::package::{
-    Control, ParameterClaimSpec, candidate_fixture_unit, frozen_scan, package_admission,
-    package_input, parameter_fragment_with_claims, parameter_unit, public_read,
+    Control, ParameterClaimSpec, candidate_fixture_unit, frozen_key_scan, frozen_scan,
+    package_admission, package_input, parameter_fragment_with_claims, parameter_unit, public_read,
 };
 use novarocks_physical_plan::testkit::plan::{
     connector_binding, dop, encoded, finish_scan_relation, literal_fragment, metadata_relation, ty,
@@ -398,9 +398,21 @@ fn result_facts_are_checked_at_the_local_boundary() {
 fn package_refuses_duplicate_runtime_filter_binding_ids() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let plan = novarocks_physical_plan::testkit::runtime_filter_binding::numbered_plan();
-    let fragment = plan.fragments()[&FragmentId::new(412)].clone();
+    use novarocks_physical_plan::testkit::runtime_filter_binding::{
+        BROADCAST_FILTER, BROADCAST_FRAGMENT, numbered_plan, scan_node,
+    };
+    let plan = numbered_plan();
+    let fragment = plan.fragments()[&FragmentId::new(BROADCAST_FRAGMENT)].clone();
     let mut input = package_input(fragment.clone(), &mut fixture_constants);
+    let scan = scan_node(&fragment);
+    input.scans.insert(
+        scan,
+        frozen_key_scan(
+            &fragment,
+            scan,
+            &[(RuntimeFilterId::new(BROADCAST_FILTER), 0)],
+        ),
+    );
     input.cuts = fragment_cuts(&plan, fragment.id()).unwrap();
     let mut constant_work =
         novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)

@@ -48,10 +48,11 @@ use file_selector::FileSelector;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use crate::catalog_config::IcebergCatalogSessionConfig;
 use crate::change_planning::SourceSchema;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use novarocks_connector_api::connector::read_stack::adapter::{
     TypedConnectorReadColumnBinding, TypedConnectorReadFilterApplication,
@@ -65,7 +66,8 @@ use novarocks_connector_api::connector::read_stack::{
     ConnectorReadAttemptAccessSource, ConnectorReadAttemptRuntime, ConnectorReadPublicSchema,
     ConnectorReadRequestControl, ConnectorReadRequestControlFactory, ConnectorReadTableHandle,
     ConnectorSession, ConnectorSplitBatch, ConnectorSplitEnumerator, ConnectorTableHandle as _,
-    DynamicFilterSnapshot, OrderedAssignments, SchemaTableName, SystemTableUnitHint,
+    DynamicFilterSnapshot, DynamicFilterTargets, OrderedAssignments, SchemaTableName,
+    SystemTableUnitHint,
 };
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorRequestContext, MvExactPartitionTransform,
@@ -2840,6 +2842,25 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorRead
     }
 }
 
+/// The dynamic filters that can narrow one table scan, with the wait that its
+/// catalog and session give them.
+fn dynamic_filter_targets(
+    catalog: &IcebergCatalogSessionConfig,
+    session: &ConnectorSession,
+    handle: &IcebergTableHandle,
+    schema: &Schema,
+    offered: &BTreeSet<IcebergColumnHandle>,
+) -> Result<DynamicFilterTargets<IcebergColumnHandle>, ConnectorError> {
+    let columns = file_selector::prunable_columns(handle, schema, offered)?;
+    if columns.is_empty() {
+        return Ok(DynamicFilterTargets::none());
+    }
+    Ok(DynamicFilterTargets {
+        columns,
+        wait: catalog.effective_dynamic_filtering_wait(session)?,
+    })
+}
+
 /// Preserve the original no-read case before starting a fresh observation.
 /// Only an exact successful None predicate proves emptiness; neither a policy
 /// label nor an unavailable observation is a substitute for that proof.
@@ -2877,20 +2898,14 @@ fn known_empty_prepared_table_source(
     if !predicate.is_none() {
         return Ok(None);
     }
-    let wait = if request.dynamic_filter_columns.is_empty() {
-        std::time::Duration::ZERO
-    } else {
-        std::time::Duration::from_secs(1)
-    };
-    Ok(Some(Box::new(
-        IcebergRuntimeSplitSource::new(IcebergSplitEnumerator::try_new(
+    Ok(Some(Box::new(IcebergRuntimeSplitSource::new(
+        IcebergSplitEnumerator::try_new(
             &enumeration,
             Vec::new(),
             options,
             false, // A known-empty scan cannot emit a split.
-        )?)
-        .with_initial_dynamic_filter_wait(wait),
-    )))
+        )?,
+    ))))
 }
 
 mod worker_files;
@@ -2931,7 +2946,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSpli
 
     fn get_splits<'a>(
         &'a self,
-        _session: &'a ConnectorSession,
+        session: &'a ConnectorSession,
         table: &'a Self::Table,
         columns: &'a [Assignment<IcebergColumnHandle>],
         dynamic_filter_columns: &'a BTreeSet<IcebergColumnHandle>,
@@ -2940,11 +2955,22 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSpli
         'a,
         Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError>,
     > {
-        Box::pin(self.open_runtime_splits(table, columns, dynamic_filter_columns, constraint))
+        Box::pin(self.open_runtime_splits(
+            session,
+            table,
+            columns,
+            dynamic_filter_columns,
+            constraint,
+        ))
     }
 }
 
 impl IcebergTypedBoundary {
+    /// The session defaults of this source's own catalog.
+    fn catalog_session_config(&self) -> &IcebergCatalogSessionConfig {
+        &self.runtime.control_state().configuration().session
+    }
+
     fn open_table_splits(
         self: Arc<Self>,
         request: novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitOpenRequest<Self>,
@@ -2998,6 +3024,7 @@ impl IcebergTypedBoundary {
         let Some(receipt) = receipt else {
             return Ok(Box::pin(async move {
                 self.open_runtime_splits(
+                    &request.session,
                     &request.table,
                     &request.columns,
                     &request.dynamic_filter_columns,
@@ -3069,6 +3096,7 @@ impl IcebergTypedBoundary {
 
     async fn open_runtime_splits(
         &self,
+        session: &ConnectorSession,
         table: &crate::typed_read::IcebergRuntimeRelation,
         columns: &[Assignment<IcebergColumnHandle>],
         dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
@@ -3094,11 +3122,14 @@ impl IcebergTypedBoundary {
                         .apply_projection(&OrderedAssignments::try_new(columns.to_vec())?)?
                         .into_handle()
                 };
-                let initial_dynamic_filter_wait = if dynamic_filter_columns.is_empty() {
-                    Duration::ZERO
-                } else {
-                    Duration::from_secs(1)
-                };
+                let schema = Arc::new(handle.parse_table_schema()?);
+                let targets = dynamic_filter_targets(
+                    self.catalog_session_config(),
+                    session,
+                    handle,
+                    &schema,
+                    dynamic_filter_columns,
+                )?;
                 let planned = match handle.snapshot_id() {
                     None => Vec::new(),
                     // These reads need every file before their first split.
@@ -3109,7 +3140,7 @@ impl IcebergTypedBoundary {
                             handle,
                             snapshot_id,
                             constraint,
-                            dynamic_filter_columns,
+                            &targets.columns,
                         )
                         .await?
                     }
@@ -3118,9 +3149,9 @@ impl IcebergTypedBoundary {
                             .manifest_split_source(
                                 handle,
                                 &enumeration_handle,
+                                schema,
                                 constraint,
-                                dynamic_filter_columns,
-                                initial_dynamic_filter_wait,
+                                targets.clone(),
                             )
                             .await?;
                         if let Some(source) = source {
@@ -3129,14 +3160,25 @@ impl IcebergTypedBoundary {
                         Vec::new()
                     }
                 };
+                // A filter cannot narrow a scan that has no files.
+                let targets = if planned.is_empty() {
+                    DynamicFilterTargets::none()
+                } else {
+                    // The first batch charges its projections synchronously.
+                    if let Some(context) = &self.request_context {
+                        context.prepare_metadata_backing().await?;
+                    }
+                    targets
+                };
+                let splits = IcebergSplitEnumerator::try_new(
+                    &enumeration_handle,
+                    planned,
+                    self.split_enumerator_options,
+                    self.disk_enabled(),
+                )?
+                .charged_to(self.request_context.as_ref());
                 Ok(Box::new(
-                    IcebergRuntimeSplitSource::new(IcebergSplitEnumerator::try_new(
-                        &enumeration_handle,
-                        planned,
-                        self.split_enumerator_options,
-                        self.disk_enabled(),
-                    )?)
-                    .with_initial_dynamic_filter_wait(initial_dynamic_filter_wait),
+                    IcebergRuntimeSplitSource::new(splits).with_dynamic_filter_targets(targets),
                 ))
             }
             crate::typed_read::IcebergRuntimeRelation::TableFunction(_) => Err(unsupported(
@@ -3214,20 +3256,28 @@ impl IcebergTypedBoundary {
                         .apply_projection(&OrderedAssignments::try_new(request.columns)?)?
                         .into_handle()
                 };
-                let wait = if request.dynamic_filter_columns.is_empty() {
-                    std::time::Duration::ZERO
+                let targets = if files.is_empty() {
+                    DynamicFilterTargets::none()
                 } else {
-                    std::time::Duration::from_secs(1)
+                    dynamic_filter_targets(
+                        self.catalog_session_config(),
+                        &request.session,
+                        handle,
+                        &handle.parse_table_schema()?,
+                        &request.dynamic_filter_columns,
+                    )?
                 };
+                let splits = IcebergSplitEnumerator::for_prepared_source(
+                    &enumeration_handle,
+                    files,
+                    self.split_enumerator_options,
+                    self.disk_enabled(),
+                )?
+                .charged_to(self.request_context.as_ref());
                 Ok(Box::new(
-                    IcebergRuntimeSplitSource::new(IcebergSplitEnumerator::for_prepared_source(
-                        &enumeration_handle,
-                        files,
-                        self.split_enumerator_options,
-                        self.disk_enabled(),
-                    )?)
-                    .with_initial_dynamic_filter_wait(wait)
-                    .with_source_retention([None, Some(retention)]),
+                    IcebergRuntimeSplitSource::new(splits)
+                        .with_dynamic_filter_targets(targets)
+                        .with_source_retention([None, Some(retention)]),
                 ))
             }
             _ => Err(invalid("prepared source has an unsupported relation kind")),
@@ -3248,14 +3298,14 @@ impl IcebergTypedBoundary {
         &self,
         handle: &IcebergTableHandle,
         enumeration_handle: &IcebergTableHandle,
+        schema: Arc<Schema>,
         constraint: &Constraint<IcebergColumnHandle>,
-        dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
-        initial_dynamic_filter_wait: Duration,
+        dynamic_filter_targets: DynamicFilterTargets<IcebergColumnHandle>,
     ) -> Result<Option<ManifestSplitSource>, ConnectorError> {
-        let schema = Arc::new(handle.parse_table_schema()?);
         let predicate = handle.split_pruning_predicate(constraint.summary(), Some(&schema))?;
         let cutter = SplitCutter::try_new(
             enumeration_handle,
+            Arc::clone(&schema),
             self.split_enumerator_options,
             self.disk_enabled(),
         )?;
@@ -3293,13 +3343,12 @@ impl IcebergTypedBoundary {
             selection: FileSelection {
                 handle: handle.clone(),
                 schema,
-                dynamic_filter_columns: dynamic_filter_columns.clone(),
+                dynamic_filter_targets,
             },
             cutter,
             context,
             runtime: self.runtime.resources().catalog_runtime().clone(),
             jobs: self.runtime.scan_manifest_jobs().cloned(),
-            initial_dynamic_filter_wait,
         })
         .map(Some)
     }
@@ -3414,14 +3463,9 @@ impl IcebergTypedBoundary {
             );
         }
         let predicate = handle.split_pruning_predicate(constraint.summary(), Some(&schema))?;
-        let version = match handle.format_version() {
-            1 => FormatVersion::V1,
-            2 => FormatVersion::V2,
-            _ => FormatVersion::V3,
-        };
         let mut projections = PartitionProjections::new(
             Arc::clone(&schema),
-            version,
+            handle.table_format(),
             Arc::new(predicate),
             ScanBacking::new(None),
         );
@@ -3482,14 +3526,8 @@ impl IcebergTypedBoundary {
             let partition_spec = match (read_file.partition_spec_id, projections.as_mut()) {
                 (None, _) => None,
                 (Some(spec_id), Some((projections, domain))) => {
-                    let spec = projections.for_files(spec_id, || {
-                        let spec = handle.parse_partition_spec(spec_id)?;
-                        let partition_type = domain
-                            .endpoint()
-                            .partition_type(spec_id)
-                            .map_err(|error| corrupt(error.to_string()))?;
-                        Ok((spec, partition_type))
-                    })?;
+                    let spec = projections
+                        .for_files(spec_id, || handle.resolve_partition_spec(domain, spec_id))?;
                     projection = Some(spec);
                     Some(spec.spec())
                 }
@@ -3525,7 +3563,7 @@ impl IcebergTypedBoundary {
 struct IcebergRuntimeSplitSource<S> {
     inner: S,
     closed: bool,
-    initial_dynamic_filter_wait: std::time::Duration,
+    dynamic_filter_targets: DynamicFilterTargets<IcebergColumnHandle>,
     _source_retention:
         [Option<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>; 2],
 }
@@ -3535,7 +3573,7 @@ impl<S> IcebergRuntimeSplitSource<S> {
         Self {
             inner,
             closed: false,
-            initial_dynamic_filter_wait: std::time::Duration::ZERO,
+            dynamic_filter_targets: DynamicFilterTargets::none(),
             _source_retention: [None, None],
         }
     }
@@ -3548,8 +3586,11 @@ impl<S> IcebergRuntimeSplitSource<S> {
         self
     }
 
-    fn with_initial_dynamic_filter_wait(mut self, wait: std::time::Duration) -> Self {
-        self.initial_dynamic_filter_wait = wait;
+    fn with_dynamic_filter_targets(
+        mut self,
+        targets: DynamicFilterTargets<IcebergColumnHandle>,
+    ) -> Self {
+        self.dynamic_filter_targets = targets;
         self
     }
 }
@@ -3565,8 +3606,8 @@ where
         self.inner.profile_snapshot()
     }
 
-    fn initial_dynamic_filter_wait_request(&self) -> std::time::Duration {
-        self.initial_dynamic_filter_wait
+    fn dynamic_filter_targets(&self) -> DynamicFilterTargets<IcebergColumnHandle> {
+        self.dynamic_filter_targets.clone()
     }
 
     fn next_batch(

@@ -22,7 +22,7 @@
 
 use crate::RuntimeFilterContractError;
 use crate::runtime_filter::observation::{
-    RuntimeFilterChannelTerminal, RuntimeFilterConsumerOutcome, RuntimeFilterObservationSnapshot,
+    RuntimeFilterChannelTerminal, RuntimeFilterObservationSnapshot,
 };
 use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionV1;
 use tracing::warn;
@@ -132,24 +132,10 @@ fn terminal_profile_contribution(
                 Some(novarocks_execution::runtime_filter::LiveTerminal::Cancelled) => {
                     wire::QueryTerminalRuntimeFilterSubscriptionTerminalV1::Cancelled
                 }
-                None => match consumer.outcome() {
-                    None => wire::QueryTerminalRuntimeFilterSubscriptionTerminalV1::Pending,
-                    Some(RuntimeFilterConsumerOutcome::Acquired) => {
-                        wire::QueryTerminalRuntimeFilterSubscriptionTerminalV1::Acquired
-                    }
-                    Some(RuntimeFilterConsumerOutcome::TimedOut) => {
-                        wire::QueryTerminalRuntimeFilterSubscriptionTerminalV1::TimedOut
-                    }
-                    Some(RuntimeFilterConsumerOutcome::Unavailable(_)) => {
-                        wire::QueryTerminalRuntimeFilterSubscriptionTerminalV1::Unavailable
-                    }
-                    Some(RuntimeFilterConsumerOutcome::Unsupported(_)) => {
-                        wire::QueryTerminalRuntimeFilterSubscriptionTerminalV1::Unsupported
-                    }
-                    Some(RuntimeFilterConsumerOutcome::Cancelled) => {
-                        wire::QueryTerminalRuntimeFilterSubscriptionTerminalV1::Cancelled
-                    }
-                },
+                None if consumer.acquired() => {
+                    wire::QueryTerminalRuntimeFilterSubscriptionTerminalV1::Acquired
+                }
+                None => wire::QueryTerminalRuntimeFilterSubscriptionTerminalV1::Pending,
             };
             let channel = identity.channel();
             let fragment = identity.task_key();

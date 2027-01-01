@@ -742,11 +742,6 @@ pub(crate) fn compose_coordinator_role_config(
         optimized: runtime_config.optimized_local_scheduling,
         preferred_count: runtime_config.cache_preferred_hosts_count,
     })
-    .with_connector_split_initial_dynamic_filter_wait_cap(
-        runtime_config
-            .connector_split_initial_dynamic_filter_wait_cap_ms
-            .map(Duration::from_millis),
-    )
     .with_catalog_materialization_config(
         novarocks_catalog::CatalogMaterializationConfig::try_new(
             Duration::from_millis(runtime_config.catalog_materialization_attempt_timeout_ms),
@@ -980,9 +975,6 @@ fn backend_execution_runtime_config(config: &NovaRocksConfig) -> ExecutionRuntim
             operators: runtime.task_per_operator_cpu_timer_enabled,
         },
         local_exchange_buffer_bytes: runtime.local_exchange_buffer_bytes,
-        runtime_filter_scan_wait_time_ms_override: runtime
-            .runtime_filter_scan_wait_time_ms_override,
-        runtime_filter_wait_timeout_ms_override: runtime.runtime_filter_wait_timeout_ms_override,
         sink_io_worker_threads: runtime.execution_services.actual_sink_io_worker_threads(),
         sink_io_max_blocking_threads: runtime
             .execution_services

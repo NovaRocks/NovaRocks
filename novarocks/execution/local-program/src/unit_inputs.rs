@@ -193,7 +193,6 @@ pub(crate) fn validate<E>(
                 right_layout,
                 join_scope_layout,
                 runtime_filters,
-                runtime_filter_consumers,
                 ..
             } => {
                 // Physical ports keep their source numbering when the compiler
@@ -212,9 +211,6 @@ pub(crate) fn validate<E>(
                 }
                 for filter in runtime_filters {
                     validation.root_in(filter.expr_id, Input::Layout(right_layout), Role::Build)?;
-                }
-                for filter in runtime_filter_consumers {
-                    validation.root_in(filter.expr_id, Input::Layout(left_layout), Role::Probe)?;
                 }
             }
             ProgramNodeKind::NestedLoopJoin {
@@ -276,7 +272,6 @@ pub(crate) fn validate<E>(
                     | ProgramNodeKind::RowNumber { input, .. }
                     | ProgramNodeKind::LocalExchange { input, .. }
                     | ProgramNodeKind::Analytic { input, .. }
-                    | ProgramNodeKind::RuntimeFilterConsumer { input, .. }
                     | ProgramNodeKind::TableWriter { input, .. } => Input::Layout(
                         nodes
                             .get(input.index())

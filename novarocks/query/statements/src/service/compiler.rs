@@ -24,6 +24,7 @@ use crate::api::StatementBackendHealthFailure;
 use crate::completion::PreparedQueryOperation;
 pub use crate::planning_cpu::{CoordinatorQueryCompilerError, CoordinatorQueryPurpose};
 use crate::preparation::package_freeze::CompiledPackageCarrier;
+use crate::preparation::physical_encoding::StatementEncoding;
 use crate::preparation::planning::sql_compile_control_from_execution;
 use crate::preparation::request::connector_request_context_for_execution;
 use crate::read_catalog::{OriginalCatalog, ReadCatalog, ReadRequests};

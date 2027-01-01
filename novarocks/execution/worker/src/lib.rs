@@ -80,7 +80,6 @@ pub mod root_result_channel;
 pub mod root_result_writer;
 pub mod root_statistics_codec;
 pub mod root_write_commit_codec;
-pub mod runtime_filter_connector_scan;
 pub mod runtime_filter_feedback;
 pub mod runtime_filter_ingress;
 pub mod runtime_filter_install;
@@ -120,7 +119,6 @@ static TEST_ALLOCATOR: novarocks_memory::attribution::AttributingAllocator<std::
 pub mod connector_batch_transform;
 pub mod connector_page_source;
 mod connector_preparation_flow;
-pub mod connector_scan_filter;
 mod connector_scan_runtime;
 pub mod connector_scan_source;
 pub mod connector_write_runtime;
@@ -133,7 +131,6 @@ pub mod runtime_filter {
     pub mod artifact;
     pub mod artifact_query;
     pub mod codec;
-    pub mod connector_scan;
     pub mod domain;
     pub mod execution_session;
     pub mod fixture;
@@ -146,7 +143,7 @@ pub use connector_preparation_flow::{ScanPreparationTimer, ScanPreparationTimerS
 pub use connector_scan_runtime::{
     CatalogExecutionAccessError, CatalogReadExecutionResolver, CatalogWriteExecutionResolver,
     ConnectorReadDescriptor, ConnectorResourceBindingError, ConnectorScanRuntime,
-    RuntimeFilterSessionResolver, ScanPreparationConfig, ScanStreamHost,
+    ScanPreparationConfig, ScanStreamHost,
 };
 pub use runtime_filter_error::{RuntimeFilterContractError, RuntimeFilterContractErrorCode};
 

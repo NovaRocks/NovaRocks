@@ -72,20 +72,19 @@ pub use frozen_aggregate::{FrozenAggregateSelection, FrozenAggregateSelectionErr
 pub use connector_column_links::ConnectorLinkError;
 pub use program::{
     AggregateTopNFilter, AnalyticOutputColumn, AssertRowsMode, BoundProgramGraph,
-    ChangeEventOutputExpr, ChangeEventSpec, FilterConsumerAtExpr, FilterConsumerAtJoinKey,
-    FilterProducerAtExpr, JoinDistributionMode, JoinOutputSource, JoinType, LimitScope,
-    LocalExchangeAction, LocalProgramError, LocalProgramGraph, LocalRowNumber, LocalRowPattern,
-    LocalRowPatternCall, LocalSortMode, NestedLoopJoinType, PartitionRank,
-    ProgramAssertionApplicability, ProgramCompileError, ProgramContentApply,
-    ProgramContentApplyTarget, ProgramJoinCondition, ProgramJoinKey, ProgramNestLoopMember,
-    ProgramNode, ProgramNodeKind, ProgramPositionShardInput, ProgramScanSource, ProgramStream,
-    ProgramWriteLayoutEffects, ProjectExpressionSlot, ProjectExpressionSlots, RowAssertion,
-    SetOpKind, SortExpression, StaticAggregateCall, StaticAggregateOrder,
-    StaticAggregateTypeSignature, StaticWindowFunction, StaticWriterProjection, StreamOrderingKey,
-    StreamingPreaggregationMode, TableFunctionOutputSlot, WindowBoundary, WindowFrame,
-    WindowFunctionKind, WindowOffset, WindowType, WriterFinalAggregateCall,
-    WriterFinalAggregatePlan, WriterPartialAggregateCall, WriterStatisticsPlan,
-    WriterStatisticsTarget,
+    ChangeEventOutputExpr, ChangeEventSpec, FilterConsumerAtExpr, FilterProducerAtExpr,
+    JoinDistributionMode, JoinOutputSource, JoinType, LimitScope, LocalExchangeAction,
+    LocalProgramError, LocalProgramGraph, LocalRowNumber, LocalRowPattern, LocalRowPatternCall,
+    LocalSortMode, NestedLoopJoinType, PartitionRank, ProgramAssertionApplicability,
+    ProgramCompileError, ProgramContentApply, ProgramContentApplyTarget, ProgramJoinCondition,
+    ProgramJoinKey, ProgramNestLoopMember, ProgramNode, ProgramNodeKind, ProgramPositionShardInput,
+    ProgramScanSource, ProgramStream, ProgramWriteLayoutEffects, ProjectExpressionSlot,
+    ProjectExpressionSlots, RowAssertion, SetOpKind, SortExpression, StaticAggregateCall,
+    StaticAggregateOrder, StaticAggregateTypeSignature, StaticWindowFunction,
+    StaticWriterProjection, StreamOrderingKey, StreamingPreaggregationMode,
+    TableFunctionOutputSlot, WindowBoundary, WindowFrame, WindowFunctionKind, WindowOffset,
+    WindowType, WriterFinalAggregateCall, WriterFinalAggregatePlan, WriterPartialAggregateCall,
+    WriterStatisticsPlan, WriterStatisticsTarget,
 };
 pub use provenance::*;
 pub use requirements::{
@@ -94,14 +93,13 @@ pub use requirements::{
 };
 pub use resolved_calls::*;
 pub use runtime_filter::{
-    AggregateTopNFilters, FilterConsumerActivation, FilterLateApplyGranularity,
-    FilterMembershipSchema, FilterMembershipSchemaError, FilterNullOrder, FilterNullSemantics,
-    FilterOrderKey, FilterOrderKeys, FilterProducerKind, FilterSortDirection, ScanFilterConsumers,
-    StaticFilterConsumer, StaticFilterContract, StaticFilterError, StaticFilterProducer,
-    encode_filter_key_type, is_aggregate_topn_key_carrier, is_aggregate_topn_key_type,
-    is_filter_key_type, is_ordered_filter_flat_payload_type, is_semantic_filter_key_type,
-    single_key_ordered_filter_digests_observed, temporal_order_key_type_bytes,
-    visit_filter_key_type, visit_ordered_filter_key_type,
+    AggregateTopNFilters, FilterMembershipSchema, FilterMembershipSchemaError, FilterNullOrder,
+    FilterNullSemantics, FilterOrderKey, FilterOrderKeys, FilterProducerKind, FilterSortDirection,
+    ScanFilterConsumers, StaticFilterConsumer, StaticFilterContract, StaticFilterError,
+    StaticFilterProducer, encode_filter_key_type, is_aggregate_topn_key_carrier,
+    is_aggregate_topn_key_type, is_filter_key_type, is_ordered_filter_flat_payload_type,
+    is_semantic_filter_key_type, single_key_ordered_filter_digests_observed,
+    temporal_order_key_type_bytes, visit_filter_key_type, visit_ordered_filter_key_type,
 };
 pub use sink::{
     ProgramOutputRole, SinkCompileError, StaticMulticastInput, StaticRetainedOutput,

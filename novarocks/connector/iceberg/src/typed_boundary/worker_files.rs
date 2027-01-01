@@ -19,8 +19,8 @@
 //! Metadata consumed by the coordinator keeps its own file authorization.
 
 use super::{
-    ConnectorError, ConnectorSplitBatch, DynamicFilterSnapshot, IcebergChangeSplit,
-    IcebergColumnHandle, IcebergTypedBoundary, TypedConnectorSplitSource,
+    ConnectorError, ConnectorSplitBatch, DynamicFilterSnapshot, DynamicFilterTargets,
+    IcebergChangeSplit, IcebergColumnHandle, IcebergTypedBoundary, TypedConnectorSplitSource,
 };
 use crate::access_binding::IcebergReadBinding;
 use crate::typed_read::IcebergReadSplit;
@@ -74,12 +74,8 @@ impl TypedConnectorSplitSource<IcebergTypedBoundary> for WorkerFiles {
         self.source.profile_snapshot()
     }
 
-    fn initial_dynamic_filter_wait_request(&self) -> std::time::Duration {
-        self.source.initial_dynamic_filter_wait_request()
-    }
-
-    fn default_initial_wait_cap(&self) -> Option<std::time::Duration> {
-        self.source.default_initial_wait_cap()
+    fn dynamic_filter_targets(&self) -> DynamicFilterTargets<IcebergColumnHandle> {
+        self.source.dynamic_filter_targets()
     }
 
     fn next_batch(
