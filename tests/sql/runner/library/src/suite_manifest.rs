@@ -429,6 +429,14 @@ impl SuiteManifest {
                 && manifest.conditions.mysql_version_reason.is_none(),
             "declare mysql_versions and mysql_version_reason in case_conditions"
         );
+        // The same read-only boundary covers the suite's initialization and cleanup hooks.
+        anyhow::ensure!(
+            manifest
+                .case_conditions
+                .values()
+                .all(|c| c.hive_prepared_input.is_none()),
+            "declare hive_prepared_input at suite level so it also governs hooks"
+        );
         if let Some(scope) = &manifest.conditions.engine_scope {
             scope.validate()?;
         }

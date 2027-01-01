@@ -80,3 +80,21 @@ NovaRocks 的类型、规则和处置由 Query Application 声明。其对账测
 ### LDAP 与 JWT 注册范围
 
 两个角色各自观察 PASSWORD/ldap、JWT 文件和 HTTPS JWKS。LDAP 的 Server 绑定与 PASSWORD/file 一致，插件内部键由 Trino 484 的 LdapClientConfig、LdapAuthenticatorConfig 和本地解析测试核对。两种 JWT 输入都注册 JwtAuthenticatorConfig。仅远程来源额外注册带 ForJwt 注解的 jwk 客户端，NovaRocks 拒绝该客户端的独立参数。
+
+## Hive 的独立参考资料
+
+先供给本机平台的 `image:trino`，将 `cfg_source` 指向已含 484 标签的 Trino Git 仓库，`cfg_attempt` 指向新建的独占目录。在改动 Hive 配置来源、会话元数据、观察器或参照版本时重新采集。
+
+```bash
+for run in a b; do
+  python3 tools/trino-config-inventory/inventory.py capture-hive \
+    --source "$cfg_source" --image novarocks/fixture-trino:484 \
+    --output "$cfg_attempt/hive-$run.json"
+done
+cmp "$cfg_attempt/hive-a.json" "$cfg_attempt/hive-b.json"
+cmp "$cfg_attempt/hive-a.json" tools/trino-config-inventory/hive/trino_484_reference.json
+```
+
+`hive/` 按上游源码独立列出 Thrift HMS、默认安全配置和可选原生 S3 的绑定。八组输入覆盖角色、S3 开关和具名目录。静态目录先消费 `connector.name`，插件工厂只收到其余属性。原版 Launcher 另行加载静态目录，核实关闭 S3 时拒绝区域键。各观察目录保留清单差异、故意删去一组声明后的诊断、校验样本、进程退出和清理记录。任一必要观察失败都不写出最终文件。
+
+配置项的作用域、原始类型、别名、敏感性和来源与 SQL 会话属性分别保存。未标明的默认值与约束仍需从源码或后续观察确认。实际会话句柄区分两种 Connector 的同名等待属性。隐藏属性仍可能接受赋值，有限样本只表示这次赋值结果。这里列出上游的写入与读取能力，不据此启用产品功能。普通构建与生产目录继续消费原有清单。

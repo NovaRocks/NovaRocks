@@ -100,6 +100,14 @@ class TrinoTests(unittest.TestCase):
             output.write("export NOVAROCKS_SPARK_REST_MV_URI=http://rest-mv:8181\n"
                          "export NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE=s3://novarocks/worktree/rest-mv\n")
 
+    def test_hive_only_reference_uses_network_and_s3_without_rest(self):
+        self.env.write_text("".join(line for line in self.env.read_text().splitlines(True)
+                                    if "REST" not in line))
+        argv, credentials = self.start_and_capture(publish_http=True, without_rest=True)
+        self.assertEqual(argv[argv.index("--network") + 1], "selected-network")
+        self.assertEqual(credentials, {"NOVA_TRINO_S3_ACCESS_KEY": "private-key",
+                                       "NOVA_TRINO_S3_SECRET_KEY": "private-secret"})
+
     def test_unpublished_start_keeps_its_original_command_and_environment(self):
         argv, env = self.start_and_capture()
         self.assertEqual(argv, [

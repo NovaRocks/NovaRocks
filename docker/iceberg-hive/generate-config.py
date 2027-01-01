@@ -77,8 +77,9 @@ def generate(output, image):
             item.find("value").text = settings[name]
     # The separate Hive image UID reads this mount through Docker.
     write(output / "core-site.xml", ET.tostring(core.getroot(), encoding="unicode", xml_declaration=True), mode=0o644)
+    container_uri = "thrift://hms:9083"
     props = {
-        "": "org.apache.iceberg.spark.SparkCatalog", ".type": "hive", ".uri": "thrift://hms:9083",
+        "": "org.apache.iceberg.spark.SparkCatalog", ".type": "hive", ".uri": container_uri,
         ".warehouse": warehouse, ".io-impl": "org.apache.iceberg.aws.s3.S3FileIO",
         ".s3.endpoint": endpoint, ".s3.path-style-access": "true", ".s3.access-key-id": user,
         ".s3.secret-access-key": secret, ".s3.region": "us-east-1",
@@ -89,6 +90,7 @@ def generate(output, image):
         "NOVA_ENV_HIVE_COMPOSE_PROJECT": "nr-fixture-hms",
         "NOVA_ENV_HIVE_COMPOSE_ENV": str(output / "compose.env"),
         "NOVA_ENV_HIVE_COMPOSE_FILE": str(HERE / "compose.yml"),
+        "NOVAROCKS_HIVE_CONTAINER_URI": container_uri,
         "NOVAROCKS_ICEBERG_HMS_URI": "thrift://127.0.0.1:28005",
         "NOVAROCKS_ICEBERG_HMS_WAREHOUSE": warehouse,
         "NOVAROCKS_SPARK_HMS_DEFAULTS": str(defaults),

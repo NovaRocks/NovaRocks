@@ -118,6 +118,14 @@ impl RunnerConfig {
         Ok(directory.join(path))
     }
 
+    pub(crate) fn hive_reference_env(&self) -> Result<PathBuf> {
+        let file = fixture_config_value(self, "spark_env_file")?
+            .context("starting a Hive reference requires env.spark_env_file")?;
+        let path = self.fixture_input_path(Path::new(&file))?;
+        anyhow::ensure!(path.is_file(), "Hive reference environment is missing");
+        Ok(path)
+    }
+
     pub(crate) fn hms_prepared_input_path(&self) -> Result<PathBuf> {
         let path = fixture_config_value(self, "hms_prepared_input")?
             .context("missing env.hms_prepared_input")?;

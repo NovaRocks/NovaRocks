@@ -24,7 +24,10 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 public final class ExtractMetadata
 {
@@ -36,9 +39,9 @@ public final class ExtractMetadata
             var metadata = ConfigurationMetadata.getValidConfigurationMetadata(config);
             for (var attribute : metadata.getAttributes().values()) {
                 var current = attribute.getInjectionPoint();
-                write(config, "canonical", current, current, attribute.isSecuritySensitive(), attribute.getDescription());
+                write(config, attribute.getGetter(), "canonical", current, current, attribute.isSecuritySensitive(), attribute.getDescription());
                 for (var legacy : attribute.getLegacyInjectionPoints()) {
-                    write(config, "legacy", legacy, current, attribute.isSecuritySensitive(), attribute.getDescription());
+                    write(config, attribute.getGetter(), "legacy", legacy, current, attribute.isSecuritySensitive(), attribute.getDescription());
                 }
             }
             var defunct = config.getAnnotation(DefunctConfig.class);
@@ -50,14 +53,21 @@ public final class ExtractMetadata
         }
     }
 
-    private static void write(Class<?> config, String kind, InjectionPointMetaData point, InjectionPointMetaData current, boolean sensitive, String description)
+    private static void write(Class<?> config, Method getter, String kind, InjectionPointMetaData point, InjectionPointMetaData current, boolean sensitive, String description)
     {
         Method setter = point.getSetter();
         String independentSetter = setter.equals(current.getSetter()) ? "" : setter.getName();
         boolean securitySensitive = sensitive || setter.isAnnotationPresent(ConfigSecuritySensitive.class);
+        String constraints = Stream.of(getter, setter)
+                .flatMap(method -> Arrays.stream(method.getAnnotations()))
+                .filter(annotation -> annotation.annotationType().isAnnotationPresent(jakarta.validation.Constraint.class))
+                .map(Object::toString)
+                .sorted()
+                .collect(Collectors.joining("\n"));
         System.out.println(String.join("\t", "CFG_KEY", config.getName(), kind, point.getProperty(), current.getProperty(),
                 Boolean.toString(securitySensitive), Boolean.toString(setter.isAnnotationPresent(Deprecated.class)),
-                independentSetter, setter.getName(), encode(description)));
+                independentSetter, setter.getName(), encode(description),
+                setter.getGenericParameterTypes()[0].getTypeName(), encode(constraints)));
     }
 
     private static String encode(String value)

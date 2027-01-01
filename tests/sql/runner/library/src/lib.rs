@@ -36,6 +36,7 @@ mod fixture_object_store;
 pub mod golden;
 mod golden_commands;
 mod golden_conversion;
+mod hive_input;
 mod hms_case_input;
 #[cfg(all(test, unix))]
 mod hms_selection_tests;
@@ -866,6 +867,11 @@ impl SuiteRunContext {
             self.namespace_catalogs.clone(),
             conn,
         );
+        let guard = if self.fixture_manifest.conditions.hive_prepared_input == Some(true) {
+            guard.read_only()
+        } else {
+            guard
+        };
         match self.control_deadline().filter(|_| !cleanup) {
             Some(deadline) => guard.for_cleanup(deadline),
             None => guard,
@@ -6220,6 +6226,7 @@ struct CheckedRunInputs {
     shared: Option<FixtureEndpoints>,
     exclusive: Option<FixtureEndpoints>,
     ready_bindings: BTreeMap<(&'static str, String), dataset_fixture::ReadyDatasetBinding>,
+    hive_input: Option<hive_input::PreparedInput>,
     hms_input: Option<hms_case_input::PreparedInput>,
     references: BTreeMap<
         Vec<novarocks_cluster_harness::reference_inputs::ReferenceInput>,
@@ -6533,6 +6540,7 @@ fn check_selected_run_inputs(
     let exclusive_catalogs = catalog_access(&exclusive);
     let mut prepared_paths = BTreeMap::new();
     let mut references = BTreeMap::new();
+    let mut hive_input = None;
     let mut hms_input = None;
     let reference_base = config
         .path
@@ -6646,6 +6654,16 @@ fn check_selected_run_inputs(
                     bound.insert("spark".into(), value.clone());
                 }
                 Err(error) => record(Err(borrowed_error(error)), "Spark"),
+            }
+        }
+        if req.conditions.hive_prepared_input == Some(true) && on_reference(suite, case) {
+            match hive_input.get_or_insert_with(|| {
+                hive_input::PreparedInput::bind(config, cli.reference_url.is_none())
+            }) {
+                Ok(input) => {
+                    bound.insert("hive".into(), input.run_id.clone());
+                }
+                Err(error) => record(Err(borrowed_error(error)), "hive_prepared_input"),
             }
         }
         if req.conditions.case_input.is_some() {
@@ -6825,6 +6843,7 @@ fn check_selected_run_inputs(
         shared,
         exclusive,
         ready_bindings,
+        hive_input: hive_input.transpose()?,
         hms_input: hms_input.map(|input| input.expect("validated HMS prepared input").0),
         comparison_image: comparison_image.transpose()?,
         references: references
@@ -7022,6 +7041,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         shared,
         exclusive,
         ready_bindings,
+        hive_input,
         hms_input,
         references,
         comparison_image,
@@ -7325,6 +7345,11 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     cli.external_fixture_proof.is_some(),
                 )?;
                 subprocess_environment.insert("NOVA_SQL_RUN_ID".into(), run_id.clone());
+                let reference_catalogs = reference_catalogs(&cli, &selected_sources, &batch.cases);
+                let batch_hive = hive_input.as_ref().filter(|_| variant.hive);
+                if let Some(input) = batch_hive {
+                    input.bind_schema(&mut runner_config);
+                }
                 let batch_hms = hms_input.as_ref().filter(|_| {
                     batch
                         .catalogs
@@ -8152,6 +8177,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                         .as_ref()
                                         .context("the checked inputs omitted the Trino image")?,
                                     mysql_catalogs.as_ref(),
+                                    batch_hive,
                                 )?
                             }
                         };
@@ -8162,8 +8188,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             "run_id": reference_run_id,
                             "server": reference.identity(),
                         }))?;
-                        let catalogs = reference_catalogs(&cli, &selected_sources, &batch.cases);
-                        reference.require_catalogs(&catalogs)?;
+                        reference.require_catalogs(&reference_catalogs)?;
+                        if let Some(input) = batch_hive {
+                            reference.require_hive(input)?;
+                        }
                         cleanups.push(EngineCleanup {
                             engine: execution_plan::Engine::Trino,
                             connection: reference.client_connection(&fixture_conn),
@@ -8175,7 +8203,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                     [&(requirement.dataset.as_str(), requirement.scale.clone())]
                                     .clone()
                             }),
-                            catalogs: catalogs.into_iter().collect(),
+                            // Only the producer may clean up the prepared databases.
+                            catalogs: reference_catalogs
+                                .into_iter()
+                                .filter(|name| {
+                                    batch_hive.is_none()
+                                        || !hive_input::CATALOGS.contains(&name.as_str())
+                                })
+                                .collect(),
                         });
                     }
                     if let Some((requirement, binding, _)) = ready {

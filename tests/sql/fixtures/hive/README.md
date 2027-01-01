@@ -1,0 +1,80 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 普通 Hive 双目录输入
+
+这个显式场景让 Trino 484 在同一台 Hive Metastore 中读取两个同名库。需要
+[共享 MinIO、Spark](../../../../docker/iceberg-rest/README.md) 和
+[独立 HMS 项目](../../../../docker/iceberg-hive/README.md)。先在同一个 Docker
+环境中完成供给和启动，再从仓库根目录执行。准备者写入数据并负责回收，
+运行器只读取准备回执。开发默认回归不需要启动这些服务。
+
+## 准备与使用
+
+先按 [SQL 测试说明](../../README.md) 取得同一版本的 `sql_runner`。用
+`image:trino` 供给本机平台的 484 镜像。HMS 4.0.0 镜像内只有 JRE 8，准备者使用 REST-MV 已供给的
+`image:gradle-builder`（linux/amd64，JDK 17），从原 HMS 容器提取客户端依赖，
+离线编译 Java 8 管理端。加载本工作树生成的两份环境，
+保留 `NOVAROCKS_SQL_TEST_CONFIG` 中指向共享环境文件的 `env.spark_env_file`。
+输入目录必须尚不存在。下例为单个读者保留查询和清理各自的退出状态。
+
+```bash
+source docker/iceberg-rest/runtime/local/env.sh
+source docker/iceberg-hive/runtime/local/env.sh
+mkdir -p logs
+attempt=$(mktemp -d "$PWD/logs/hive.XXXXXXXX")
+producer=tests/sql/fixtures/hive/fixture.py
+export NOVA_HIVE_PREPARED_INPUT="$attempt/input/ready.json"
+primary=0
+python3 "$producer" prepare --run-dir "$attempt/input" || primary=$?
+if [ "$primary" -eq 0 ]; then
+    "$sql_runner" --config "$NOVAROCKS_SQL_TEST_CONFIG" --mode verify --engine trino \
+      --member sql-case:hive/hive_reference_orders \
+      --results-file "$attempt/results.jsonl" || primary=$?
+fi
+cleanup=0
+if [ -f "$attempt/input/owned.json" ]; then
+    python3 "$producer" cleanup --run-dir "$attempt/input" || cleanup=$?
+fi
+printf 'attempt=%s primary=%s cleanup=%s\n' "$attempt" "$primary" "$cleanup"
+test "$primary" -eq 0 && test "$cleanup" -eq 0
+```
+
+纯 Hive 读者只取网络、HMS 和 S3 参数，准备工作仍使用原有共享服务。
+改用 `--reference-url` 时由服务所有者配置相同的两个目录并负责停机。
+实际版本和两个目录中外表的位置都必须与本次准备相符。独立的 10 条预期
+保存在 [hive_reference_orders.result](../../correctness/hive/result/hive_reference_orders.result)，
+只运行 Trino 不能证明 NovaRocks 已经支持 Hive。
+
+## 核对与中断恢复
+
+- `owned.json` 在第一次写入前保存运行身份、各侧表名、源行、位置和服务映射。
+  共享的 `hive` 目录只新增本次库，`nrh_<run_id>` 是本次独占目录。
+  两边都使用 `sales_<run_id>`，由 `${hive_schema}` 展开。
+- `files.json` 保留 Spark 直接读取的列和行，以及两张 Iceberg v2 退款表的
+  UUID、当前快照和元数据路径。订单旧分区在 `warehouse` 桶，格式为 ORC，
+  新分区是 `novarocks` 桶中另一个位置的 Parquet。两边都从 HMS 取得日期。
+- `hms.json` 保存原生客户端读回的表、分区存储描述和金额统计。
+  `ready.json` 在回读完成后发布，附带两桶的对象清单。各读者共用这一份回执，
+  禁止把它用作写入授权。核对 `results.jsonl` 中的引擎、版本、逐句结果和退出状态。
+- 中断后先确认所有读者及准备进程已退出，再在原环境对同一目录重试
+  `cleanup`。即使尚未发布 `ready.json`，也可以从 `owned.json` 恢复。
+  退出时收回回执，核对已发布的库存与 HMS 身份，再删除本轮登记和独占前缀。
+  若发现变化，保留差异与现场。各次回收记录位于 `cleanup-*/`，
+  `cleaned.json` 表示回收完成。不要删除共享项目、共享桶或其他轮次的库。

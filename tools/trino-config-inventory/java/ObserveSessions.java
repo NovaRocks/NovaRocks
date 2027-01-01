@@ -68,7 +68,7 @@ public final class ObserveSessions extends Server
                         if (catalog.isPresent()) {
                             var handle = catalog.orElseThrow().getCatalogHandle();
                             var metadata = properties.getConnectionSessionPropertiesMetadata(handle);
-                            describe("iceberg", metadata,
+                            describe(System.getProperty("inventory.plugin"), metadata,
                                     (name, value) -> properties.validateCatalogSessionProperty(CATALOG, handle, name, value));
                             OUTPUT.println("SESSION_DONE");
                             System.exit(0);
@@ -98,6 +98,11 @@ public final class ObserveSessions extends Server
                     : List.of();
             OUTPUT.printf("SESSION_PROPERTY\t%s\t%s\t%s\t%s\t%s\t%s\t%s%n",
                     scope, name, sqlType, javaType.getSimpleName(), property.isHidden(), encoded(String.join(",", members)), encoded(property.getDescription()));
+            if (Boolean.getBoolean("inventory.defaults")) {
+                Object value = property.getDefaultValue();
+                OUTPUT.printf("SESSION_DEFAULT\t%s\t%s\t%s%n", scope, name,
+                        value == null ? "-" : encoded(value.toString()));
+            }
             var values = new ArrayList<>(samples(sqlType, javaType.getSimpleName()));
             values.addAll(members);
             members.stream().map(value -> value.toLowerCase(Locale.ROOT)).forEach(values::add);

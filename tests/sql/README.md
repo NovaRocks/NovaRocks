@@ -68,7 +68,11 @@ suite 在 `suite.toml` 的 `[conditions]` 声明默认条件，在 `[case_condit
 
 `fixture_case_local_views` 声明该 case 在内置 `default_catalog` 中实际需要的 schema、视图名与操作。runner 在绑定 case 变量后只允许对应视图操作。普通视图支持创建、替换和删除。明确声明的 `create-materialized-view` 让原负例到达 FE 做产品准入。这些声明只授予对象级操作，原 schema 清理仍受 catalog 和 schema 归属检查约束。
 
-依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。runner 为该 suite 生成 `iceberg.catalog.type=hive_metastore` 和本次运行的 HMS warehouse 扩展。列举准入资源上界由默认 connector 组件测试保护。
+Iceberg 的 HMS 功能测试维护在 `iceberg-hms` suite，除非明确要求，否则不运行。runner 为该 suite 生成 `iceberg.catalog.type=hive_metastore` 和本次运行的 HMS warehouse 扩展。列举准入资源上界由默认 connector 组件测试保护。
+
+普通 Hive 的 [双目录只读输入](fixtures/hive/README.md) 由独立准备者管理。
+`hive` suite 整组声明 `hive_prepared_input = true`，只在显式选择且 Trino 实际参与时绑定
+`NOVA_HIVE_PREPARED_INPUT`。正文、初始化和清理钩子均只允许只读语句。
 
 HMS 的 `iceberg-hms` suite 使用封闭的 `hms-read-only-compatibility-v1` 输入。按 [HMS 准备说明](fixtures/iceberg-hms/README.md) 在独立命名空间用 Spark 建表，向本次配置提供准备回执。runner 只读列举和选择不启动 Spark。实际绑定从回执取得首个 append snapshot ID、命名空间及数据位置。清理权限随原准备记录保管。
 

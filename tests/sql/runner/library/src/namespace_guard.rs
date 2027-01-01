@@ -167,6 +167,7 @@ pub(crate) struct NamespaceGuard {
     facts: CatalogFacts,
     catalog: Option<String>,
     namespace: Option<String>,
+    read_only: bool,
     case_scope: Option<BTreeSet<(String, String)>>,
     add_files_targets: BTreeSet<(String, String, String)>,
     local_views: BTreeSet<(String, String, crate::suite_manifest::LocalViewOperation)>,
@@ -179,12 +180,18 @@ impl NamespaceGuard {
             facts,
             catalog: conn.catalog.clone(),
             namespace: conn.db.clone(),
+            read_only: false,
             case_scope: None,
             add_files_targets: BTreeSet::new(),
             local_views: BTreeSet::new(),
             deadline: None,
         }
     }
+    pub(crate) fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
+    }
+
     pub(crate) fn with_case_scope(mut self, owned: BTreeSet<(String, String)>) -> Self {
         self.case_scope = Some(owned);
         self
@@ -361,9 +368,18 @@ impl NamespaceGuard {
             Err(
                 novarocks_sql_parser::ParserError::Lex(_)
                 | novarocks_sql_parser::ParserError::Parse(_),
-            ) if enrolled_syntax_negative => return Ok(PreparedTrinoNamespace::RejectedSyntax),
+            ) if enrolled_syntax_negative && !self.read_only => {
+                return Ok(PreparedTrinoNamespace::RejectedSyntax);
+            }
             Err(error) => return Err(error).context("prove guarded SQL namespace ownership"),
         };
+        if self.read_only {
+            use crate::session::replay::Effect;
+            ensure!(
+                Effect::of_parsed(&parsed) == Effect::ReadOnly,
+                "prepared Hive input only permits read-only SQL"
+            );
+        }
         self.prepare_statement(&parsed)
     }
 

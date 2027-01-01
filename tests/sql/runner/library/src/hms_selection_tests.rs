@@ -35,26 +35,28 @@ fn resource_free_hms_cli_never_invokes_executable_sentinels() {
         assert_eq!(status.code(), Some(97));
         assert!(fs::read_to_string(&marker).unwrap().contains("python3"));
         fs::remove_file(&marker).unwrap();
-        for option in [
-            "--list-declarations",
-            "--list-suites",
-            "--list-extensions",
-            "--list-legacy-goldens",
-        ] {
-            let cli = crate::Cli::try_parse_from([
-                "sql-test",
-                "--suite",
-                "iceberg-hms",
-                "--include-explicit",
-                option,
-                "--config",
-                root.join("must-not-read-runtime-config.toml")
-                    .to_str()
-                    .unwrap(),
-            ])
-            .unwrap();
-            assert_eq!(crate::run_cli(cli).unwrap(), 0, "{option}");
-            assert!(!marker.exists(), "{option} invoked an external command");
+        for suite in ["iceberg-hms", "hive"] {
+            for option in [
+                "--list-declarations",
+                "--list-suites",
+                "--list-extensions",
+                "--list-legacy-goldens",
+            ] {
+                let cli = crate::Cli::try_parse_from([
+                    "sql-test",
+                    "--suite",
+                    suite,
+                    "--include-explicit",
+                    option,
+                    "--config",
+                    root.join("must-not-read-runtime-config.toml")
+                        .to_str()
+                        .unwrap(),
+                ])
+                .unwrap();
+                assert_eq!(crate::run_cli(cli).unwrap(), 0, "{option}");
+                assert!(!marker.exists(), "{option} invoked an external command");
+            }
         }
         let help = crate::Cli::try_parse_from(["sql-test", "--help"]).unwrap_err();
         assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
@@ -89,6 +91,7 @@ fn resource_free_hms_cli_never_invokes_executable_sentinels() {
         .env(ROOT, root)
         .env("PATH", &bin)
         .env("NOVA_HMS_TEST_SENTINEL_MARKER", root.join("command-called"))
+        .env("NOVA_HIVE_PREPARED_INPUT", root.join("missing-ready.json"))
         .env("NOVAROCKS_BIN", bin.join("novarocks"))
         .env(
             "NOVAROCKS_COORDINATOR_ETC_DIR",

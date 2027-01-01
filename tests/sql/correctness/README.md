@@ -53,6 +53,7 @@ authoritative current list.
 | `decimal` | `decimal` | admission<br>catalogs: ice_rest |
 | `filter` | `filter` | admission<br>catalogs: ice_rest |
 | `function` | `scalar-function` | admission<br>catalogs: ice_rest |
+| `hive` | `trino.interop` | full<br>fixture: Requires a separate HMS and Hive files prepared by Spark on shared MinIO. |
 | `iceberg` | `iceberg.metadata` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest_add_files, ice_rest_parquet_session, ice_rest_parquet_output |
 | `iceberg-compatibility` | `iceberg.interop` | admission / full<br>runner-owned cross-process<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest_mv<br>fixture: Spark or the Java SDK reads back what NovaRocks wrote<br>fixture: Spark publishes ORC snapshots with Parquet deletes and Puffin deletion vectors<br>fixture: Spark registers physical ORC stripes and Parquet files<br>fixture: Spark writes the history that NovaRocks then changes<br>fixture: Spark writes the table that NovaRocks reads<br>fixture: The Java SDK writes the Variant or UUID files under test |
 | `iceberg-ddl` | `iceberg.ddl` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_mv |

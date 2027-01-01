@@ -1574,9 +1574,9 @@ SET SESSION external.owned = 'owned';"#
             .iter()
             .map(|(name, suite)| (name.clone(), suite.cases.clone()))
             .collect();
-        names
-            .seal_catalogs(&crate::types::RunnerConfig::default(), &sources, &suites)
-            .unwrap();
+        let mut config = crate::types::RunnerConfig::default();
+        crate::hive_input::tests::prepared().bind_schema(&mut config);
+        names.seal_catalogs(&config, &sources, &suites).unwrap();
         assert_eq!(
             before,
             names

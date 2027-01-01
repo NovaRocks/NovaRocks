@@ -2745,6 +2745,10 @@ SQL client session, statement completion, and query control
 
 Compatibility with Trino clients and independent Trino oracles
 
+**SQL primary**
+
+- `sql-case:hive/hive_reference_orders` (paused: Establish the Trino 484 reference before NovaRocks supports Hive reads.)
+
 **System primary**
 
 - `system-scenario:oauth/migration-edge-ui` · [definition](../system-test-runner/src/scenarios/oauth/migration_edge_ui.rs)
