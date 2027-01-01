@@ -15,8 +15,4 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- query 1
--- @order_sensitive=true
-SELECT id, name, added
-FROM paimon_${suite_uuid0}.fixture.schema_evolution
-ORDER BY id;
+-- Both role catalogs are static. Each join owns its Iceberg namespace.

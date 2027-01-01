@@ -584,7 +584,7 @@ fn iceberg_execution_uses_composed_coalesce_policy() {
     assert_eq!(options.reader_options.coalesce_max_gap, 16 * 1024);
 }
 
-/// Suspended connectors retain their role factories and install no pure ports.
+/// Paimon only contributes the pure read program.
 #[test]
 fn the_server_manifest_composes_its_pure_program_catalogue() {
     let manifest = ConnectorManifest::seal().expect("server connector manifest");

@@ -246,7 +246,7 @@ impl CaseRequirements {
         // Existing cases, including those without preconfigured catalogs, use
         // the shared REST environment unless they request an isolated one.
         (self.catalogs().is_empty() && c.hive_prepared_input != Some(true))
-            || self.catalogs().iter().any(|purpose| !purpose.is_mysql())
+            || self.catalogs().iter().any(|purpose| !purpose.is_mysql() && *purpose!=CatalogPurpose::Paimon)
             || c.rest_isolation.is_some()
             || c.prepared_dataset.is_some()
             || c.case_input.is_some()
