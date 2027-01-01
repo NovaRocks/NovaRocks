@@ -33,6 +33,20 @@ impl Batch {
         if source.pushdown != RelationPushdown::PartitionSelection {
             return Ok(());
         }
+        let outputs = scan
+            .output_columns()
+            .map_err(SqlCompileError::Compilation)?;
+        // A leading FALSE or NULL eliminates the need for a scan. Do not
+        // evaluate across an earlier predicate that might fail on some row.
+        if let Some(&first) = scan.predicates.first()
+            && scalar_expr::literal_cannot_match(arena, first, control)?
+        {
+            node.op = Op::LogicalValues(ValuesOp {
+                columns: outputs,
+                rows: Vec::new(),
+            });
+            return Ok(());
+        }
         let id = CompileNeedId::new(self.next);
         let relation = connector_relation_need_from_sql_scan(
             id,
@@ -44,9 +58,6 @@ impl Batch {
             &source.kind,
         )
         .map_err(|e| SqlCompileError::Compilation(e.to_string()))?;
-        let outputs = scan
-            .output_columns()
-            .map_err(SqlCompileError::Compilation)?;
         let scan_node = crate::planner::payload::PlanScanNode {
             table: scan.table.clone(),
             database: scan.database.clone(),

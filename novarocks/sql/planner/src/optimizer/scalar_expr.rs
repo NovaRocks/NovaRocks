@@ -580,6 +580,24 @@ fn canonical_agg_display_name(name: &str) -> &str {
     }
 }
 
+pub(crate) fn literal_cannot_match(
+    arena: &ScalarArena,
+    predicate: ScalarId,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<bool, crate::compiler::SqlCompileError> {
+    match arena.node(predicate) {
+        ScalarNode::Literal(HashableLiteral(LiteralValue::Bool(false) | LiteralValue::Null)) => {
+            Ok(true)
+        }
+        ScalarNode::Constant(value)
+            if *value.value_type().data_type() == arrow::datatypes::DataType::Boolean =>
+        {
+            Ok(!is_true_literal(arena, predicate, control)?)
+        }
+        _ => Ok(false),
+    }
+}
+
 pub(crate) fn is_true_literal(
     arena: &ScalarArena,
     expr: ScalarId,

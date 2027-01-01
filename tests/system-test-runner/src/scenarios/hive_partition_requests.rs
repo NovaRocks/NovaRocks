@@ -62,7 +62,7 @@ fn reject(actor: &TrinoClient, sql: &str, expected: &str) -> Result<Value> {
 }
 
 fn row(actor: &TrinoClient, sql: &str, expected: Value) -> Result<()> {
-    let rows = query(actor, sql)?.1;
+    let rows = query(actor, sql).with_context(|| sql.to_owned())?.1;
     ensure!(rows == [expected], "{sql}: got {rows:?}");
     Ok(())
 }
@@ -177,7 +177,10 @@ impl Scenario for HivePartitionRequests {
             f.install(day_replies());
             let empty = "SELECT count(*) FROM required.sales.items WHERE false";
             row(&actor, empty, json!([0]))?;
-            ensure!(!f.observed().iter().any(|s| s.starts_with("details ")));
+            ensure!(
+                f.observed().iter().all(|s| s == "table"),
+                "unexpected partition work for FALSE"
+            );
             record(empty, None);
 
             cx.action("compare eager selection with replay from the start and count loader pulls");

@@ -35,15 +35,16 @@ use super::{
     CompileNeedId, ConnectorReadNeed, ConnectorReadRelationNeed, ConnectorReadVersionNeed,
     SqlAnalyzedQuery, SqlCompileControl, SqlCompileError,
 };
-use crate::analysis::LiteralValue;
 use crate::analysis::scalar_effects::ScalarEffectQuery;
 use crate::optimizer::operator::Operator;
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::rewrite::context::RewriteContext;
 use crate::optimizer::rewrite::pipeline::RewritePipeline;
 use crate::optimizer::rewrite::registry::query_constant_fold_stage;
-use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode};
-use crate::optimizer::scalar_expr::{collect_column_ids_strict, is_true_literal, split_conjuncts};
+use crate::optimizer::scalar::{ScalarArena, ScalarId};
+use crate::optimizer::scalar_expr::{
+    collect_column_ids_strict, is_true_literal, literal_cannot_match, split_conjuncts,
+};
 use crate::planner::logical::{LogicalPlanKind, LogicalPlanNode};
 use crate::planner::optimizer_bridge::{logical, scalar};
 use crate::planner::table::ScanSource;
@@ -226,24 +227,6 @@ fn selection(plan: &OptExpr) -> Option<ScalarId> {
     match &plan.op {
         Operator::LogicalFilter(filter) => Some(filter.predicate),
         _ => None,
-    }
-}
-
-fn literal_cannot_match(
-    arena: &ScalarArena,
-    predicate: ScalarId,
-    control: &SqlCompileControl,
-) -> Result<bool, SqlCompileError> {
-    match arena.node(predicate) {
-        ScalarNode::Literal(HashableLiteral(LiteralValue::Bool(false) | LiteralValue::Null)) => {
-            Ok(true)
-        }
-        ScalarNode::Constant(value)
-            if *value.value_type().data_type() == arrow::datatypes::DataType::Boolean =>
-        {
-            Ok(!is_true_literal(arena, predicate, control)?)
-        }
-        _ => Ok(false),
     }
 }
 
