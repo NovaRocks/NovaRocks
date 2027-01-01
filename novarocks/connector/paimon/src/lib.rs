@@ -28,5 +28,6 @@ mod recipe;
 pub mod resources;
 pub mod role_binding;
 pub mod schema;
+pub mod split_source;
 mod sdk;
 pub mod wire;
