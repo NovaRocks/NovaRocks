@@ -103,7 +103,8 @@ impl CoordinatorConnectorReadFacts {
         &self,
         read: &ConnectorReadNeed,
         estimate: &RelationEstimate,
-    ) -> Result<Planned, ConnectorReadError> {
+        want_discrete: bool,
+    ) -> Result<(Planned, Option<DiscretePredicates>), ConnectorReadError> {
         let mut prepared = begin_one_read(
             read.clone(),
             self.control.as_ref(),
@@ -124,21 +125,34 @@ impl CoordinatorConnectorReadFacts {
             .metadata()
             .get_column_bindings(&session, &opened.0)?;
         let assignments = assignments_for(read.columns(), &bindings, &opening.name)?;
-        Ok(Planned {
-            partition_selection: read.partition_filter().is_some(),
-            binding: read.binding(),
-            pin: opening.planning_pin,
-            session,
-            handle: opened.0,
-            columns: assignments.iter().map(|v| v.column().clone()).collect(),
-            types: read
-                .columns()
-                .iter()
-                .map(|v| v.engine_type().clone())
-                .collect(),
-            estimate: estimate.clone(),
-            guarantee: RelationGuarantee::Exact,
-        })
+        let columns: Vec<_> = assignments.iter().map(|v| v.column().clone()).collect();
+        let discrete = if want_discrete {
+            opening.request_control.metadata().discrete_predicates(
+                &opened.0,
+                &columns.iter().collect::<Vec<_>>(),
+                &self.context,
+            )?
+        } else {
+            None
+        };
+        Ok((
+            Planned {
+                partition_selection: read.partition_filter().is_some(),
+                binding: read.binding(),
+                pin: opening.planning_pin,
+                session,
+                handle: opened.0,
+                columns,
+                types: read
+                    .columns()
+                    .iter()
+                    .map(|v| v.engine_type().clone())
+                    .collect(),
+                estimate: estimate.clone(),
+                guarantee: RelationGuarantee::Exact,
+            },
+            discrete,
+        ))
     }
 
     fn apply(
@@ -224,9 +238,16 @@ impl CoordinatorConnectorReadFacts {
             if self.closing.load(Ordering::Acquire) {
                 return Err("connector relation planning closed".into());
             }
+            let mut discrete_predicates = None;
             let result = match &need.request {
-                RelationRequest::Base { read, estimate, .. } => {
-                    Some(self.base(read, estimate).await?)
+                RelationRequest::Base {
+                    read,
+                    estimate,
+                    discrete_predicates: want,
+                } => {
+                    let (planned, discrete) = self.base(read, estimate, *want).await?;
+                    discrete_predicates = discrete;
+                    Some(planned)
                 }
                 RelationRequest::Apply { inputs, proposal } => {
                     let available = inputs
@@ -242,6 +263,7 @@ impl CoordinatorConnectorReadFacts {
             if let Some(relation) = result {
                 answers.push(ConnectorRelationFact {
                     id: need.id,
+                    discrete_predicates,
                     guarantee: Some(relation.guarantee.clone()),
                     estimate: relation.estimate.clone(),
                 });

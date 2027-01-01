@@ -421,6 +421,18 @@ pub trait TypedConnectorReadMetadata: TypedConnectorReadRuntime {
         ))
     }
 
+    /// Return fixed values for all requested columns of the prepared scan.
+    /// Decline if any column is not covered or partition selection is partial.
+    fn discrete_predicates(
+        &self,
+        _table: &Self::Table,
+        _columns: &[&Self::Column],
+        _request: &ConnectorRequestContext,
+    ) -> Result<Option<novarocks_connector_types::relation::DiscretePredicates>, ConnectorError>
+    {
+        Ok(None)
+    }
+
     fn get_column_bindings(
         &self,
         session: &ConnectorSession,
@@ -1237,6 +1249,21 @@ impl<P: TypedConnectorReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter
             .collect::<Result<Vec<_>, _>>()?;
         self.connector
             .validate_partition_filter(self.table(table)?, &columns)
+    }
+
+    fn discrete_predicates(
+        &self,
+        table: &ConnectorReadTableHandle,
+        columns: &[&ConnectorReadColumnHandle],
+        request: &ConnectorRequestContext,
+    ) -> Result<Option<novarocks_connector_types::relation::DiscretePredicates>, ConnectorError>
+    {
+        let columns = columns
+            .iter()
+            .map(|c| self.column(c))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.connector
+            .discrete_predicates(self.table(table)?, &columns, request)
     }
 
     fn get_column_bindings(
