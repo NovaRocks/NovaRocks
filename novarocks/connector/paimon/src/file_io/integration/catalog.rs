@@ -69,7 +69,7 @@ fn list(path: &str, stage: usize) -> String {
             },
         )
     } else if path.contains("prefix=prod/fixture.db/append_rename/branch/") {
-        (format!("{TABLE}branch/"),vec!["branch-dev/"],vec![])
+        (format!("{TABLE}branch/"), vec!["branch-dev/"], vec![])
     } else if path.contains("prefix=prod/fixture.db/") {
         (
             "prod/fixture.db/".to_owned(),
@@ -328,13 +328,30 @@ async fn managed_catalog_rebinds_an_empty_or_renamed_statement_input_without_io(
                 .await
                 .is_err()
         );
-        for selector in [ConnectorHistorySelector::NamedReference("17".into()),ConnectorHistorySelector::TimestampMillis(100)]{
-            let (id,prepared)=catalog.prepare_observed_history(&renamed,selector,other.clone()).await.unwrap();
-            assert_eq!(id,1);
-            let resolved=catalog.create_prepared_table(prepared,&mut creation).unwrap();
-            assert_eq!(resolved.version,prior.version);
+        for selector in [
+            ConnectorHistorySelector::NamedReference("17".into()),
+            ConnectorHistorySelector::TimestampMillis(100),
+        ] {
+            let (id, prepared) = catalog
+                .prepare_observed_history(&renamed, selector, other.clone())
+                .await
+                .unwrap();
+            assert_eq!(id, 1);
+            let resolved = catalog
+                .create_prepared_table(prepared, &mut creation)
+                .unwrap();
+            assert_eq!(resolved.version, prior.version);
         }
-        assert!(catalog.prepare_observed_history(&renamed,ConnectorHistorySelector::NamedReference("dev".into()),other.clone()).await.is_err());
+        assert!(
+            catalog
+                .prepare_observed_history(
+                    &renamed,
+                    ConnectorHistorySelector::NamedReference("dev".into()),
+                    other.clone()
+                )
+                .await
+                .is_err()
+        );
         stage.store(3, Ordering::SeqCst);
         let advanced = catalog
             .create_prepared_table(load(other.clone()).await.unwrap(), &mut creation)

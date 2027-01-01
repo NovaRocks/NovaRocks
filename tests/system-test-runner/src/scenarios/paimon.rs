@@ -476,7 +476,7 @@ impl Scenario for PaimonSnapshotAndSchema {
                     "Paimon rename changed prior rows at {stage}"
                 );
             }
-            system_tables::history(&mut control,CATALOG,&owned.root)?;
+            system_tables::history(&mut control, CATALOG, &owned.root)?;
             context.remaining("read Paimon schema after external fixture advance")?;
             let evolved: Vec<(i64, String, Option<String>)> = control
                 .execute(format!(
