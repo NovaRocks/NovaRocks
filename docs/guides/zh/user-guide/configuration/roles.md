@@ -23,7 +23,7 @@ under the License.
 
 分布式部署将 NovaRocks 的协调节点和计算节点拆分为不同进程。coordinator 角色提供 Trino HTTP 客户端入口、SQL 解析、优化和 fragment 调度；worker 角色通过独立的 Data 与 Control gRPC listener 执行 fragment 和处理控制请求。
 
-该模式不依赖 StarRocks coordinator。当前 Server 的封闭 connector manifest 保留 Iceberg 与 Paimon；Iceberg 保留现有读写能力。Paimon 保留注册、catalog 配置与投影，目录和读取操作返回 `Unsupported`，不进入 pure catalogue。恢复前须按 ADR-0138 验证授权访问和分布式读取，见 [ADR-0483](../../../../adr/ADR-0483-bound-paimon-reader-dependency-patches.md)。StarRocks 源码仅供参考，Server 未注册该连接器。
+Server 注册 Hive、Iceberg、MySQL 和 Paimon 连接器。Iceberg 支持读写。[Paimon](../connectors/paimon.md) 支持通过文件系统或 Hive Metastore 发现表，并从 S3 读取数据。StarRocks 源码仅供参考，Server 未注册该连接器。
 
 ## 部署拓扑
 
@@ -218,7 +218,7 @@ novarocks.cluster.heartbeat-timeout-retries=3
 coordinator 的 RPC 消息上限用于出站客户端。
 将消息上限与 worker 一起部署，结合 transport 队列、worker Task 准备和结果窗口核对实际容量。
 
-匹配的 catalog 定义和通过认证及清单验证的实际 worker 一起决定片段放置。为每个角色安装实际使用的 Iceberg 定义和本机授权，见[角色本地 catalog 部署](catalogs.md)。Iceberg 支持持久表读写。Paimon 保留 catalog 配置及投影，目录和读取能力暂停。
+匹配的 catalog 定义和通过认证及清单验证的实际 worker 一起决定片段放置。为每个角色安装实际使用的 Iceberg 定义和本机授权，见[角色本地 catalog 部署](catalogs.md)。Iceberg 支持持久表读写。Paimon 的各角色使用相同的仓库和目录选择，并分别读取本机凭据。
 
 ### 验证角色配置
 
