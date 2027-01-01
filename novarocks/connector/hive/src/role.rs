@@ -2,6 +2,7 @@
 
 //! Exact local installation. Only a coordinator owns HMS clients and policies.
 // Design: ADR-0484 (docs/adr/ADR-0484-bind-hive-discovery-to-the-installed-catalog.md)
+use crate::cache::Metastore;
 use crate::{
     CONNECTOR_NAME,
     properties::Config,
@@ -21,7 +22,6 @@ use novarocks_connector_types::{
     LocalConnectorBindingKey,
 };
 use novarocks_fs::FileRangeService;
-use novarocks_hive_metastore::Client;
 use novarocks_storage_deployment::RoleStorage;
 use std::{collections::BTreeMap, sync::Arc};
 fn unsupported() -> ConnectorError {
@@ -71,7 +71,7 @@ pub(crate) struct Catalog {
     pub(crate) iceberg_catalog: Option<String>,
     pub(crate) key: LocalConnectorBindingKey,
     pub(crate) runtime: ConnectorControlRuntimeId,
-    pub(crate) client: Arc<Client>,
+    pub(crate) client: Arc<Metastore>,
     pub(crate) row_projection: bool,
     pub(crate) by_name: bool,
     pub(crate) precision: &'static str,
@@ -190,10 +190,14 @@ impl ConnectorCatalogControlFactory for Factory {
                 by_name: config.by_name,
                 precision: config.precision,
                 iceberg_catalog: config.iceberg_catalog.clone(),
-                client: config
-                    .client
-                    .clone()
-                    .ok_or_else(|| invalid_definition("Missing Hive metastore client"))?,
+                client: Arc::new(Metastore::new(
+                    runtime,
+                    config.cache,
+                    config
+                        .client
+                        .clone()
+                        .ok_or_else(|| invalid_definition("Missing Hive metastore client"))?,
+                )),
             });
             let read = if let Some(storage) = this.storage.get(properties_ref.handle()) {
                 let listing = Arc::new(Listing {

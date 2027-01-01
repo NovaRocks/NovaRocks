@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Raw HMS observations. Installation identity is local to this FE. Access
+//! decisions, projections and effective partition predicates remain per use.
+mod entry;
+mod metastore;
+use entry::Cache;
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, ConnectorRequestContext as Context,
+};
+use novarocks_connector_types::{
+    ConnectorControlRuntimeId as Runtime, ConnectorError as Error, ConnectorErrorKind, TupleDomain,
+};
+use novarocks_hive_metastore::{
+    Client, Database, Partition, Table, TableSummary, partition_values,
+};
+use std::{
+    collections::BTreeMap,
+    hash::{Hash, Hasher},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Settings {
+    pub ttl: Duration,
+    pub capacity: usize,
+    pub query_capacity: usize,
+    pub partitions: bool,
+    pub missing: bool,
+    pub missing_partitions: bool,
+}
+
+#[derive(Clone, Hash, Eq, PartialEq)]
+struct Relation(String, String);
+impl Relation {
+    fn new(db: &str, table: &str) -> Self {
+        Self(db.to_owned(), table.to_owned())
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct Filter {
+    table: Relation,
+    columns: Vec<String>,
+    domain: TupleDomain<String>,
+    parts: Option<Vec<String>>,
+}
+impl Hash for Filter {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        // A partial HMS specification may represent several compact domains.
+        // Equality above checks the full predicate even in that case.
+        (&self.table, &self.columns, &self.parts).hash(h)
+    }
+}
+
+#[derive(Clone)]
+struct PartitionKey {
+    table: Relation,
+    values: Vec<String>,
+    name: Option<String>,
+}
+impl PartitionKey {
+    fn named(table: &Relation, name: &str) -> Result<Self> {
+        let values = partition_values(name).ok_or_else(|| {
+            Error::new(
+                ConnectorErrorKind::InvalidRequest,
+                "Invalid Hive partition name",
+            )
+        })?;
+        Ok(Self {
+            table: table.clone(),
+            values,
+            name: Some(name.into()),
+        })
+    }
+}
+impl PartialEq for PartitionKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.table == other.table && self.values == other.values
+    }
+}
+impl Eq for PartitionKey {}
+impl Hash for PartitionKey {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        (&self.table, &self.values).hash(h)
+    }
+}
+
+struct Layer {
+    databases: Cache<(), Vec<String>>,
+    database: Cache<String, Option<Database>>,
+    tables: Cache<String, Vec<TableSummary>>,
+    table: Cache<Relation, Option<Table>>,
+    searches: Cache<(String, &'static str), Vec<String>>,
+    filters: Cache<Filter, Option<Vec<String>>>,
+    partitions: Cache<PartitionKey, Option<Partition>>,
+}
+impl Layer {
+    fn new(settings: Settings, query: bool) -> Self {
+        let limit = if query {
+            settings.query_capacity
+        } else {
+            settings.capacity
+        };
+        let ttl = (!query).then_some(settings.ttl);
+        let partition_ttl = if query || settings.partitions {
+            ttl
+        } else {
+            Some(Duration::ZERO)
+        };
+        Self {
+            databases: Cache::new(limit, ttl),
+            database: Cache::new(limit, ttl),
+            tables: Cache::new(limit, ttl),
+            table: Cache::new(limit, ttl),
+            searches: Cache::new(limit, ttl),
+            filters: Cache::new(limit, partition_ttl),
+            partitions: Cache::new(limit, partition_ttl),
+        }
+    }
+}
+#[derive(Default)]
+struct Queries(Mutex<BTreeMap<Runtime, Arc<Layer>>>);
+
+pub struct Metastore {
+    runtime: Runtime,
+    settings: Settings,
+    shared: Arc<Layer>,
+    client: Arc<Client>,
+}
+
+impl Metastore {
+    pub(crate) fn new(runtime: Runtime, settings: Settings, client: Arc<Client>) -> Self {
+        Self {
+            runtime,
+            settings,
+            shared: Arc::new(Layer::new(settings, false)),
+            client,
+        }
+    }
+    fn query(&self, ctx: &Context) -> Arc<Layer> {
+        let queries = ctx.request_scope_extension_or_insert_with(Queries::default);
+        queries
+            .0
+            .lock()
+            .expect("Hive request cache")
+            .entry(self.runtime)
+            .or_insert_with(|| Arc::new(Layer::new(self.settings, true)))
+            .clone()
+    }
+    pub(crate) fn origins(
+        &self,
+    ) -> impl Iterator<Item = &novarocks_resource_api::ThriftServiceOrigin> {
+        self.client.origins()
+    }
+}
+
+#[cfg(test)]
+mod tests;

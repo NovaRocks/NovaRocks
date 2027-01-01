@@ -4987,6 +4987,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "futures",
+ "hashlink",
  "iana-time-zone",
  "novarocks-access-control",
  "novarocks-access-control-rules",

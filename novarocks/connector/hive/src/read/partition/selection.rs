@@ -169,7 +169,7 @@ impl Plan {
 
     pub(in crate::read) async fn prepare(
         self,
-        client: &Client,
+        client: &Metastore,
         request: &ConnectorRequestContext,
         settings: PartitionSettings,
         projection: Option<(&Parameters, &Storage)>,
@@ -201,10 +201,11 @@ impl Plan {
                         request,
                         &self.schema,
                         &self.table,
+                        self.keys.iter().map(|key| key.name.clone()).collect(),
+                        &compact,
                         self.parts(&compact, settings.canonical),
                     )
-                    .await
-                    .map_err(Error::from)?
+                    .await?
                     .ok_or_else(|| {
                         Error::new(
                             Kind::NotFound,
