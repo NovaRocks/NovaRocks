@@ -115,6 +115,7 @@ code-anchors:
 - [ADR-0450](ADR-0450-install-scan-drivers-independently-of-computation.md) — 扫描组、共享在途上限与计算宽度为何分别确定（active）
 领域哲学：runtime filter 是保守预过滤，activation、等待和降级只影响性能，join 本体负责结果语义。SQL 和完成计划复核共用结构等待图。FE 封存可选 split feedback 等待前沿同一图检验候选，部署层独立核对绑定、发布者和载荷资格。运行时沿原期限等候或继续。
 
+- [ADR-0481](ADR-0481-wait-for-runtime-filters-once-before-the-first-split.md) — 探测侧扫描该为过滤等多久、在哪里等，晚到的过滤还能怎样用（active，取代 ADR-0003，部分替代 ADR-0027、0209、0269、0371、计划构造版 ADR-0353 和 Iceberg 懒发现版 ADR-0406）
 - [ADR-0443](ADR-0443-probe-runtime-filter-membership-in-batches.md) — 成员过滤如何批量查询并共享消费端索引，谁决定行掩码和效果（active，部分替代 ADR-0043）
 - [ADR-0269](ADR-0269-cte-multicast-freezes-exact-branches.md) — 静态 activation 与可选 split feedback 等待为何共用准确的算子等待图，部署为何按原绑定、发布者和期限行事（active）
 - [ADR-0426](ADR-0426-collect-join-membership-by-task.md) — 普通 Join 何时能排除探测键，广播副本无法生成产物时如何通知（active，部分替代 ADR-0391 和 ADR-0415）
@@ -122,9 +123,8 @@ code-anchors:
 - [ADR-0391](ADR-0391-derive-runtime-filter-completion-from-join-distribution.md) — 消费者怎样知道过滤器已经完整，等待方式、反馈和合并方式由什么决定（active，部分替代 ADR-0371／0044／0043／0027，广播向 FE 反馈由 ADR-0415 替代，分布与 BE 路由仍有效，普通 Join 覆盖单位见 ADR-0426）
 - ADR-0001 — runtime filter 等待环为何静态 strict-fail，而不是靠运行时 timeout 兜底（active）
 - ADR-0002 — 无结构冲突的 multicast 分支为何保持耦合反压（active，结构冲突分支由 ADR-0286 部分替代）
-- ADR-0003 — RF consumer 为何默认 BlockingSnapshot、NonBlockingLive 只做定点降级（active）
 - [ADR-0209](ADR-0209-receiver-authorized-exchange-units-and-shared-wait-graph.md) — 接收授予与有序重放为何独立于严格消费和实际退出，结构等待为何共用纯算法而策略仍归 SQL（active；部分替代 ADR-0027/0208，其余规划与写入规则保留）（集合运算的探测门由 ADR-0243 细化，共享等待图与耦合背压保留）（停止不再欠对端确认，由 ADR-0387 更新）（路由关闭归接收端点，由 ADR-0397 替代）
-- ADR-0027 — Runtime Filter 规划为何由 SQL 私有拥有、角色之间只交换封存 wire facts（active；等待图纯算法的物理归属由 ADR-0209 部分替代，SQL 策略与封存边界保留，覆盖条件由 ADR-0391 替代）
+- ADR-0027 — Runtime Filter 规划为何由 SQL 私有拥有、角色之间只交换封存 wire facts（active；等待图纯算法的物理归属由 ADR-0209 部分替代，SQL 策略与封存边界保留，覆盖条件由 ADR-0391 替代，激活方式由 ADR-0481 退役）
 - ADR-0043 — Runtime Filter row/scan evaluator 为何统一由 Execution 拥有、Backend 只提供 artifact query（active，最终域载荷由 ADR-0391 退役，成员单值查询由 ADR-0443 替代）
 - ADR-0044 — Runtime Filter participant 物理生命周期为何由 Backend 拥有、Execution 保留语义值与 evaluator（active，覆盖见证由 ADR-0391 替代）
 - ADR-0128 — Lifecycle canonical engine is private behind typed digest APIs（active）
@@ -136,6 +136,7 @@ code-anchors:
 - [ADR-0188](ADR-0188-optional-pr-validation-and-formal-admission.md) — PR 完整反馈为何以独立非必需检查展示真实状态，并与正式准入共用执行步骤（superseded by ADR-0368）
 - [ADR-0189](ADR-0189-merge-queue-admission-and-current-attempt-evidence.md) — 合入队列准入为何绑定指定执行上下文、显式启用范围与当前批次证据（superseded by ADR-0368）
 
+- [ADR-0003](ADR-0003-rf-activation-blocking-default-live-targeted.md) — BE 消费者为何默认阻塞等待过滤（superseded → ADR-0481）
 - ADR-0114 — participant 分类为何以载荷为唯一权威表示，删除自证式派生的 participant_roles 字段（superseded → ADR-0135）
 - ADR-0041 — Runtime Filter scan-domain 评估为何由 Execution 拥有、Core 只提供中立 artifact capability（superseded → ADR-0043）
 - ADR-0076 — Runtime Filter terminal observation 为何由 Backend participant 有界聚合、并仅经 typed QLC contribution 出域（superseded → ADR-0078）
@@ -402,6 +403,8 @@ code-anchors:
 - [ADR-0463](ADR-0463-bind-iceberg-rest-authorization-to-each-reader.md) — Iceberg REST 如何对原语句的同一输入分别授权并保留创建结果（active）
 - [ADR-0471](ADR-0471-bind-iceberg-storage-credentials-to-the-table-access.md) — 同一前缀下不同表和读者如何独立取得与续期文件凭据（active，部分替代 ADR-0145、0151、0292）
 - [ADR-0176](ADR-0176-iceberg-rest-request-vocabulary-and-supported-server-floor.md) — Iceberg REST 请求词汇为何归连接器、`add-schema` 为何不带 `last-column-id`（支持下限为 Iceberg Java 1.9 语义），view 替换为何总是新增带操作身份的版本并以 `-1` 选择、语义校验为何在派发之前（active；部分替代 ADR-0174 的 core U2/P8/View API 保留项与 ADR-0175 的 core REST 补丁妥协）
+- [ADR-0482](ADR-0482-separate-hive-metastore-connection-failover-from-read-retries.md) — HMS 首轮怎样按实际地址准入、校验身份和换址，方法重试何时结束（active）
+- [ADR-0481](ADR-0481-bind-read-only-hive-metastore-calls-to-the-selected-catalog.md) — 共享 HMS 读取怎样传递目录、初始化身份并区分对象缺失与服务失败（active）
 - [ADR-0169](ADR-0169-read-only-hms-and-single-writer-admission.md) — catalog owner 为何在零副作用点统一准入、HMS 永久只读，并保留 publication 分离（active；作业来源、按 catalog 分离完成与 job 取消条款由 ADR-0232 部分替代；Hadoop 单写者条款由 ADR-0303 退役）
 - ADR-0140 — Provider 契约与测试机制的隔离原则（active，StateStore 专属 API 与 testkit 由 ADR-0343 退役，守卫由 ADR-0190 部分替代）
 - [ADR-0158](ADR-0158-bounded-parquet-range-preparation.md) — Parquet 扫描为何由共享 Range 服务派发，并由单一 B/N 后继窗口维持顺序与责任（active；其「同步 reader 占用扫描线程」的妥协已由 ADR-0159 兑现，ADR-0450 调整预取归属和解码并发，保留共享 Range 服务及推测预算）
@@ -454,6 +457,7 @@ code-anchors:
 - [ADR-0406](ADR-0406-settle-http-results-on-the-original-statement-and-drive-commands-independently.md) — HTTP 取页、原语句首因与命令退出怎样衔接，清理何时交接或保管（active，部分替代写者 ADR-0370 裁决 1 的激活计算位置）
 - [ADR-0412](ADR-0412-publish-development-catalogs-after-materialization.md) — 开发目录何时公开，删除和重建如何影响正在绑定与已绑定的读者（active，部分替代 ADR-0343 第 2 条与 ADR-0130 的首次装载回执）
 - [ADR-0401](ADR-0401-collect-final-statistics-in-one-job-per-execution.md) — 查询停止后谁去各台 Worker 取最终统计，取不到时结果、EXPLAIN ANALYZE 和资源释放各等多久（active，部分替代 ADR-0312 裁决 2 的诊断期限和 ADR-0350 裁决 6 的诊断窗口与单次读取。查询详情也重试到清理期限，见 [ADR-0471](ADR-0471-read-task-details-from-the-original-worker-and-split-diagnostic-periods.md)）
+- [ADR-0480](ADR-0480-order-scans-by-withholding-their-splits.md) — Join 的构建侧未读完时，怎样推迟探测侧而不改变 Task 的安装（active，部分替代 Split 分配版 ADR-0399 第 3 条）
 - [ADR-0399](ADR-0399-let-the-execution-writer-own-split-assignment.md) — 谁决定取批、选址和关源，慢源怎样不拖住其他源和取消，作业 panic 后源怎么处理（active，部分替代 ADR-0370 第 4 条的取批循环 panic 处理）
 - [ADR-0396](ADR-0396-retry-root-reads-and-succeed-after-delivering-end.md) — Root 读取短暂失败时怎样恢复，查询在哪一刻算成功，关闭节点要不要先等结果读取停下（active，部分替代 ADR-0350 第 5 条的读取封口）
 - [ADR-0461](ADR-0461-prefer-stable-workers-for-cacheable-splits.md) — FE 在合格目标内选择稳定的首选 Worker，首选窗口满时如何继续派发（active，部分替代分片选址版 ADR-0390 第 1 条）
@@ -652,7 +656,7 @@ code-anchors:
 
 - [ADR-0254](ADR-0254-exact-temporal-values-and-frozen-statement-time.md) — 精确时态值如何保留逐值时区，语句环境与规则如何在折叠、执行、存储和结果呈现之间传递（active）
 
-- [ADR-0353](ADR-0353-check-rewrite-semantics-at-plan-construction.md) — 生成时如何保证分布式改写语义，独立片段怎样按端口、列和过滤器端点执行（active，RF 片段内容部分由 ADR-0371 替代）
+- [ADR-0353](ADR-0353-check-rewrite-semantics-at-plan-construction.md) — 生成时如何保证分布式改写语义，独立片段怎样按端口、列和过滤器端点执行（active，RF 片段内容部分由 ADR-0371 替代，激活方式由 ADR-0481 退役）
 - [ADR-0371](ADR-0371-bind-runtime-filters-on-fragment-endpoints.md) — FE 如何统一分配过滤器绑定编号，BE 如何只凭本地端点和部署执行（active，覆盖、归约与见证部分由 ADR-0391 替代）
 - [ADR-0253](ADR-0253-aggregate-filters-select-original-rows-per-call.md) — 普通聚合怎样按原行逐调用选行，并保留分组集求值和分阶段状态来源（active，保留逐调用 FILTER 与状态语义，中间列见 ADR-0353）
 

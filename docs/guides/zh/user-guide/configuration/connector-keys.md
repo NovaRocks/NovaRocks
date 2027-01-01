@@ -307,6 +307,12 @@ FE 为新建表设置对象存储布局的默认值，默认 `false`。已有表
 
 FE 默认开启排序写入。会话属性 `sorted_writing_enabled` 可覆盖该值。关闭后写入无序文件，保留表的排序定义。
 
+### `iceberg.dynamic-filtering.wait-timeout`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 上每个扫描在分派首批数据前最多等动态过滤多久，非负时长，默认 `1s`。从允许这个扫描分派数据时起算，只等能减少读取的列，没有这样的列时不等。到期后照常读取，晚到的过滤仍会用在后面的数据上。`0s` 不等待。会话属性 [`dynamic_filtering_wait_timeout`](session-usage.md#dynamic_filtering_wait_timeout) 可覆盖该值。
+
 ### `iceberg.query-partition-filter-required`
 
 <!-- doc:config catalog/*.properties -->
@@ -709,7 +715,7 @@ Parquet 读取块大小设置。与分区、文件和网络请求大小分别观
 
 <!-- doc:config novarocks/catalog/*.properties -->
 
-非负时长，默认 `20s`。仅在存在可用目标时等待首批。显式设置的 [FE 上限](runtime-keys.md#novarocksruntimeconnector-split-initial-dynamic-filter-wait-cap-ms) 仍生效。
+非负时长，默认 `20s`。从允许放置 Split 时起算，等待能用于远端读取的过滤列。没有这样的列时不等待，到期后按已知条件读取。`0s` 不等待。
 
 ### `experimental.join-pushdown.automatic.max-join-to-tables-ratio`
 

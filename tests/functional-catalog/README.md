@@ -558,6 +558,15 @@ Predicate evaluation, coercion, and SQL three-valued filtering
 - `system-scenario:auth-g4/policy-errors` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-rewrite` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
+### `hive.hms-interop`
+
+Hive Metastore protocol interoperability across service versions
+
+**System primary**
+
+- `system-scenario:connector/hive-hms-failover` · [definition](../system-test-runner/src/scenarios/hive_hms_failover.rs)
+- `system-scenario:connector/hive-hms-protocol` · [definition](../system-test-runner/src/scenarios/hive_hms_protocol.rs)
+
 ### `iceberg.ddl`
 
 Iceberg namespace and table definition and property management
@@ -2211,6 +2220,8 @@ Runtime filter generation, delivery, and safe application
 - `sql-case:runtime-filter/runtime_filter_semi_join_exists`
 - `sql-case:runtime-filter/runtime_filter_three_table_chain`
 - `sql-case:runtime-filter/runtime_filter_topn_planner_generated`
+- `sql-case:runtime-filter/runtime_filter_typed_keys`
+- `sql-case:runtime-filter/scan_waits`
 
 **System primary**
 
@@ -2220,6 +2231,7 @@ Runtime filter generation, delivery, and safe application
 - `system-scenario:runtime-filter/feedback-unavailable` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 - `system-scenario:runtime-filter/final-node-execution-diagnostics` · [definition](../system-test-runner/src/scenarios/runtime_filter/final_node_execution.rs)
 - `system-scenario:runtime-filter/foreign-attempt-rejection` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:runtime-filter/late-filter` · [definition](../system-test-runner/src/scenarios/runtime_filter/late_filter.rs)
 - `system-scenario:runtime-filter/partitioned-feedback-pruning` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 
 **System secondary**
@@ -2321,6 +2333,7 @@ Data-split placement and scan producer execution across pipelines
 
 **System primary**
 
+- `system-scenario:scan/build-before-probe` · [definition](../system-test-runner/src/scenarios/scan_order.rs)
 - `system-scenario:scan/iceberg-cache-affinity` · [definition](../system-test-runner/src/scenarios/iceberg_large_read.rs)
 - `system-scenario:scan/iceberg-cache-catalog-eligibility` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:scan/iceberg-cache-preference-off` · [definition](../system-test-runner/src/scenarios/connector.rs)
@@ -2436,6 +2449,7 @@ SQL session configuration and property semantics
 **SQL primary**
 
 - `sql-case:iceberg/partition_filter_required`
+- `sql-case:session/execution_policy`
 - `sql-case:session/iceberg_read_block_session_properties`
 - `sql-case:session/join_distribution_session_properties`
 - `sql-case:session/join_reordering_session_properties`

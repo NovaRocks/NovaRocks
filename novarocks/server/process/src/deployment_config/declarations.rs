@@ -744,6 +744,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Minimum age of a completed query eligible for expiration";
     Server, "query.reported-rule-stats-limit", Fe, Supported(Text), Trino("10"),
         "Optimizer rules listed in the details of a query, the slowest first";
+    Server, "query.execution-policy", Fe, Supported(Text), Trino("phased"),
+        "Default order in which queries assign the splits of their scans";
     Server, "hide-inaccessible-columns", Fe, Supported(Boolean), Trino("false"),
         "Hide inaccessible columns in SELECT *";
     Server, "max-recursion-depth", Fe, Supported(Text), Trino("10"),
@@ -878,8 +880,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.catalog-prune-rpc-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Milliseconds";
     Sidecar, "novarocks.runtime.coordination-runtime-worker-threads", Both, Supported(Text), DerivedByOwner("Available parallelism of this role"),
         "Coordination threads for this role. Zero selects available parallelism.";
     Sidecar, "novarocks.runtime.data-runtime-max-blocking-threads", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -937,10 +937,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Sidecar, "novarocks.runtime.query-control-task-update-retry-max-backoff-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.query-control-task-update-rpc-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Milliseconds";
-    Sidecar, "novarocks.runtime.runtime-filter-scan-wait-time-ms-override", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Milliseconds";
-    Sidecar, "novarocks.runtime.runtime-filter-wait-timeout-ms-override", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.scan-io-max-blocking-threads", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";

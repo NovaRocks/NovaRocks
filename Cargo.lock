@@ -2830,6 +2830,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "hermit-abi"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
+
+[[package]]
 name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5162,6 +5168,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-hive-metastore"
+version = "0.1.0"
+dependencies = [
+ "novarocks-config-value",
+ "novarocks-connector-api",
+ "novarocks-connector-types",
+ "novarocks-resource-api",
+ "pem",
+ "pkcs8 0.11.0",
+ "rand 0.8.8",
+ "rcgen",
+ "rustls",
+ "tempfile",
+ "thrift",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "url",
+ "x509-parser",
+]
+
+[[package]]
 name = "novarocks-http-access"
 version = "0.1.0"
 dependencies = [
@@ -6241,11 +6269,13 @@ dependencies = [
  "novarocks-expression-types",
  "novarocks-fs",
  "novarocks-functions",
+ "novarocks-hive-metastore",
  "novarocks-iceberg",
  "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
  "novarocks-proto",
+ "novarocks-resource-api",
  "novarocks-result-types",
  "novarocks-rpc-codec",
  "novarocks-rpc-trust",
@@ -6884,6 +6914,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "num_cpus"
+version = "1.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
+dependencies = [
+ "hermit-abi",
+ "libc",
+]
+
+[[package]]
 name = "num_enum"
 version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7158,6 +7198,15 @@ dependencies = [
  "snap",
  "tokio",
  "zstd 0.14.3",
+]
+
+[[package]]
+name = "ordered-float"
+version = "3.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1e1c390732d15f1d48471625cd92d154e66db2c56645e29a9cd26f4699f72dc"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]
@@ -7719,6 +7768,7 @@ dependencies = [
  "aes-gcm 0.11.1",
  "cbc",
  "der 0.8.3",
+ "getrandom 0.4.3",
  "pbkdf2",
  "rand_core 0.10.1",
  "scrypt",
@@ -7744,6 +7794,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7"
 dependencies = [
  "der 0.8.3",
+ "getrandom 0.4.3",
  "pkcs5",
  "rand_core 0.10.1",
  "spki 0.8.1",
@@ -9705,6 +9756,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "threadpool"
+version = "1.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d050e60b33d41c19108b32cea32164033a9013fe3b46cbd4457559bfbf77afaa"
+dependencies = [
+ "num_cpus",
+]
+
+[[package]]
+name = "thrift"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f8cd99ff3e9130b04b10cd955d18d09aed0fb2f2fc2b4555ef49169fc519efe"
+dependencies = [
+ "byteorder",
+ "log",
+ "ordered-float 3.9.2",
+ "threadpool",
+ "uuid",
+ "varint-rs",
+]
+
+[[package]]
 name = "tikv-jemalloc-ctl"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10327,6 +10401,12 @@ dependencies = [
  "itoa",
  "ryu",
 ]
+
+[[package]]
+name = "varint-rs"
+version = "2.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bfa6c38708f6257f1ec2ca7e5a11f9bbf58a27d7060078b6b333624968183d96"
 
 [[package]]
 name = "vcpkg"

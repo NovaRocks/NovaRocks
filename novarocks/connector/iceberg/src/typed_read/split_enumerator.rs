@@ -36,10 +36,12 @@ use sha2::{Digest, Sha256};
 
 use crate::change_planning::{FileChange, compare_window_files};
 use crate::delete_semantics::{LoadView, project_window_deletes};
-use crate::iceberg::spec::Type;
+use crate::iceberg::spec::{Schema, Type};
+use crate::manifest::scan_pruning::PartitionProjections;
 use crate::read_model::IcebergReadFile;
 #[cfg(test)]
 use crate::read_model::{IcebergReadDeleteFile, IcebergReadDeleteFormat, IcebergReadDeleteKind};
+use crate::read_snapshot::owned_backing::ScanBacking;
 use std::sync::Arc;
 
 use super::change_window::{
@@ -52,7 +54,9 @@ use super::split::{
     IcebergSplitParams, IcebergSplitWeightParameters, ParquetFileDecryptionData,
     iceberg_split_weight,
 };
-use super::table_handle::{IcebergTableHandle, identity_partition_source_field_ids};
+use super::table_handle::{
+    IcebergTableHandle, identity_partition_source_field_ids, physical_domains,
+};
 
 /// Use the immutable manifest location, never an endpoint or a signed request.
 /// The resulting preference is independent of snapshot and page identity.
@@ -138,6 +142,10 @@ pub(crate) struct SplitCutter {
     disk_enabled: bool,
     ordinary_table_query: bool,
     open: Option<(IcebergPlannedDataFile, PlannedFileRanges)>,
+    schema: Arc<Schema>,
+    /// The dynamic filter of the first batch, projected onto partitions. Later
+    /// filters are only compared with file statistics.
+    first_filter: Option<PartitionProjections>,
     effective_predicate: TupleDomain<IcebergColumnHandle>,
     /// Projected base-column field IDs, or `None` when the projection contains
     /// a nested field and the partition-only fast path can never apply.
@@ -155,10 +163,26 @@ pub(crate) struct SplitCutter {
 pub struct IcebergSplitEnumerator {
     files: std::vec::IntoIter<IcebergPlannedDataFile>,
     cutter: SplitCutter,
+    /// Taken by the first batch, which projects its dynamic filter.
+    unopened: Option<Unopened>,
     closed: bool,
     /// Set when planning already proved the scan reads nothing.
     exhausted: bool,
     finish_expanded_file: bool,
+}
+
+struct Unopened {
+    handle: IcebergTableHandle,
+    /// Charged for the projections where the request admits metadata.
+    context: Option<Arc<ConnectorRequestContext>>,
+}
+
+impl std::fmt::Debug for Unopened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Unopened")
+            .field("handle", &self.handle)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -189,6 +213,7 @@ impl IcebergTableHandle {
 impl SplitCutter {
     pub(crate) fn try_new(
         table_handle: &IcebergTableHandle,
+        schema: Arc<Schema>,
         options: IcebergSplitEnumeratorOptions,
         disk_enabled: bool,
     ) -> Result<Self, ConnectorError> {
@@ -239,6 +264,8 @@ impl SplitCutter {
             disk_enabled,
             ordinary_table_query: table_handle.ordinary_table_query(),
             open: None,
+            schema,
+            first_filter: None,
             effective_predicate: table_handle.effective_predicate()?,
             projected_base_field_ids,
             identity_partition_source_field_ids: identity_partition_ids,
@@ -259,9 +286,15 @@ impl SplitCutter {
         self.open.is_none()
     }
 
-    /// Drop the ranges of the open file that were not handed out yet.
-    pub(crate) fn abandon_open_file(&mut self) {
+    /// Take no more files, and drop the ranges of the open one.
+    pub(crate) fn abandon(&mut self) {
         self.open = None;
+        self.first_filter = None;
+    }
+
+    /// Test every file with the partition values this filter allows.
+    pub(crate) fn keep_first_filter(&mut self, filter: Option<PartitionProjections>) {
+        self.first_filter = filter;
     }
 
     /// Cut up to `max_size` splits, taking another file whenever the open one
@@ -272,6 +305,8 @@ impl SplitCutter {
         dynamic_filter: &DynamicFilterSnapshot<IcebergColumnHandle>,
         mut next_file: impl FnMut() -> Option<IcebergPlannedDataFile>,
     ) -> Result<Vec<IcebergSplit>, ConnectorError> {
+        let schema = Arc::clone(&self.schema);
+        let mut predicate = None;
         let mut produced = Vec::new();
         while produced.len() < max_size {
             if let Some(split) = self.next_split()? {
@@ -281,7 +316,14 @@ impl SplitCutter {
             let Some(file) = next_file() else {
                 break;
             };
-            self.take_file(file, dynamic_filter)?;
+            let predicate = match &predicate {
+                Some(predicate) => predicate,
+                None => predicate.insert(physical_domains(
+                    dynamic_filter.current_predicate(),
+                    &schema,
+                )?),
+            };
+            self.take_file(file, predicate)?;
         }
         self.profile.splits_emitted = self
             .profile
@@ -338,11 +380,11 @@ impl SplitCutter {
         Ok(Some(split))
     }
 
-    /// Open the file unless its statistics exclude it.
+    /// Open the file unless its partition or statistics exclude it.
     fn take_file(
         &mut self,
         file: IcebergPlannedDataFile,
-        dynamic_filter: &DynamicFilterSnapshot<IcebergColumnHandle>,
+        dynamic_filter: &TupleDomain<IcebergColumnHandle>,
     ) -> Result<(), ConnectorError> {
         self.profile.files_considered = self.profile.files_considered.saturating_add(1);
         match self.file_pruning_decision(&file, dynamic_filter)? {
@@ -359,23 +401,33 @@ impl SplitCutter {
         Ok(())
     }
 
-    /// Decide whether frozen file statistics exclude a file, and distinguish
+    /// Decide whether frozen manifest facts exclude a file, and distinguish
     /// the dynamic-filter contribution from ordinary static pruning. This is
     /// called only before opening a file cursor, so no pending/returned split is
     /// ever retracted.
     fn file_pruning_decision(
         &self,
         file: &IcebergPlannedDataFile,
-        dynamic_filter: &DynamicFilterSnapshot<IcebergColumnHandle>,
+        dynamic_filter: &TupleDomain<IcebergColumnHandle>,
     ) -> Result<FilePruningDecision, ConnectorError> {
         let effective = &self.effective_predicate;
         let statistics = &file.file_statistics_domain;
         if !effective.overlaps(statistics)? {
             return Ok(FilePruningDecision::Static);
         }
+        let read_file = &file.read_file;
+        if let Some(filter) = &self.first_filter
+            && let Some(spec) = read_file.partition_spec_id.and_then(|id| filter.loaded(id))
+            && !spec.file_may_match(
+                read_file.partition_values.as_ref(),
+                read_file.manifest.file_format,
+            )?
+        {
+            return Ok(FilePruningDecision::Dynamic);
+        }
         // Empty demand was handled at batch entry. For the remaining columns
         // only a new restriction from this batch can remove a candidate.
-        let Some(dynamic) = dynamic_filter.current_predicate().domains() else {
+        let Some(dynamic) = dynamic_filter.domains() else {
             return Ok(FilePruningDecision::Dynamic);
         };
         for (column, domain) in dynamic {
@@ -635,6 +687,32 @@ fn encode_partition_data_json(
         .to_json_string())
 }
 
+impl Unopened {
+    /// The partition values the filter allows, once per spec of the snapshot.
+    fn project(
+        self,
+        filter: &DynamicFilterSnapshot<IcebergColumnHandle>,
+        schema: &Arc<Schema>,
+    ) -> Result<Option<PartitionProjections>, ConnectorError> {
+        let predicate = physical_domains(filter.current_predicate(), schema)?;
+        let Some(domain) = self.handle.read_domain().filter(|_| !predicate.is_all()) else {
+            return Ok(None);
+        };
+        let mut projections = PartitionProjections::new(
+            Arc::clone(schema),
+            self.handle.table_format(),
+            Arc::new(predicate.into_owned()),
+            ScanBacking::new(self.context.as_ref()),
+        );
+        for spec_id in self.handle.partition_spec_jsons().keys() {
+            projections.for_files(*spec_id, || {
+                self.handle.resolve_partition_spec(domain, *spec_id)
+            })?;
+        }
+        Ok(Some(projections))
+    }
+}
+
 impl IcebergSplitEnumerator {
     pub fn try_new(
         table_handle: &IcebergTableHandle,
@@ -642,7 +720,8 @@ impl IcebergSplitEnumerator {
         options: IcebergSplitEnumeratorOptions,
         disk_enabled: bool,
     ) -> Result<Self, ConnectorError> {
-        let cutter = SplitCutter::try_new(table_handle, options, disk_enabled)?;
+        let schema = Arc::new(table_handle.parse_table_schema()?);
+        let cutter = SplitCutter::try_new(table_handle, schema, options, disk_enabled)?;
         // Recording this here keeps `next_batch` from walking a file list that
         // cannot contribute.
         let exhausted = table_handle.reads_nothing()?;
@@ -661,6 +740,10 @@ impl IcebergSplitEnumerator {
         Ok(Self {
             files: files.into_iter(),
             cutter,
+            unopened: Some(Unopened {
+                handle: table_handle.clone(),
+                context: None,
+            }),
             closed: false,
             exhausted,
             finish_expanded_file: table_handle.is_mv_refresh_input(),
@@ -676,6 +759,16 @@ impl IcebergSplitEnumerator {
         let mut source = Self::try_new(table_handle, files, options, disk_enabled)?;
         source.finish_expanded_file = true;
         Ok(source)
+    }
+
+    /// Charge the metadata this source keeps to the request that opened it.
+    pub(crate) fn charged_to(mut self, context: Option<&ConnectorRequestContext>) -> Self {
+        if let Some(unopened) = &mut self.unopened {
+            unopened.context = context
+                .filter(|context| context.io_admission().is_some())
+                .map(|context| Arc::new(context.clone()));
+        }
+        self
     }
 
     fn delivered_every_file(&self) -> bool {
@@ -707,8 +800,14 @@ impl ConnectorSplitEnumerator for IcebergSplitEnumerator {
             // Refresh can prune unopened files but must deliver all ranges
             // of a file whose first range was already assigned.
             if !self.finish_expanded_file {
-                self.cutter.abandon_open_file();
+                self.cutter.abandon();
             }
+        }
+        if let Some(unopened) = self.unopened.take()
+            && self.files.len() != 0
+        {
+            let filter = unopened.project(dynamic_filter, &self.cutter.schema)?;
+            self.cutter.keep_first_filter(filter);
         }
         let files = &mut self.files;
         let produced = self.cutter.cut(max_size, dynamic_filter, || files.next())?;
@@ -726,7 +825,7 @@ impl ConnectorSplitEnumerator for IcebergSplitEnumerator {
     /// caller that raced this close still owns the splits it was handed.
     fn close(&mut self) -> Result<(), ConnectorError> {
         self.closed = true;
-        self.cutter.abandon_open_file();
+        self.cutter.abandon();
         self.files = Vec::new().into_iter();
         Ok(())
     }

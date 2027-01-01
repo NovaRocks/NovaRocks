@@ -141,7 +141,10 @@ async fn pruning_the_files_that_held_back_a_read_starts_it() {
     assert!(poll(&mut source, &Filter::all_complete()).is_pending());
     settle().await;
     let filter = Filter::new(region_is(&table, &["b"]), true);
-    let drained = tokio::time::timeout(Duration::from_secs(30), drain(&mut source, &filter));
+    let drained = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        drain(&mut source, &filter),
+    );
     assert!(
         drained
             .await

@@ -61,7 +61,7 @@ pub(super) const SYSTEM: &[StandardProperty] = &[
     property!("enable_intermediate_aggregations", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Enable the use of intermediate aggregations"),
     property!("enable_stats_calculator", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Enable statistics calculator"),
     property!("exchange_compression_codec", Kind::Enum(&["NONE", "LZ4", "ZSTD"]), false, Domain::Any, Effect::Tuning, "Compression codec used for data in exchanges, supports NONE, LZ4, ZSTD. Possible values: [NONE, LZ4, ZSTD]"),
-    property!("execution_policy", Kind::Varchar, false, Domain::Any, Effect::Tuning, "Policy used for scheduling query tasks"),
+    property!("execution_policy", Kind::Varchar, false, Domain::Any, Effect::Applied, "Policy used for scheduling query tasks"),
     property!("fault_tolerant_execution_adaptive_join_reordering_enabled", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Reorder partitioned join based on run time stats in fault tolerant execution"),
     property!("fault_tolerant_execution_adaptive_join_reordering_min_size_threshold", Kind::DataSize, true, Domain::Any, Effect::Tuning, "The minimum size of the right side of join to consider reordering"),
     property!("fault_tolerant_execution_adaptive_join_reordering_size_difference_ratio", Kind::Double, true, Domain::Double(1.0, f64::INFINITY), Effect::Tuning, "The ratio of difference in estimated size of right and left side of join to consider reordering"),
@@ -214,7 +214,7 @@ pub(super) const SPOOLING: &[StandardProperty] = &[
 pub(super) const ICEBERG: &[StandardProperty] = &[
     property!("bucket_execution_enabled", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Enable bucket-aware execution: use physical bucketing information to optimize queries"),
     property!("collect_extended_statistics_on_write", Kind::Boolean, false, Domain::Any, Effect::Applied, "Collect extended statistics during writes"),
-    property!("dynamic_filtering_wait_timeout", Kind::Duration, false, Domain::Any, Effect::Tuning, "Duration to wait for completion of dynamic filters during split generation"),
+    property!("dynamic_filtering_wait_timeout", Kind::Duration, false, Domain::Any, Effect::Applied, "Duration to wait for completion of dynamic filters during split generation"),
     property!("expire_snapshots_min_retention", Kind::Duration, false, Domain::Any, Effect::Applied, "Minimal retention period for expire_snapshot procedure"),
     property!("hive_catalog_name", Kind::Varchar, true, Domain::Any, Effect::QuerySemantics, "Catalog to redirect to when a Hive table is referenced"),
     property!("idle_writer_min_file_size", Kind::DataSize, false, Domain::Any, Effect::Tuning, "Minimum data written by a single partition writer before it can be consider as 'idle' and could be closed by the engine"),

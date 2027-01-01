@@ -96,12 +96,11 @@ SET SESSION novarocks_disable_optimizer_rules = '';
 -- @expect_runtime_filter_detail=completed-channel
 -- @expect_runtime_filter_detail=accepted-producer
 -- @expect_runtime_filter_detail=sent-acked-transport
--- @expect_runtime_filter_detail=delivered-applied-consumer
+-- @expect_runtime_filter_detail=delivered-consumer
 -- @expect_runtime_filter_total_at_least=channel_completed_count,1
 -- @expect_runtime_filter_total_at_least=producer_accepted_count,1
 -- @expect_runtime_filter_total_at_least=transport_sent_count,1
 -- @expect_runtime_filter_total_at_least=transport_acked_count,1
--- @expect_runtime_filter_total_at_least=consumer_input_rows,1
 SELECT 'partitioned_probe' AS scenario, COUNT(*) AS row_count, COALESCE(SUM(p.id), 0) AS id_sum
 FROM ${case_db}.rf_dist_part_probe p
 JOIN ${case_db}.rf_dist_part_build b ON p.k = b.k
@@ -109,7 +108,6 @@ WHERE b.flag = 'Y';
 
 -- @skip_result_check=true
 -- @normalize_explain_timing=true
--- @result_contains=RuntimeFilterApply: input_rows=2000 output_rows=1000
 -- @result_contains=dynamic filter channel
 -- @result_contains=Profile: tasks=
 -- @result_contains=HASH JOIN (PARTITIONED
@@ -129,7 +127,7 @@ JOIN ${case_db}.rf_dist_part_build b ON p.k = b.k
 WHERE b.flag = 'Y';
 
 -- Add nullable rows only after the existing ordinary-equality proof so its
--- stable row-count and RuntimeFilterApply assertions remain unchanged.
+-- stable row-count assertions remain unchanged.
 INSERT INTO ${case_db}.rf_dist_part_probe VALUES
     ROW(2001, NULL),
     ROW(2002, NULL);
@@ -163,12 +161,11 @@ SET SESSION novarocks_disable_optimizer_rules = '';
 -- @expect_runtime_filter_detail=completed-channel
 -- @expect_runtime_filter_detail=accepted-producer
 -- @expect_runtime_filter_detail=sent-acked-transport
--- @expect_runtime_filter_detail=delivered-applied-consumer
+-- @expect_runtime_filter_detail=delivered-consumer
 -- @expect_runtime_filter_total_at_least=channel_completed_count,1
 -- @expect_runtime_filter_total_at_least=producer_accepted_count,1
 -- @expect_runtime_filter_total_at_least=transport_sent_count,1
 -- @expect_runtime_filter_total_at_least=transport_acked_count,1
--- @expect_runtime_filter_total_at_least=consumer_input_rows,1
 SELECT CASE
          WHEN COUNT(*) = 2 AND COALESCE(SUM(p.id), 0) = 4003
            THEN 'partitioned_null_safe_ok'
@@ -179,9 +176,10 @@ JOIN ${case_db}.rf_dist_part_build b ON p.k  IS NOT DISTINCT FROM  b.k
 WHERE p.id >= 2001 AND b.flag = 'Y';
 
 -- Grouping absorbs the probe input while the smaller direct branch builds.
+-- Both read the shared relation, so no scan can take the filter.
 -- @skip_result_check=true
 -- @result_contains=SINK multicast
--- @result_contains=BlockingSnapshot
+-- @result_not_contains=consumer binding fragment=
 EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 WITH shared AS (
     SELECT k FROM ${case_db}.rf_dist_part_probe
@@ -211,14 +209,13 @@ SELECT count(*) AS matching_rows, sum(g.key_rows) AS grouped_rows
 FROM grouped g
 JOIN small_build b ON g.k = b.k;
 
--- Preserve the nested join order so the full producer/scan wait remains visible.
+-- Preserve the nested join order so the outer filter reaches the scan its own build reads.
 SET SESSION join_reordering_strategy = 'NONE';
 SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 
 -- @skip_result_check=true
 -- @result_contains=SINK multicast
--- @result_contains=BlockingSnapshot
--- @result_contains=StartUnfilteredThenApplyComplete
+-- @result_contains=consumer binding fragment=
 EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 WITH shared AS (
     SELECT k FROM ${case_db}.rf_dist_part_probe

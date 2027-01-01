@@ -154,17 +154,6 @@ closed!(
     OrderedRange,
     EmptyDomain
 );
-closed!(
-    granularity,
-    read_granularity,
-    LateApplyGranularity,
-    LateApplyGranularity,
-    Row,
-    Batch,
-    RowGroup,
-    Split,
-    File
-);
 fn vec_map<T, U>(
     xs: &[T],
     w: &mut CompileCheckpoints<'_>,
@@ -638,7 +627,6 @@ fn count_filters(
                 binding_id(p.binding_id)?;
                 count_endpoint(c, None, p.endpoint.as_ref(), w)?;
                 read_apply(req(p.apply_point.as_ref())?)?;
-                read_activation(req(p.activation.as_ref())?)?;
                 c.list::<p::RuntimeFilterArtifactCapability, i32>(
                     p.capabilities.len(),
                     p.capabilities.capacity(),
@@ -650,8 +638,7 @@ fn count_filters(
                 }
                 use wire::runtime_filter_consumer_target::Kind as T;
                 match req(req(p.target.as_ref())?.kind.as_ref())? {
-                    T::JoinProbeKey(_)
-                    | T::JoinKeyScan(_)
+                    T::JoinKeyScan(_)
                     | T::AggregateTopnScan(_)
                     | T::ContentDemandScan(_)
                     | T::RequiredScopeScan(_) => (),
@@ -1409,38 +1396,6 @@ fn read_apply(p: &wire::RuntimeFilterApplyPoint) -> Result<p::RuntimeFilterApply
         K::ScanSource(_) => p::RuntimeFilterApplyPoint::ScanSource,
     })
 }
-fn encode_activation(
-    p: p::RuntimeFilterConsumerActivation,
-) -> wire::RuntimeFilterConsumerActivation {
-    use wire::runtime_filter_consumer_activation::Kind as K;
-    wire::RuntimeFilterConsumerActivation {
-        kind: Some(match p {
-            p::RuntimeFilterConsumerActivation::BlockingSnapshot => K::BlockingSnapshot(Empty {}),
-            p::RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete { late_apply } => {
-                K::StartUnfilteredThenApplyComplete(granularity(late_apply))
-            }
-            p::RuntimeFilterConsumerActivation::NonBlockingLive { late_apply } => {
-                K::NonBlockingLive(granularity(late_apply))
-            }
-        }),
-    }
-}
-fn read_activation(
-    p: &wire::RuntimeFilterConsumerActivation,
-) -> Result<p::RuntimeFilterConsumerActivation, E> {
-    use wire::runtime_filter_consumer_activation::Kind as K;
-    Ok(match req(p.kind.as_ref())? {
-        K::BlockingSnapshot(_) => p::RuntimeFilterConsumerActivation::BlockingSnapshot,
-        K::StartUnfilteredThenApplyComplete(n) => {
-            p::RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-                late_apply: read_granularity(*n)?,
-            }
-        }
-        K::NonBlockingLive(n) => p::RuntimeFilterConsumerActivation::NonBlockingLive {
-            late_apply: read_granularity(*n)?,
-        },
-    })
-}
 fn encode_producer_target(p: &p::RuntimeFilterProducerTarget) -> wire::RuntimeFilterProducerTarget {
     use wire::runtime_filter_producer_target::Kind as K;
     wire::RuntimeFilterProducerTarget {
@@ -1503,7 +1458,6 @@ fn encode_consumer_target(p: &p::RuntimeFilterConsumerTarget) -> wire::RuntimeFi
     wire::RuntimeFilterConsumerTarget {
         kind: Some(match p {
             p::RuntimeFilterConsumerTarget::RequiredScopeScan => K::RequiredScopeScan(Empty {}),
-            p::RuntimeFilterConsumerTarget::JoinProbeKey => K::JoinProbeKey(Empty {}),
             p::RuntimeFilterConsumerTarget::ScanField => K::JoinKeyScan(Empty {}),
             p::RuntimeFilterConsumerTarget::AggregateTopNScan => K::AggregateTopnScan(Empty {}),
             p::RuntimeFilterConsumerTarget::ContentDemandScan => K::ContentDemandScan(Empty {}),
@@ -1516,7 +1470,6 @@ fn decode_consumer_target(
     use wire::runtime_filter_consumer_target::Kind as K;
     Ok(match req(p.kind.as_ref())? {
         K::RequiredScopeScan(_) => p::RuntimeFilterConsumerTarget::RequiredScopeScan,
-        K::JoinProbeKey(_) => p::RuntimeFilterConsumerTarget::JoinProbeKey,
         K::JoinKeyScan(_) => p::RuntimeFilterConsumerTarget::ScanField,
         K::AggregateTopnScan(_) => p::RuntimeFilterConsumerTarget::AggregateTopNScan,
         K::ContentDemandScan(_) => p::RuntimeFilterConsumerTarget::ContentDemandScan,
@@ -1573,7 +1526,6 @@ fn encode_filter(
                 endpoint: Some(encode_endpoint(&p.endpoint, w)?),
                 apply_point: Some(encode_apply(p.apply_point)),
                 capabilities: vec_map(&p.capabilities, w, |k, _| Ok(capability(*k)))?,
-                activation: Some(encode_activation(p.activation)),
                 target: Some(encode_consumer_target(&p.target)),
             })
         })?,
@@ -1629,7 +1581,6 @@ fn decode_filter(
                     endpoint: decode_endpoint(req(p.endpoint.as_ref())?, w)?,
                     apply_point: read_apply(req(p.apply_point.as_ref())?)?,
                     capabilities: box_map(&p.capabilities, w, |k, _| read_capability(*k))?,
-                    activation: read_activation(req(p.activation.as_ref())?)?,
                     target: decode_consumer_target(req(p.target.as_ref())?)?,
                 },
             })

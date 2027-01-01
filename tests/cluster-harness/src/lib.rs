@@ -36,6 +36,7 @@ pub use effective_launch_config::EffectiveLaunchConfigEvidence;
 pub mod aws_emulator;
 pub mod aws_protocol;
 pub mod delayed_s3;
+pub mod hive_input;
 pub mod isolated_iceberg_rest;
 pub mod listing_rest;
 pub mod loopback_s3;
@@ -1727,9 +1728,7 @@ pub struct RuntimeFilterConsumerTerminalDetail {
 pub enum RuntimeFilterSubscriptionTerminal {
     Pending,
     Acquired,
-    TimedOut,
     Unavailable,
-    Unsupported,
     Cancelled,
     Completed,
     CompletedWithoutArtifact,
@@ -1953,14 +1952,8 @@ fn decode_runtime_filter_consumer(
         "QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_ACQUIRED" => {
             RuntimeFilterSubscriptionTerminal::Acquired
         }
-        "QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_TIMED_OUT" => {
-            RuntimeFilterSubscriptionTerminal::TimedOut
-        }
         "QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_UNAVAILABLE" => {
             RuntimeFilterSubscriptionTerminal::Unavailable
-        }
-        "QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_UNSUPPORTED" => {
-            RuntimeFilterSubscriptionTerminal::Unsupported
         }
         "QUERY_TERMINAL_RUNTIME_FILTER_SUBSCRIPTION_TERMINAL_V1_CANCELLED" => {
             RuntimeFilterSubscriptionTerminal::Cancelled

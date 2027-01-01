@@ -80,8 +80,7 @@ mod tests {
     fn the_wire_witness_keeps_every_original_field_distinct() {
         let original = QueryOptions {
             task_concurrency: Some(8),
-            query_max_run_time_ms: None,
-            runtime_filter_wait_timeout_ms: Some(0),
+            query_memory_limit_per_node_bytes: Some(0),
             ..Default::default()
         };
         let mut changed = original;
@@ -92,7 +91,7 @@ mod tests {
             "absent and explicit zero must remain distinct"
         );
         changed.query_max_run_time_ms = None;
-        changed.runtime_filter_wait_timeout_ms = None;
+        changed.query_memory_limit_per_node_bytes = None;
         assert_ne!(
             query_options_fingerprint(original),
             query_options_fingerprint(changed),

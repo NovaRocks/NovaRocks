@@ -183,7 +183,7 @@
 | `iceberg.delete-after-commit-enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Default cleanup of old metadata after commit |
 | `iceberg.delete-schema-locations-fallback` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.domain-compaction-threshold` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `iceberg.dynamic-filtering.wait-timeout` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `iceberg.dynamic-filtering.wait-timeout` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Duration to wait for completion of dynamic filters during split generation |
 | `iceberg.encryption.kms-type` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.encryption.plaintext-files-allowed-for-encrypted-tables` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.equality-deletes-blocks-hash-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
@@ -1263,7 +1263,7 @@
 | `query.client.timeout` | `config.properties` | coordinator | supported |  | novarocks-server-process | Idle Trino statement client timeout |
 | `query.determine-partition-count-for-write-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `query.dispatcher-query-pool-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `query.execution-policy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `query.execution-policy` | `config.properties` | coordinator | supported |  | novarocks-server-process | Default order in which queries assign the splits of their scans |
 | `query.executor-pool-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `query.hash-partition-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `query.info-url-template` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
@@ -1586,7 +1586,6 @@
 | `novarocks.runtime.catalog-prune-interval-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Milliseconds |
 | `novarocks.runtime.catalog-prune-max-inflight` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Count |
 | `novarocks.runtime.catalog-prune-rpc-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Milliseconds |
-| `novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Milliseconds |
 | `novarocks.runtime.coordination-runtime-worker-threads` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-process | Coordination threads for this role. Zero selects available parallelism. |
 | `novarocks.runtime.coordinator-workload.logical-rows-delivery-capacity` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Count |
 | `novarocks.runtime.data-runtime-max-blocking-threads` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-process | Count |
@@ -1617,8 +1616,6 @@
 | `novarocks.runtime.query-control-task-update-retry-initial-backoff-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Milliseconds |
 | `novarocks.runtime.query-control-task-update-retry-max-backoff-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Milliseconds |
 | `novarocks.runtime.query-control-task-update-rpc-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Milliseconds |
-| `novarocks.runtime.runtime-filter-scan-wait-time-ms-override` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Milliseconds |
-| `novarocks.runtime.runtime-filter-wait-timeout-ms-override` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Milliseconds |
 | `novarocks.runtime.scan-io-max-blocking-threads` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Count |
 | `novarocks.runtime.scan-io-worker-threads` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Count |
 | `novarocks.runtime.scan-range-process-window` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Count |

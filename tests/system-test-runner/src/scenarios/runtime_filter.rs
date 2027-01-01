@@ -56,6 +56,7 @@ const FOREIGN_ATTEMPT: &str = "runtime-filter-feedback-foreign-attempt";
 
 mod feedback_channels;
 mod final_node_execution;
+mod late_filter;
 mod membership_delivery;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
@@ -67,6 +68,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(ForeignAttemptRejection::default()),
         Box::new(PartitionedFeedbackPruning::default()),
         Box::new(final_node_execution::Diagnostics::default()),
+        Box::new(late_filter::LateFilter::default()),
     ]
 }
 
@@ -780,10 +782,9 @@ fn run_partitioned_feedback_pruning(
         );
         context.action("proved Runtime Filter on/off row fingerprint equivalence");
 
-        // PARTITIONED coverage above is the aggregation/correctness gate. Its
-        // blocking wait graph may deliberately reject an FE source wait, so use
-        // the direct-source BROADCAST phase to prove the bounded-wait pruning
-        // optimization without weakening cycle safety.
+        // PARTITIONED coverage above is the aggregation/correctness gate. The
+        // wait graph may refuse to let that source wait for the filter, so the
+        // direct-source BROADCAST phase proves pruning after the bounded wait.
         configure_broadcast_runtime_filter(control, deadline)?;
         assert_broadcast_pruning(control, &query, deadline)?;
         context.action(

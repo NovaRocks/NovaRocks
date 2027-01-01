@@ -159,14 +159,6 @@ pub struct FilterConsumerAtExpr {
     pub consumer: StaticFilterConsumer,
 }
 
-/// An admitted consumer of exactly one key of its owning hash join.
-#[derive(Clone, Debug)]
-pub struct FilterConsumerAtJoinKey {
-    pub expr_id: ProgramRootRef,
-    pub key_ordinal: usize,
-    pub consumer: StaticFilterConsumer,
-}
-
 #[derive(Clone, Debug)]
 pub struct FilterProducerAtExpr {
     pub expr_id: ProgramRootRef,
@@ -222,24 +214,6 @@ pub enum JoinType {
     RightAnti,
     NullAwareLeftAnti,
     LeftMark,
-}
-
-impl JoinType {
-    /// Whether a probe row without a match leaves no trace in the output, so
-    /// that a filter on the probe keys may drop it first. The right kinds
-    /// return build rows and read the probe only for matches.
-    pub const fn drops_unmatched_probe_rows(self) -> bool {
-        match self {
-            Self::Inner | Self::LeftSemi | Self::RightOuter | Self::RightSemi | Self::RightAnti => {
-                true
-            }
-            Self::LeftOuter
-            | Self::FullOuter
-            | Self::LeftAnti
-            | Self::NullAwareLeftAnti
-            | Self::LeftMark => false,
-        }
-    }
 }
 
 /// Source of one hash join result slot after orienting the inputs.
@@ -900,7 +874,6 @@ pub enum ProgramNodeKind {
         output_sources: Arc<[JoinOutputSource]>,
         condition: ProgramJoinCondition,
         runtime_filters: Vec<FilterProducerAtExpr>,
-        runtime_filter_consumers: Vec<FilterConsumerAtJoinKey>,
         runtime_filter_build_presence: Option<StaticFilterProducer>,
     },
     NestedLoopJoin {
@@ -931,10 +904,6 @@ pub enum ProgramNodeKind {
     RowPattern {
         input: ProgramNodeId,
         spec: Box<LocalRowPattern>,
-    },
-    RuntimeFilterConsumer {
-        input: ProgramNodeId,
-        bindings: Vec<FilterConsumerAtExpr>,
     },
     TableWriter {
         input: ProgramNodeId,
@@ -1050,7 +1019,6 @@ impl ProgramNodeKind {
             | Self::LocalExchange { input, .. }
             | Self::Analytic { input, .. }
             | Self::RowPattern { input, .. }
-            | Self::RuntimeFilterConsumer { input, .. }
             | Self::TableWriter { input, .. } => visit(*input)?,
             Self::UnionAll { inputs }
             | Self::SetOp { inputs, .. }
@@ -1180,7 +1148,6 @@ impl ProgramNodeKind {
             Self::Join {
                 condition,
                 runtime_filters,
-                runtime_filter_consumers,
                 ..
             } => {
                 for keys in [condition.keys(), condition.scope_keys()] {
@@ -1193,9 +1160,6 @@ impl ProgramNodeKind {
                 }
                 if let Some(id) = condition.residual_predicate() {
                     visit(Some(id), TruthOnly)?;
-                }
-                for filter in runtime_filter_consumers {
-                    visit(Some(filter.expr_id), Value)?;
                 }
                 for filter in runtime_filters {
                     visit(Some(filter.expr_id), Value)?;
@@ -1246,11 +1210,6 @@ impl ProgramNodeKind {
                 }
                 for (_, condition) in &spec.definitions {
                     visit(Some(*condition), TruthOnly)?;
-                }
-            }
-            Self::RuntimeFilterConsumer { bindings, .. } => {
-                for binding in bindings {
-                    visit(Some(binding.expr_id), Value)?;
                 }
             }
             Self::TableFinish { .. } => {}
@@ -2398,11 +2357,6 @@ fn node_filter_ids(
                 add(binding.consumer.binding_id())?;
             }
         }
-        ProgramNodeKind::RuntimeFilterConsumer { bindings, .. } => {
-            for binding in bindings {
-                add(binding.consumer.binding_id())?;
-            }
-        }
         ProgramNodeKind::Aggregate { topn_filters, .. } => {
             for filter in topn_filters {
                 add(filter.producer.binding_id())?;
@@ -2415,15 +2369,11 @@ fn node_filter_ids(
         }
         ProgramNodeKind::Join {
             runtime_filters,
-            runtime_filter_consumers,
             runtime_filter_build_presence,
             ..
         } => {
             if let Some(producer) = runtime_filter_build_presence {
                 add(producer.binding_id())?;
-            }
-            for filter in runtime_filter_consumers {
-                add(filter.consumer.binding_id())?;
             }
             for filter in runtime_filters {
                 add(filter.producer.binding_id())?;
@@ -2624,11 +2574,6 @@ fn validate_relationships(
                 values.num_rows() == 1 && child.output_layout().slots() == parameter_slots.as_ref();
             work.step()?;
             if !same {
-                return Err(LocalProgramError::LayoutMismatch.into());
-            }
-        }
-        ProgramNodeKind::RuntimeFilterConsumer { input, .. } => {
-            if !layout_matches(nodes, *input, &node.output_layout, work)? {
                 return Err(LocalProgramError::LayoutMismatch.into());
             }
         }
@@ -2883,7 +2828,6 @@ fn validate_shape(
             left_layout,
             output_sources,
             runtime_filters,
-            runtime_filter_consumers,
             runtime_filter_build_presence,
             ..
         } => {
@@ -2926,10 +2870,8 @@ fn validate_shape(
                 }
             }
             let keys = condition.keys();
-            let bad = (!runtime_filter_consumers.is_empty()
-                && !join_type.drops_unmatched_probe_rows())
-                || (*join_type != JoinType::LeftMark
-                    && (*join_type == JoinType::NullAwareLeftAnti) != condition.is_null_aware())
+            let bad = (*join_type != JoinType::LeftMark
+                && (*join_type == JoinType::NullAwareLeftAnti) != condition.is_null_aware())
                 || (condition.is_null_aware() && keys.is_empty())
                 || runtime_filter_build_presence
                     .as_ref()
@@ -2942,13 +2884,6 @@ fn validate_shape(
             work.step()?;
             if bad {
                 return Err(LocalProgramError::InvalidNodeShape.into());
-            }
-            for filter in runtime_filter_consumers {
-                let bad = keys.get(filter.key_ordinal).map(|key| key.probe) != Some(filter.expr_id);
-                work.step()?;
-                if bad {
-                    return Err(LocalProgramError::InvalidNodeShape.into());
-                }
             }
             for filter in runtime_filters {
                 let bad = filter.producer.is_exact_true_build_input()

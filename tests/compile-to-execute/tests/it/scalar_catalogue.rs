@@ -25,7 +25,6 @@ mod concat_trim;
 mod environment;
 mod environment_source;
 mod grouping_sets;
-mod join_probe_filter;
 mod late_call;
 mod lifecycle;
 mod map_agg;

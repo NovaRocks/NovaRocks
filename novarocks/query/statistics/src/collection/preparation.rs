@@ -566,7 +566,7 @@ fn build_statistics_plan_parts(
         access,
         static_plan_carrier,
         &completion_control,
-        novarocks_query::preparation::physical_encoding::encoding_capacity(execution)
+        &novarocks_query::preparation::physical_encoding::StatementEncoding::of(execution)
             .map_err(DistributedQueryError::from_encode)?,
     )
     .map_err(DistributedQueryError::from_encode)?;

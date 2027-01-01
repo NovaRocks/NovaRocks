@@ -128,9 +128,19 @@ impl SubmissionFragmentRole {
 /// Pure semantic fixtures have no statement scope.
 #[derive(Clone, Copy)]
 pub enum EncodingAuthor<'a> {
-    Statement(&'a crate::cancellation::deadlines::StatementContext),
+    Statement(&'a super::physical_encoding::StatementEncoding),
     #[cfg(any(test, feature = "test-support"))]
     SemanticFixture,
+}
+
+impl EncodingAuthor<'_> {
+    pub(super) fn execution_policy(self) -> crate::sql::session::ExecutionPolicy {
+        match self {
+            Self::Statement(statement) => statement.execution_policy(),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::SemanticFixture => crate::sql::session::ExecutionPolicy::default(),
+        }
+    }
 }
 
 /// Validate the local sink against submission facts and freeze this target.
@@ -152,8 +162,8 @@ pub fn freeze_completed_package(
     validate_fragment_output_kind(fragment_id, is_root, has_stream_edge, facts.role())?;
     ensure_fragment_sink_supported(fragment_id, is_root, has_stream_edge)?;
     let artifact = match author {
-        EncodingAuthor::Statement(root) => FragmentArtifact::freeze_statement_package(
-            root,
+        EncodingAuthor::Statement(statement) => FragmentArtifact::freeze_statement_package(
+            statement.scope(),
             package,
             physical.edges(),
             carrier,

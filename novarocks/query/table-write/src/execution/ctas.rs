@@ -1287,7 +1287,7 @@ async fn prepare_planned_ctas_connector_write_async(
             },
             query_options,
             session,
-            novarocks_query::preparation::physical_encoding::encoding_capacity(execution)?.clone(),
+            novarocks_query::preparation::physical_encoding::StatementEncoding::of(execution)?,
         )
         .await?;
         assembly.show_plan(state, context).await;

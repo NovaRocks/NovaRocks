@@ -312,7 +312,7 @@ pub fn validate_range(
         || lower.data_type() != upper.data_type()
         || !is_singleton(lower.values())
         || !is_singleton(upper.values())
-        || !range_supported(lower.values())
+        || !supports_enclosing_bounds(lower.values())
         || super::filter_domain::incoming_bounds(lower.values())
             > super::filter_domain::incoming_bounds(upper.values())
     {
@@ -339,16 +339,12 @@ fn is_singleton(values: &MembershipValues) -> bool {
     }
 }
 
-fn range_supported(values: &MembershipValues) -> bool {
+/// Whether this declaration can produce bounds for terminal FE feedback.
+pub fn supports_enclosing_bounds(values: &MembershipValues) -> bool {
     !matches!(
         values,
         MembershipValues::Float32(_) | MembershipValues::Float64(_)
     )
-}
-
-/// Whether this declaration can produce bounds for terminal FE feedback.
-pub fn supports_enclosing_bounds(values: &MembershipValues) -> bool {
-    range_supported(values) && !matches!(values, MembershipValues::Temporal { .. })
 }
 
 pub fn enclosing_bounds(domain: &ValueDomainDelta) -> Option<(ValueDomainDelta, ValueDomainDelta)> {
@@ -389,9 +385,17 @@ pub fn enclosing_bounds(domain: &ValueDomainDelta) -> Option<(ValueDomainDelta, 
                 MembershipValues::decimal128(*precision, *scale, [upper]).ok()?,
             )
         }
-        MembershipValues::Float32(_)
-        | MembershipValues::Float64(_)
-        | MembershipValues::Temporal { .. } => return None,
+        MembershipValues::Temporal {
+            carrier_width,
+            values,
+        } => {
+            let endpoint = |key: [u8; 12]| MembershipValues::Temporal {
+                carrier_width: *carrier_width,
+                values: BTreeSet::from([key]),
+            };
+            (endpoint(*values.first()?), endpoint(*values.last()?))
+        }
+        MembershipValues::Float32(_) | MembershipValues::Float64(_) => return None,
     };
     Some((
         ValueDomainDelta::new(lower, false),

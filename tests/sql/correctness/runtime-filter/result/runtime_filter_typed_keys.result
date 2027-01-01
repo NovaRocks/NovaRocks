@@ -1,0 +1,36 @@
+-- query 11
+-- types	integer
+id
+4
+
+-- query 13
+-- types	integer
+id
+4
+
+-- query 15
+-- types	integer
+id
+4
+
+-- query 17
+-- types	integer
+id
+1
+5
+
+-- query 18
+-- types	integer
+id
+4
+6
+
+-- query 19
+-- types	integer	boolean
+id	_col1
+1	false
+2	false
+3	false
+4	false
+5	false
+6	false
