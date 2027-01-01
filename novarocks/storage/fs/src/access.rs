@@ -1306,7 +1306,7 @@ impl BoundFile {
             return Ok(self);
         }
         #[cfg(unix)]
-        if self.access.scheme == FsScheme::Local {
+        if self.access.scheme == FsScheme::Local && reference != FileReference::ConditionalObject {
             if let Some(version) = self.local_generation(cancellation).await? {
                 self.identity.generation = Some(FileGeneration {
                     reference,
@@ -1393,6 +1393,8 @@ enum ReadCondition {
 pub enum FileReference {
     Snapshot([u8; 16], i64),
     Metadata,
+    /// Only a strong object-store condition can identify this input.
+    ConditionalObject,
 }
 
 /// A connector's immutable file reference, scoped by domain and full location.
@@ -1411,6 +1413,14 @@ impl Debug for FileGeneration {
 }
 
 impl FileGeneration {
+    #[cfg(test)]
+    pub(crate) fn for_test_condition(reference: FileReference) -> Self {
+        Self {
+            reference,
+            condition: Some(ReadCondition::ETag("version".into())),
+        }
+    }
+
     pub(crate) fn update_digest(&self, hash: &mut sha2::Sha256) {
         use sha2::Digest;
 
@@ -1419,6 +1429,7 @@ impl FileGeneration {
                 hash.update(uuid);
                 hash.update(added.to_le_bytes());
             }
+            FileReference::ConditionalObject => hash.update(b"conditional-object-input-v1"),
             FileReference::Metadata => hash.update(b"immutable-metadata-input\xff"),
         }
         match &self.condition {
@@ -1971,8 +1982,23 @@ struct ObjectStoreHttpClients {
 
 impl ObjectStoreHttpClients {
     fn try_new(observation: ConnectorWorkObservation) -> FileResult<Self> {
+        Self::with_builder(observation, reqwest::Client::builder)
+    }
+
+    fn with_builder(
+        observation: ConnectorWorkObservation,
+        builder: impl Fn() -> reqwest::ClientBuilder,
+    ) -> FileResult<Self> {
         let build = |builder: reqwest::ClientBuilder| {
+            // Design: ADR-0483 (docs/adr/ADR-0483-bound-paimon-reader-dependency-patches.md)
+            // Ranges and lengths refer to the stored representation even if
+            // another crate enables transparent decoding in reqwest.
             builder
+                .use_rustls_tls()
+                .no_gzip()
+                .no_deflate()
+                .no_brotli()
+                .no_zstd()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map(|client| Reqwest012Transport::new(client, observation.clone()))
@@ -1985,8 +2011,8 @@ impl ObjectStoreHttpClients {
                 })
         };
         Ok(Self {
-            local: build(reqwest::Client::builder().no_proxy())?,
-            remote: build(reqwest::Client::builder())?,
+            local: build(builder().no_proxy())?,
+            remote: build(builder())?,
         })
     }
 
@@ -3937,6 +3963,9 @@ fn ensure_non_empty_path(original: &str, scheme: &str, path: &str) -> FileResult
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod http_tests;
 
 #[cfg(test)]
 mod tests {
