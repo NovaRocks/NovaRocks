@@ -260,12 +260,20 @@ impl CatalogRelationNeed {
                 id: self.id,
                 reason: "Timestamp request has not been evaluated",
             })?;
-        match crate::planning::catalog::resolve_time_travel_snapshot_binding(
-            version,
-            selection,
-            metadata,
-            &self.relation.fqn(),
-        ) {
+        self.selected_history(crate::planning::catalog::resolve_time_travel_snapshot_binding(version,selection,metadata,&self.relation.fqn()))
+    }
+
+    /// Keep the original, evaluated request distinct from the exact snapshot
+    /// selected by the connector. Storage failures are not selection facts.
+    pub fn resolve_native_history(&self,id:Option<i64>)->Result<CatalogTimeTravelResolution,CompletionProtocolError>{
+        let (Some(version),Some(selection))=(self.version(),self.selection_key()) else{
+            return Err(CompletionProtocolError::InvalidNeed{id:self.id,reason:"historical request has no evaluated selector"});
+        };
+        self.selected_history(crate::planning::catalog::SqlTimeTravelSnapshotBindingFacts::native_history(version,selection,id,&self.relation.fqn()))
+    }
+
+    fn selected_history(&self,answer:Result<crate::planning::catalog::SqlTimeTravelSnapshotBindingFacts,crate::analyze_error::AnalyzeError>)->Result<CatalogTimeTravelResolution,CompletionProtocolError>{
+        match answer{
             Ok(binding) => Ok(CatalogTimeTravelResolution::Selected(binding)),
             Err(error) => Ok(CatalogTimeTravelResolution::Rejected(Box::new(
                 CatalogRelationFact {

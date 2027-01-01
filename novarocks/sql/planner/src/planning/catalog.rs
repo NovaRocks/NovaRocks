@@ -282,6 +282,19 @@ pub struct SqlTimeTravelSnapshotBindingFacts {
 }
 
 impl SqlTimeTravelSnapshotBindingFacts {
+    pub(crate) fn native_history(version:&QueryPeriod,selection:&SqlTimeTravelSelection,id:Option<i64>,name:&str)->Result<Self,AnalyzeError>{
+        use crate::planner::table::SqlMvReadSelection as Class;
+        let Some(snapshot_id)=id.filter(|id|*id>0 && !matches!(selection,SqlTimeTravelSelection::SnapshotId(request) if request!=id)) else {
+            return Err(AnalyzeError::invalid_argument(format!("Requested historical version is unavailable or unsupported for {name}"),query_period_end(version)?.span()));
+        };
+        // Native named selectors are tags. A connector that also supports
+        // branches must establish a distinct branch identity before opting in.
+        let read_selection=match selection {
+            SqlTimeTravelSelection::NamedReference(_)=>Class::Tag,
+            _=>Class::Snapshot,
+        };
+        Ok(Self{snapshot_id,selection:selection.clone(),read_selection,relation_fqn:name.into()})
+    }
     pub fn relation_fqn(&self) -> &str {
         &self.relation_fqn
     }

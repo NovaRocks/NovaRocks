@@ -117,8 +117,70 @@ type ObservedName = (
 );
 use novarocks_query::preparation::bindings::access_subject;
 
+// The statement observation lock already serializes this map with sealing,
+// current binding and authorization by subsequent readers.
+type Base=novarocks_query::preparation::bindings::QueryTableBindingKey;
+type Selection=novarocks_sql::planning::catalog::SqlTimeTravelSelection;
+type HistoricalInputs=std::collections::HashMap<(Base,Selection),(i64,ConnectorTableMetadata)>;
+
+async fn project_native_history(
+    held:&HeldTableObservation,need:&CatalogRelationNeed,history:&mut HistoricalInputs,
+    io:StatementCatalogIo<'_>,
+)->CatalogResolutionResult<ConnectorQueryRelationMaterialization>{
+    use crate::connector::schema_creation as schema;
+    let identity=&held.original.identity;
+    let base=Base::strict_base(identity.catalog_name.as_str(),&identity.namespace,&identity.table);
+    let selection=need.selection_key().ok_or_else(||CatalogResolutionError::failed("historical selector was not evaluated"))?;
+    let key=(base,selection.clone());
+    let context=&held.context;
+    let metadata=held.planning_pin.binding().metadata();
+    let (id,table)=if let Some((id,original))=history.get(&key){
+        let rebound=schema::with_schema_creation(context,|creation|metadata.bind_observed_input(original,
+            held.authorized.as_ref().unwrap_or(&held.original),None,context,creation))
+            .map_err(schema::connector_schema_error).map_err(CatalogResolutionError::from_connector)?;
+        if rebound.identity!=*identity || rebound.table!=original.table{
+            return Err(CatalogResolutionError::failed("historical reauthorization changed the selected table"));
+        }
+        (*id,rebound)
+    }else{
+        if matches!(io,StatementCatalogIo::Governed(_)){
+            return Err(CatalogResolutionError::from_connector(ConnectorError::new(ConnectorErrorKind::Unsupported,
+                "this governed catalog operation cannot resolve native historical selectors")));
+        }
+        let selector=match selection{
+            Selection::SnapshotId(id)=>ConnectorHistorySelector::SnapshotId(*id),
+            Selection::NamedReference(name)=>ConnectorHistorySelector::NamedReference(name.clone()),
+            Selection::TimestampMillis(ms)=>ConnectorHistorySelector::TimestampMillis(*ms),
+        };
+        let (id,prepared)=match metadata.prepare_observed_history(&held.original,selector,context.clone()).await{
+            Ok(value)=>value,
+            Err(error) if matches!(error.kind(),ConnectorErrorKind::NotFound|ConnectorErrorKind::Unsupported)=>{
+                let refused=need.resolve_native_history(None).map_err(|e|CatalogResolutionError::failed(e.to_string()))?;
+                let CatalogTimeTravelResolution::Rejected(fact)=refused else{return Err(CatalogResolutionError::failed("missing native selector yielded a selection"));};
+                return Ok(ConnectorQueryRelationMaterialization::SelectionRefused(fact));
+            }
+            Err(error)=>return Err(CatalogResolutionError::from_connector(error)),
+        };
+        let table=create_prepared_table(metadata.as_ref(),prepared,context).map_err(CatalogResolutionError::from_connector)?;
+        if id<=0 || table.identity!=*identity || matches!(selection,Selection::SnapshotId(n) if *n!=id) {
+            return Err(CatalogResolutionError::failed("native history changed the requested identity"));
+        }
+        if history.iter().any(|((name,_),(prior,known))|name==&key.0&&*prior==id&&known.table!=table.table){
+            return Err(CatalogResolutionError::from_connector(ConnectorError::new(ConnectorErrorKind::Unsupported,
+                "distinct historical inputs share the same statement snapshot key")));
+        }
+        history.insert(key,(id,table.clone()));
+        (id,table)
+    };
+    match need.resolve_native_history(Some(id)).map_err(|e|CatalogResolutionError::failed(e.to_string()))? {
+        CatalogTimeTravelResolution::Selected(choice)=>finish_table(table,held.planning_pin.clone(),Some(choice),identity),
+        CatalogTimeTravelResolution::Rejected(fact)=>Ok(ConnectorQueryRelationMaterialization::SelectionRefused(fact)),
+    }
+}
+
 #[derive(Default)]
 pub struct StatementRelationObservations {
+    historical:HistoricalInputs,
     inputs: std::collections::HashMap<
         novarocks_query::preparation::bindings::QueryTableBindingKey,
         ConnectorTableMetadata,
@@ -375,6 +437,10 @@ pub async fn load_statement_relation(
         observed
     }?;
     match observation {
+        StatementRelationObservation::Table(held) if need.version().is_some()&&held.planning_pin.binding().metadata().supports_native_history()=>{
+            bindings.require_catalog_observation_allowed().map_err(CatalogResolutionError::failed)?;
+            project_native_history(&held,need,&mut state.historical,io).await
+        }
         StatementRelationObservation::Table(held) => held.project(bindings, need, io).await,
         StatementRelationObservation::View(view) if need.version().is_none() => {
             Ok(ConnectorQueryRelationMaterialization::View(view))

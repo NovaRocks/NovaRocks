@@ -406,6 +406,13 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
         let Some(Ok(binding)) = self.bindings.resolved_for(&key, need.subject()) else {
             return None;
         };
+        // A retained tag and a numeric selection can have the same number
+        // but different availability. Validate each native request first.
+        if self.bindings.binding(binding).ok()
+            .and_then(|b| b.admission.exact_planning_pin().ok())
+            .is_some_and(|pin|pin.binding().metadata().supports_native_history()){
+            return None;
+        }
         Some(
             self.relation_table_for_need(need, binding, Some(snapshot))
                 .and_then(|table| {
