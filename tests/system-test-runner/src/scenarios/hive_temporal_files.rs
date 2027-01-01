@@ -310,7 +310,7 @@ impl Scenario for HiveTemporalFiles {
                 evolved(),
                 &[
                     "bigint",
-                    "decimal(2,1)",
+                    "decimal(2, 1)",
                     "varchar(2)",
                     "timestamp(3)",
                     "varchar",
