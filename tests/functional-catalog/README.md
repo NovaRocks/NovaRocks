@@ -1179,8 +1179,13 @@ Join matching, multiplicity, null semantics, and outer row preservation
 - `sql-case:join/join_with_exception`
 - `sql-case:join/join_with_other_predicate`
 - `sql-case:join/join_with_using`
+- `sql-case:join/nearest_join`
 - `sql-case:join/push_topn_through_outer_join_result`
 - `sql-case:join/temporal_zoned_shuffle`
+
+**System primary**
+
+- `system-scenario:join/nearest-distributed` · [definition](../system-test-runner/src/scenarios/nearest_join.rs)
 
 **System secondary**
 
@@ -1856,25 +1861,26 @@ Paimon catalog admission and query behavior
 **SQL primary**
 
 - `sql-case:paimon/append_and_types`
+- `sql-case:paimon/append_pushdown`
+- `sql-case:paimon/deduplicate_current_snapshot`
 - `sql-case:paimon/filter_limit`
+- `sql-case:paimon/history`
 - `sql-case:paimon/iceberg_paimon_read`
+- `sql-case:paimon/schema_evolution`
 - `sql-case:paimon/unsupported_capabilities`
-- `sql-case:paimon_extended/append_and_types` (paused: Deferred Paimon primary keys and extended types require SDK evidence)
-- `sql-case:paimon_extended/deduplicate_current_snapshot` (paused: Deferred Paimon primary keys and extended types require SDK evidence)
-- `sql-case:paimon_extended/filter_limit` (paused: Deferred Paimon primary keys and extended types require SDK evidence)
-- `sql-case:paimon_extended/iceberg_paimon_read` (paused: Deferred Paimon primary keys and extended types require SDK evidence)
-- `sql-case:paimon_extended/schema_evolution` (paused: Deferred Paimon primary keys and extended types require SDK evidence)
-- `sql-case:paimon_extended/unsupported_capabilities` (paused: Deferred Paimon primary keys and extended types require SDK evidence)
 
 **System primary**
 
 - `system-scenario:connector/iceberg-paimon-read` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-cancel-and-budget` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-catalog-discovery` · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-merge-filter-correctness` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-hms` · [definition](../system-test-runner/src/scenarios/paimon/hms.rs)
+- `system-scenario:connector/paimon-merge-filter-correctness` · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-pushdown` · [definition](../system-test-runner/src/scenarios/paimon/pushdown.rs)
 - `system-scenario:connector/paimon-read-data` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-read-faults` · [definition](../system-test-runner/src/scenarios/paimon/read_faults.rs)
 - `system-scenario:connector/paimon-snapshot-and-schema` · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-system-tables` · [definition](../system-test-runner/src/scenarios/paimon/system_tables.rs)
 - `system-scenario:connector/paimon-unsupported-and-binding` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 
 ### `plan.capacity`
@@ -1970,6 +1976,7 @@ Query cancellation and cleanup of canceled execution
 - `system-scenario:connector/paimon-cancel-and-budget` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:exchange/merging-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:exchange/merging-cancel-held-head` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:join/nearest-distributed` · [definition](../system-test-runner/src/scenarios/nearest_join.rs)
 - `system-scenario:projection/row-expansion` · [definition](../system-test-runner/src/scenarios/row_projection.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
@@ -2628,6 +2635,7 @@ Subquery evaluation, cardinality checks, and correlated results
 - `sql-case:subquery/lateral_aggregate`
 - `sql-case:subquery/lateral_limit`
 - `sql-case:subquery/membership_consumers`
+- `sql-case:subquery/nearest_predicates`
 - `sql-case:subquery/pivot_subqueries`
 - `sql-case:subquery/quantified_comparison`
 - `sql-case:subquery/scalar_subquery_multi_row_error`

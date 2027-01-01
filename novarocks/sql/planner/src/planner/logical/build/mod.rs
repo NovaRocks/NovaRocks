@@ -19,6 +19,7 @@
 
 mod aggregate;
 mod decorrelation;
+mod nearest;
 mod output;
 mod query;
 mod read_columns;

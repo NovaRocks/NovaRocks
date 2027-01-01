@@ -97,3 +97,32 @@ SELECT count(*) AS n FROM (VALUES CAST('   ' AS CHAR(3))) t(x) JOIN (VALUES CAST
 
 -- query 19
 SELECT CASE random() WHEN < ALL (VALUES 0e0) THEN 0 WHEN >= ALL (VALUES 0e0) THEN 1 END AS n;
+
+-- query 20
+WITH products(price) AS (VALUES 100, 130),
+     historical_prices(price) AS (VALUES 80, 120)
+SELECT * FROM products
+WHERE price > ALL (SELECT price FROM historical_prices);
+
+-- query 21
+-- History 1 is empty. History 6 has one row with a NULL price.
+WITH histories(id) AS (VALUES 1, 2, 3, 4, 5, 6),
+     historical_prices(id, price) AS (
+         VALUES (2, 80), (2, 90),
+                (3, 80), (3, 120),
+                (4, 80), (4, NULL),
+                (5, 120), (5, NULL),
+                (6, NULL)
+     )
+SELECT h.id,
+       100 > ALL (SELECT p.price FROM historical_prices p WHERE p.id = h.id) AS above_all,
+       100 > ANY (SELECT p.price FROM historical_prices p WHERE p.id = h.id) AS above_any,
+       100 > SOME (SELECT p.price FROM historical_prices p WHERE p.id = h.id) AS above_some
+FROM histories h
+ORDER BY h.id;
+
+-- query 22
+SELECT 100 = SOME (VALUES 80, 120) AS eq_some,
+       100 < ANY (VALUES 80, 120) AS lt_any,
+       100 <= SOME (VALUES 80, 120) AS le_some,
+       100 >= SOME (VALUES 80, 120) AS ge_some;
