@@ -9,13 +9,14 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
         id: [5; 16],
         directory: Some(Directory::Data("s3a://warehouse/db/flat".into())),
         recursive: false,
+        by_name: true,
         partitions: None,
         blocked: false,
         splittable: true,
         columns: vec![FieldRead {
             name: "amount".into(),
             ordinal: 0,
-            ty: PhysicalType::Bigint,
+            ty: PhysicalType::File(Scalar::Bigint),
         }],
         row_count: "$rows".into(),
     };
@@ -82,6 +83,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
         id,
         directory: Some(Directory::Data("s3://bucket/path".into())),
         recursive: false,
+        by_name: true,
         partitions: None,
         blocked: false,
         splittable: true,
@@ -91,7 +93,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
             .map(|(ordinal, name)| FieldRead {
                 ordinal,
                 name: name.into(),
-                ty: PhysicalType::Bigint,
+                ty: PhysicalType::File(Scalar::Bigint),
             })
             .collect(),
         row_count: "$rows".into(),

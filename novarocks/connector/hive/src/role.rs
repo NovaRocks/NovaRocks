@@ -72,6 +72,7 @@ pub(crate) struct Catalog {
     pub(crate) key: LocalConnectorBindingKey,
     pub(crate) runtime: ConnectorControlRuntimeId,
     pub(crate) client: Arc<Client>,
+    pub(crate) by_name: bool,
     pub(crate) precision: &'static str,
 }
 
@@ -183,6 +184,7 @@ impl ConnectorCatalogControlFactory for Factory {
                     incarnation,
                 },
                 runtime,
+                by_name: config.by_name,
                 precision: config.precision,
                 iceberg_catalog: config.iceberg_catalog.clone(),
                 client: config

@@ -10,7 +10,7 @@ pub(super) fn plan(ty: KeyType) -> Plan {
         line_settings: Default::default(),
         schema: "sales".into(),
         table: "orders".into(),
-        data: vec![],
+        partition_names: true,
         keys: vec![FieldRead {
             name: "p".into(),
             ordinal: 0,

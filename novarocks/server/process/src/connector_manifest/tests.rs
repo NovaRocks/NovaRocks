@@ -238,7 +238,13 @@ fn sealed_fe_catalog_registry_keeps_connector_properties_separate() {
                 &config.session_defaults(),
             )
             .unwrap();
-        assert_eq!(hive.declarations().count(), 9);
+        assert_eq!(hive.declarations().count(), 10);
+        let names = hive.lookup("parquet_use_column_names").unwrap();
+        assert!(!names.hidden());
+        assert_eq!(
+            hive_inventory["sessions"]["parquet_use_column_names"]["description"],
+            names.description()
+        );
         for size in ["max_split_size", "parquet_max_split_size"] {
             assert!(hive.prepare_header(catalog, size, "3kB").is_ok());
             assert!(hive.prepare_header(catalog, size, "0B").is_err());

@@ -8,7 +8,7 @@ mod splits;
 #[cfg(test)]
 mod tests;
 use crate::{
-    columns::{Column, invalid as bad_metadata},
+    columns::{Scalar, invalid as bad_metadata, typed},
     discovery::Binding,
     role::Catalog,
 };
@@ -57,8 +57,7 @@ impl ColumnHandle for Key {}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 enum PhysicalType {
-    Bigint,
-    String,
+    File(Scalar),
     Partition(partition::KeyType),
 }
 
@@ -76,6 +75,7 @@ pub(crate) struct Table {
     id: Id,
     directory: Option<Directory>,
     recursive: bool,
+    by_name: bool,
     // Planning observations stay on the coordinator. Workers receive only
     // the selected location and the values of their own requested keys.
     #[serde(skip)]
@@ -146,35 +146,6 @@ fn parquet_directory(sd: &Storage) -> Result<Directory, Error> {
         _ => Err(unavailable("Expected a Hive Parquet storage format")),
     }
 }
-fn data_columns(sd: &Storage) -> Result<Vec<FieldRead>, Error> {
-    let raw = sd
-        .columns
-        .as_deref()
-        .ok_or_else(|| bad_metadata("Missing Hive storage columns"))?;
-    raw.iter()
-        .enumerate()
-        .map(|(ordinal, field)| {
-            let name = field
-                .name
-                .as_ref()
-                .ok_or_else(|| bad_metadata("Missing Hive column name"))?
-                .to_lowercase();
-            let ty = match field
-                .hive_type
-                .as_deref()
-                .map(str::trim)
-                .map(str::to_ascii_lowercase)
-                .as_deref()
-            {
-                Some("bigint") => PhysicalType::Bigint,
-                Some("string") => PhysicalType::String,
-                _ => return Err(unavailable("Unsupported Hive Parquet column type")),
-            };
-            Ok(FieldRead { name, ordinal, ty })
-        })
-        .collect()
-}
-
 impl Table {
     async fn prepare(
         source: &Binding,
@@ -188,14 +159,28 @@ impl Table {
             .as_ref()
             .ok_or_else(|| bad_metadata("Missing Hive table storage descriptor"))?;
         check_layout(sd)?;
-        let mut columns = data_columns(sd)?;
+        let width = sd
+            .columns
+            .as_ref()
+            .ok_or_else(|| bad_metadata("Missing Hive storage columns"))?
+            .len();
+        let mut columns = source
+            .columns
+            .iter()
+            .filter(|c| c.ordinal < width)
+            .map(|c| FieldRead {
+                name: c.name.clone(),
+                ordinal: c.ordinal,
+                ty: PhysicalType::File(c.ty),
+            })
+            .collect::<Vec<_>>();
         let keys = original.partition_keys.as_deref().unwrap_or_default();
         let projection =
             partition::projection_settings(original, sd, catalog.partitions.projection)?;
         let (directory, partitions) = if keys.is_empty() {
             (Some(parquet_directory(sd)?), None)
         } else {
-            let plan = partition::Plan::bind(original, &columns, keys)?;
+            let plan = partition::Plan::bind(original, width, keys)?;
             columns.extend_from_slice(&plan.keys);
             let selection = plan
                 .prepare(
@@ -212,6 +197,7 @@ impl Table {
             id: uuid::Uuid::now_v7().into_bytes(),
             directory,
             recursive: catalog.recursive,
+            by_name: source.by_name,
             splittable: keys.is_empty() && splits::can_split(original.parameters.as_ref(), sd)?,
 
             partitions,
@@ -283,16 +269,10 @@ impl Table {
         for c in &self.columns {
             creation.work(1)?;
             let kind = match c.ty {
-                PhysicalType::Bigint => ValueKind::Scalar(DataType::Int64),
-                PhysicalType::String => ValueKind::String,
+                PhysicalType::File(ty) => ty.kind()?,
                 PhysicalType::Partition(key) => key.kind(),
             };
-            let (ty, binding) = Column {
-                name: c.name.clone(),
-                kind,
-                comment: None,
-            }
-            .typed(creation)?;
+            let (ty, binding) = typed(kind, creation)?;
             fields.push(creation.arc(Field::new(&c.name, ty, true))?);
             types.push(binding);
         }

@@ -65,6 +65,8 @@ const SCAN: &str = "hive.max-partitions-per-scan";
 const EAGER: &str = "hive.max-partitions-for-eager-load";
 const COMPACT: &str = "hive.domain-compaction-threshold";
 const CANONICAL: &str = "hive.metastore.thrift.assume-canonical-partition-keys";
+pub const NAMES: &str = "hive.parquet.use-column-names";
+pub const SESSION_NAMES: &str = "parquet_use_column_names";
 pub const PRECISION: &str = "hive.timestamp-precision";
 pub const SESSION_PRECISION: &str = "timestamp_precision";
 pub const PRECISIONS: &[&str] = &["MILLISECONDS", "MICROSECONDS", "NANOSECONDS"];
@@ -451,6 +453,12 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
             "Refresh interval for the Hive catalog rules",
         ),
         property(
+            NAMES,
+            Trino("true"),
+            false,
+            "Match Parquet columns by name. When disabled, top-level columns use file order",
+        ),
+        property(
             PRECISION,
             Trino("MILLISECONDS"),
             false,
@@ -520,6 +528,7 @@ pub(crate) struct LoaderSettings {
 
 #[derive(Clone)]
 pub struct Config {
+    pub(crate) by_name: bool,
     pub(crate) loaders: LoaderSettings,
     pub(crate) files: FileSettings,
     pub(crate) partitions: PartitionSettings,
@@ -552,6 +561,7 @@ impl Config {
                 SESSION_MIN_WEIGHT,
                 Public(DoubleBits(self.loaders.splits.minimum.to_bits())),
             ),
+            (SESSION_NAMES, Public(Boolean(self.by_name))),
             (SESSION_PRECISION, Public(Enum(self.precision))),
             (
                 SESSION_IGNORE_ABSENT,
@@ -668,6 +678,7 @@ impl Config {
                 concurrency: positive(LOADERS, "64")?,
                 catalog_concurrency: positive(ITERATORS, "1000")?,
             },
+            by_name: flag(NAMES, "true")?,
             files: FileSettings {
                 recursive: flag(RECURSIVE, "false")?,
                 ignore_absent: flag(IGNORE_ABSENT, "false")?,

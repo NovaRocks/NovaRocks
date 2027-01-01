@@ -4,7 +4,7 @@
 // Design: ADR-0484 (docs/adr/ADR-0484-bind-hive-discovery-to-the-installed-catalog.md)
 use crate::{
     columns::{Column, columns, invalid},
-    properties::{SESSION_PRECISION, precision},
+    properties::{SESSION_NAMES, SESSION_PRECISION, precision},
     role::Catalog,
 };
 use arrow_schema::{Field, Schema};
@@ -103,6 +103,7 @@ pub(crate) struct Binding {
     key: LocalConnectorBindingKey,
     pub(crate) identity: ConnectorTableIdentity,
     pub(crate) columns: Vec<Column>,
+    pub(crate) by_name: bool,
     pub(crate) original: Table,
     pub(crate) row_count: Arc<str>,
 }
@@ -236,7 +237,18 @@ impl Catalog {
         while columns.iter().any(|c| c.name == name) {
             name.push('_');
         }
+        let by_name = match session.as_ref().and_then(|s| s.property(SESSION_NAMES)) {
+            Some(ConnectorValue::Boolean(value)) => *value,
+            None => self.by_name,
+            _ => {
+                return Err(Error::new(
+                    Kind::InvalidRequest,
+                    "Expected a boolean Parquet names setting",
+                ));
+            }
+        };
         Ok(Binding {
+            by_name,
             key: self.key.clone(),
             identity: r.table.clone(),
             columns,

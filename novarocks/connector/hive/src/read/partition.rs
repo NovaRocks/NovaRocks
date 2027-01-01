@@ -2,6 +2,7 @@
 
 //! Preserve the metastore name through selection and loading. The file
 //! directory and row values always come from the selected descriptor.
+mod mapping;
 mod projection;
 mod selection;
 #[cfg(test)]
@@ -40,7 +41,7 @@ pub(super) fn projection_settings<'a>(
 pub(super) struct Plan {
     schema: String,
     table: String,
-    data: Vec<FieldRead>,
+    partition_names: bool,
     line_settings: Parameters,
     pub(super) keys: Vec<FieldRead>,
 }
@@ -53,11 +54,13 @@ pub(super) struct Selected {
     pub(super) name: String,
     pub(super) directory: Directory,
     pub(super) values: BTreeMap<usize, String>,
+    pub(super) sources: BTreeMap<usize, Scalar>,
 }
 
 impl Selected {
     pub(super) fn heap_bytes(&self) -> usize {
         self.name.len()
+            + self.sources.len() * size_of::<(usize, Scalar)>()
             + self.directory.location().len()
             + self
                 .values
@@ -75,7 +78,7 @@ pub(super) fn blocked(p: Option<&Parameters>) -> bool {
 impl Plan {
     pub(super) fn bind(
         table: &novarocks_hive_metastore::Table,
-        data: &[FieldRead],
+        width: usize,
         keys: &[novarocks_hive_metastore::Field],
     ) -> Result<Self, Error> {
         let keys = keys
@@ -94,7 +97,7 @@ impl Plan {
                         .as_ref()
                         .ok_or_else(|| bad_metadata("Missing Hive partition name"))?
                         .to_lowercase(),
-                    ordinal: data.len() + i,
+                    ordinal: width + i,
                     ty: PhysicalType::Partition(ty),
                 })
             })
@@ -102,7 +105,16 @@ impl Plan {
         Ok(Self {
             schema: table.database.clone(),
             table: table.name.clone(),
-            data: data.to_vec(),
+            partition_names: table.storage.as_ref().is_some_and(|sd| {
+                matches!(
+                    sd.input_format.as_deref(),
+                    Some(
+                        "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat"
+                            | "parquet.hive.DeprecatedParquetInputFormat"
+                            | "parquet.hive.MapredParquetInputFormat"
+                    )
+                )
+            }),
             line_settings: table
                 .parameters
                 .iter()
@@ -117,6 +129,7 @@ impl Plan {
         &self,
         name: String,
         part: Partition,
+        table: &Table,
         requested: &BTreeSet<usize>,
     ) -> Result<Selected, Error> {
         if offline(part.parameters.as_ref()) {
@@ -135,9 +148,15 @@ impl Plan {
             .ok_or_else(|| bad_metadata("Missing Hive partition storage descriptor"))?;
         check_layout(storage)?;
         let directory = parquet_directory(storage)?;
-        if data_columns(storage)? != self.data {
-            return Err(unavailable("Hive partition schema differs from the table"));
-        }
+        let fields = storage
+            .columns
+            .as_deref()
+            .ok_or_else(|| bad_metadata("Missing Hive partition columns"))?;
+        let sources = mapping::sources(
+            &table.columns,
+            fields,
+            table.by_name && self.partition_names,
+        )?;
         if part.values.len() != self.keys.len() {
             return Err(bad_metadata("Incorrect Hive partition value count"));
         }
@@ -152,6 +171,7 @@ impl Plan {
             splittable: splits::can_split(Some(&self.line_settings), storage)?,
             name,
             directory,
+            sources,
             values,
         })
     }
@@ -270,7 +290,7 @@ impl Prepared {
                     if loaded > self.limit {
                         Err(Error::hive_partition_limit(&self.plan.schema, &self.plan.table, self.limit))?;
                     }
-                    yield self.plan.select(name, part, &projected)?;
+                    yield self.plan.select(name, part, table, &projected)?;
                 }
             }
         })

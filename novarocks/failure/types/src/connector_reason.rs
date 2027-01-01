@@ -162,6 +162,24 @@ impl FailureProjection for HiveSplitBufferingLimit {
     }
 }
 
+/// A required data column cannot be read as its table type.
+pub const HIVE_PARTITION_SCHEMA_MISMATCH: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(82).unwrap());
+
+#[derive(Debug)]
+pub struct HivePartitionSchemaMismatch;
+impl std::fmt::Display for HivePartitionSchemaMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Hive partition column type is incompatible with its table type")
+    }
+}
+impl std::error::Error for HivePartitionSchemaMismatch {}
+impl FailureProjection for HivePartitionSchemaMismatch {
+    fn failure_fact(&self) -> FailureFact {
+        FailureFact::new(FailureClass::Data, HIVE_PARTITION_SCHEMA_MISMATCH)
+    }
+}
+
 /// A requested partition name was listed earlier but no longer resolves.
 pub const HIVE_PARTITION_DROPPED_DURING_QUERY: FailureReason =
     FailureReason::new(domain::CONNECTOR, NonZeroU16::new(80).unwrap());

@@ -223,6 +223,7 @@ enum Code {
     HiveExceededSplitBufferingLimit,
     HiveExceededPartitionLimit,
     HivePartitionDroppedDuringQuery,
+    HivePartitionSchemaMismatch,
     IcebergFilesystemError,
     IcebergCommitError,
     TransactionConflict,
@@ -369,6 +370,9 @@ impl Code {
             IcebergInvalidMetadata => (0x0504_0001, "ICEBERG_INVALID_METADATA", EXTERNAL),
             IcebergFilesystemError => (0x0504_0008, "ICEBERG_FILESYSTEM_ERROR", EXTERNAL),
             IcebergCommitError => (0x0504_000C, "ICEBERG_COMMIT_ERROR", EXTERNAL),
+            HivePartitionSchemaMismatch => {
+                (0x0100_0008, "HIVE_PARTITION_SCHEMA_MISMATCH", EXTERNAL)
+            }
             HivePartitionDroppedDuringQuery => {
                 (0x0100_001f, "HIVE_PARTITION_DROPPED_DURING_QUERY", EXTERNAL)
             }
@@ -946,6 +950,7 @@ fn service_error(
             Code::IcebergTooManyOpenPartitions
                 | Code::HiveExceededSplitBufferingLimit
                 | Code::HiveExceededPartitionLimit
+                | Code::HivePartitionSchemaMismatch
                 | Code::TableAlreadyExists
                 | Code::NoNodesAvailable
                 | Code::CatalogNotAvailable
@@ -1104,6 +1109,7 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
             code,
             Code::HiveExceededSplitBufferingLimit
                 | Code::HiveExceededPartitionLimit
+                | Code::HivePartitionSchemaMismatch
                 | Code::TableAlreadyExists
                 | Code::NoNodesAvailable
                 | Code::CatalogNotAvailable
@@ -1174,7 +1180,7 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     {
         use novarocks_execution_types::failure::connector_reason::{
             HIVE_EXCEEDED_PARTITION_LIMIT, HIVE_EXCEEDED_SPLIT_BUFFERING_LIMIT,
-            HIVE_PARTITION_DROPPED_DURING_QUERY,
+            HIVE_PARTITION_DROPPED_DURING_QUERY, HIVE_PARTITION_SCHEMA_MISMATCH,
         };
         match (input.fact().reason(), input.fact().class()) {
             (HIVE_EXCEEDED_SPLIT_BUFFERING_LIMIT, FailureClass::Data) => {
@@ -1182,6 +1188,9 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
             }
             (HIVE_EXCEEDED_PARTITION_LIMIT, FailureClass::Data) => {
                 return Code::HiveExceededPartitionLimit;
+            }
+            (HIVE_PARTITION_SCHEMA_MISMATCH, FailureClass::Data) => {
+                return Code::HivePartitionSchemaMismatch;
             }
             (HIVE_PARTITION_DROPPED_DURING_QUERY, FailureClass::Dependency) => {
                 return Code::HivePartitionDroppedDuringQuery;

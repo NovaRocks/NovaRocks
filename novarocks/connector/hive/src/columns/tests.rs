@@ -24,8 +24,8 @@ fn partition_time_is_independent_of_data_precision() {
         );
         let timestamp =
             |n| ValueKind::Temporal(TemporalType::Timestamp(TemporalPrecision::new(n).unwrap()));
-        assert_eq!(columns[1].kind, timestamp(digits));
-        assert_eq!(columns[2].kind, timestamp(3));
+        assert_eq!(columns[1].ty.kind().unwrap(), timestamp(digits));
+        assert_eq!(columns[2].ty.kind().unwrap(), timestamp(3));
     }
 }
 #[test]

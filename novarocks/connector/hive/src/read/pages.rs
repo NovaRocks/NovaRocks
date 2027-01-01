@@ -87,7 +87,8 @@ impl Projection {
             let ty = schema.field(index).data_type();
             if !matches!(
                 (c.ty, ty),
-                (PhysicalType::Bigint, DataType::Int64) | (PhysicalType::String, DataType::Utf8)
+                (PhysicalType::File(Scalar::Bigint), DataType::Int64)
+                    | (PhysicalType::File(Scalar::String), DataType::Utf8)
             ) {
                 return Err(unavailable("Hive and Parquet column types differ"));
             }

@@ -11,12 +11,12 @@ fn projected_roots_are_unique_and_output_order_is_preserved() {
     let note = FieldRead {
         name: "note".into(),
         ordinal: 0,
-        ty: PhysicalType::String,
+        ty: PhysicalType::File(Scalar::String),
     };
     let amount = FieldRead {
         name: "amount".into(),
         ordinal: 1,
-        ty: PhysicalType::Bigint,
+        ty: PhysicalType::File(Scalar::Bigint),
     };
     let p = Projection::bind(&schema, &[note.clone(), amount.clone(), note], None).unwrap();
     assert_eq!(p.roots, [0, 1]);
@@ -31,7 +31,7 @@ fn projected_roots_are_unique_and_output_order_is_preserved() {
             .is_empty()
     );
     let wrong = FieldRead {
-        ty: PhysicalType::String,
+        ty: PhysicalType::File(Scalar::String),
         ..amount
     };
     assert!(Projection::bind(&schema, &[wrong], None).is_err());
@@ -150,12 +150,12 @@ async fn a_real_file_preserves_duplicates_nulls_and_the_physical_count() {
     let amount = FieldRead {
         name: "amount".into(),
         ordinal: 0,
-        ty: PhysicalType::Bigint,
+        ty: PhysicalType::File(Scalar::Bigint),
     };
     let note = FieldRead {
         name: "note".into(),
         ordinal: 1,
-        ty: PhysicalType::String,
+        ty: PhysicalType::File(Scalar::String),
     };
     for columns in [
         vec![],
