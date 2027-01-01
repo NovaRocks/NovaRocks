@@ -137,15 +137,21 @@ fn a_queued_partition_is_checked_again_even_without_projected_keys() {
         values: Default::default(),
         splittable: true,
     };
-    let prepared = Prepared {
-        plan: integers(),
-        limit: 1,
-        origin: Origin::Metastore(vec![selected.name.clone()]),
-        source: Source::Deferred {
-            compact: Domains::all(),
-        },
-    };
+    let prepared = Prepared::queued_integer(&selected.name);
     assert!(prepared.allows(&selected, &set(&[7], false)).unwrap());
     assert!(!prepared.allows(&selected, &set(&[8], false)).unwrap());
     assert!(!prepared.allows(&selected, &Domains::none()).unwrap());
+}
+
+impl Prepared {
+    pub(in crate::read) fn queued_integer(name: &str) -> Self {
+        Self {
+            plan: integers(),
+            limit: 1,
+            origin: Origin::Metastore(vec![name.to_owned()]),
+            source: Source::Deferred {
+                compact: Domains::all(),
+            },
+        }
+    }
 }

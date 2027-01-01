@@ -136,8 +136,10 @@
 | 属性 | 类型 | 支持情况 | 公开基准值 | 来源 | 说明 |
 |---|---|---|---|---|---|
 | [`ignore_absent_partitions`](session-usage.md#ignore_absent_partitions) | boolean | 生效 | `false` | 部署 `hive.ignore-absent-partitions` | Ignore partitions when the file system location does not exist rather than failing the query. |
+| [`minimum_assigned_split_weight`](session-usage.md#minimum_assigned_split_weight) | double | 生效 | `0.05` | 部署 `hive.minimum-assigned-split-weight` | Minimum assigned split weight when size based split weighting is enabled |
 | [`query_partition_filter_required`](session-usage.md#query_partition_filter_required) | boolean | 生效 | `false` | 部署 `hive.query-partition-filter-required` | Require filter on partition column |
 | [`query_partition_filter_required_schemas`](session-usage.md#query_partition_filter_required_schemas) | array(varchar) | 生效 | `[]` | 部署 `hive.query-partition-filter-required-schemas` | List of schemas for which filter on partition column is enforced. |
+| [`size_based_split_weights_enabled`](session-usage.md#size_based_split_weights_enabled) | boolean | 生效 | `true` | 部署 `hive.size-based-split-weights-enabled` | Enable estimating split weights based on size in bytes |
 | [`timestamp_precision`](session-usage.md#timestamp_precision) | varchar | 生效 | `MILLISECONDS` | 部署 `hive.timestamp-precision` | Precision for timestamp columns in Hive tables. Possible values: [MILLISECONDS, MICROSECONDS, NANOSECONDS] |
 
 ## Iceberg

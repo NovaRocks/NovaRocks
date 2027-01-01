@@ -44,6 +44,8 @@ fn split_ranges_are_contiguous_and_share_the_tail() {
         start += len;
     }
     assert_eq!(start, file.size);
+    let first = length(15, 10);
+    assert_eq!((first, length(15 - first, 10)), (7, 8));
     assert_eq!(length(1, SETTINGS.parquet), 1);
     assert_eq!(length(120 * mb, SETTINGS.parquet), 120 * mb);
     assert_eq!(length(120 * mb + 1, SETTINGS.parquet), 60 * mb);
@@ -353,4 +355,38 @@ async fn closing_a_rate_wait_discards_the_charged_remainder() {
     source.close().unwrap();
     assert!(source.rate.is_none() && source.is_finished());
     assert!(notify.0.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn a_filtered_borrow_charges_a_permit_and_keeps_the_next_file_pending() {
+    let selected = partition::Selected {
+        name: "p=07".into(),
+        directory: Directory::Data("s3://bucket/p=07".into()),
+        values: Default::default(),
+        splittable: true,
+    };
+    let files = ["a", "b"].map(|path| {
+        Ok(File {
+            partition: Some(selected.clone()),
+            ..single(path)
+        })
+    });
+    let mut source = source(Box::pin(futures::stream::iter(files)));
+    let (current, _) = watch::channel(TupleDomain::all());
+    source.feedback = Some(Feedback {
+        current,
+        columns: BTreeMap::from([(Key(source.id, Some(0)), "p".into())]),
+        partitions: Arc::new(partition::Prepared::queued_integer(&selected.name)),
+    });
+    source.rate = Some(Rate::new(1));
+    let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+    let none = DynamicFilterSnapshot::new(TupleDomain::none(), true);
+    assert!(
+        matches!(source.poll_next_batch(&mut cx,10,&none),Poll::Ready(Ok(b)) if b.is_empty() && !b.no_more_splits())
+    );
+    assert_eq!(source.profile_snapshot().files_pruned, 1);
+    assert_eq!(source.queue.len(), 1);
+    assert!(source.poll_next_batch(&mut cx, 10, &none).is_pending());
+    source.close().unwrap();
+    assert!(source.is_finished());
 }

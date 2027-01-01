@@ -175,6 +175,7 @@ impl Source {
     fn stop(&mut self) {
         self.stop.cancel();
         self.files = None;
+        self.feedback = None;
         self.queue.clear();
         self.rate = None;
         if let Some(waker) = self.waiting.take() {

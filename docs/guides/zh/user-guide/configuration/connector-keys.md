@@ -1063,6 +1063,48 @@ FE 打开加密 PEM 私钥的口令。使用本机环境引用提供。
 
 同一 Hive 目录实例的所有扫描共享的异步装载并发上限，默认 1000，最小为 1。请求分区详情和推进文件列举都占用名额。等待名额的扫描可取消。调高该值不会创建等量的常驻线程。
 
+### `hive.max-outstanding-splits`
+
+<!-- doc:config catalog/*.properties -->
+
+每次扫描最多排队的内部文件描述数，默认 3000，最小为 1。达到上限后暂停列举。一个文件即使切成多个 Split，在最后一段交付之前仍占一个名额。
+
+### `hive.max-outstanding-splits-size`
+
+<!-- doc:config catalog/*.properties -->
+
+每次扫描允许排队的描述估算大小，默认 `256MB`，最小为 `1MB`。估算包含路径、分区位置和分区值，文件内容不计入。等于上限可以继续，超过上限会返回 `HIVE_EXCEEDED_SPLIT_BUFFERING_LIMIT`。
+
+### `hive.max-splits-per-second`
+
+<!-- doc:config catalog/*.properties -->
+
+每次扫描每秒借出的描述数，默认不限速。设置时须为正整数。按批分配许可，空闲后可短时突发。借出后被动态过滤丢弃的描述仍消耗许可，文件余段再次借出时重新计数。
+
+### `hive.max-split-size`
+
+<!-- doc:config catalog/*.properties -->
+
+通用 Split 大小，默认 `64MB`，至少一个字节。按大小计算权重时用实际段长除以这个值。Parquet 的切段大小由 `hive.parquet.max-split-size` 决定。
+
+### `hive.parquet.max-split-size`
+
+<!-- doc:config catalog/*.properties -->
+
+可拆分的 Parquet 文件每段的最大大小，默认 `120MB`，至少一个字节。最后两段尽量均分。例如 150MB 的文件会分为两段各 75MB。按行组的起始位置确定归属，切换投影列不会改变归属。
+
+### `hive.size-based-split-weights-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+默认 `true`，调度时按段长估算未取走的工作量。设为 `false` 时每段的权重均为 1。
+
+### `hive.minimum-assigned-split-weight`
+
+<!-- doc:config catalog/*.properties -->
+
+按大小计算时每段的最小权重，默认 `0.05`。须大于 0 且不超过 1。权重最高为 1，按百分之一向上取整。
+
 ### `hive.recursive-directories`
 
 <!-- doc:config catalog/*.properties -->

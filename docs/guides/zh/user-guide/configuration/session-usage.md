@@ -547,6 +547,34 @@ SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
 
 `SET SESSION spooling_enabled = false` · `RESET SESSION spooling_enabled`
 
+### `max_split_size`
+
+`varchar`，默认取自 [`hive.max-split-size`](connector-keys.md#hivemax-split-size)。指定正的数据大小作为权重计算的分母。该属性隐藏，仍可在会话中设置。
+
+`SET SESSION shop.max_split_size = '32MB'` · `RESET SESSION shop.max_split_size`
+
+### `parquet_max_split_size`
+
+`varchar`，默认取自 [`hive.parquet.max-split-size`](connector-keys.md#hiveparquetmax-split-size)。指定正的数据大小来调整可拆 Parquet 文件的分段。该属性隐藏，仍可在会话中设置。
+
+`SET SESSION shop.parquet_max_split_size = '64MB'` · `RESET SESSION shop.parquet_max_split_size`
+
+### `size_based_split_weights_enabled`
+
+<!-- doc:session Hive -->
+
+`boolean`，默认取自 [`hive.size-based-split-weights-enabled`](connector-keys.md#hivesize-based-split-weights-enabled)。设为 `false` 后按相同权重分配各段。
+
+`SET SESSION shop.size_based_split_weights_enabled = false` · `RESET SESSION shop.size_based_split_weights_enabled`
+
+### `minimum_assigned_split_weight`
+
+<!-- doc:session Hive -->
+
+`double`，默认取自 [`hive.minimum-assigned-split-weight`](connector-keys.md#hiveminimum-assigned-split-weight)。按大小计算时生效，取值须大于 0 且不超过 1。
+
+`SET SESSION shop.minimum_assigned_split_weight = 0.1` · `RESET SESSION shop.minimum_assigned_split_weight`
+
 ### `ignore_absent_partitions`
 
 <!-- doc:session Hive -->
