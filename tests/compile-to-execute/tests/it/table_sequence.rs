@@ -210,8 +210,6 @@ fn values(bounds: [i64; 3], limit: Option<u64>) -> (Vec<i64>, Vec<usize>) {
                 cpu_timers: Default::default(),
                 partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                 local_exchange_buffer_bytes: 1024,
-                runtime_filter_scan_wait_time_ms_override: None,
-                runtime_filter_wait_timeout_ms_override: None,
                 sink_io_worker_threads: 1,
                 sink_io_max_blocking_threads: 1,
             },

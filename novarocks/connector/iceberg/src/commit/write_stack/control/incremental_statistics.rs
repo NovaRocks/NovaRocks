@@ -18,6 +18,7 @@
 //! Which columns an INSERT computes statistics for, and how its commit merges
 //! them with earlier ones.
 //! Design: ADR-0388 (docs/adr/ADR-0388-reuse-each-columns-nearest-ndv-sketch.md)
+//! Design: ADR-0477 (docs/adr/ADR-0477-keep-column-statistics-through-schema-changes.md)
 //!
 //! The rows of one INSERT say nothing about the rest of the table. A new sketch
 //! is therefore useful only where an earlier sketch of that column exists to
@@ -81,7 +82,7 @@ pub(super) fn columns_to_compute(
     let fields = schema.as_struct().fields().iter().map(|field| field.id);
     let scope = sketch_scope(handle.document_publication().is_some());
     ComputedColumns::Only(
-        reusable_sketches(metadata, base, &fields.collect(), schema, scope)
+        reusable_sketches(metadata, base, &fields.collect(), scope)
             .into_keys()
             .collect(),
     )
@@ -109,14 +110,11 @@ pub(super) async fn artifacts_for_staged_metadata(
     else {
         return Ok(current);
     };
-    let schema = snapshot
-        .schema(metadata)
-        .map_err(|error| corrupt(format!("resolve staged Iceberg statistics schema: {error}")))?;
     let fields = current
         .iter()
         .map(theta_field)
         .collect::<Result<BTreeSet<_>, _>>()?;
-    let earlier = reusable_sketches(metadata, parent, &fields, &schema, scope);
+    let earlier = reusable_sketches(metadata, parent, &fields, scope);
     let bodies = StatsLoader::load_registered_blobs(&earlier, file_io)
         .await
         .map_err(corrupt)?;

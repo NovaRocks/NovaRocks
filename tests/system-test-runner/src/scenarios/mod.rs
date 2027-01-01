@@ -108,6 +108,7 @@ mod rpc;
 mod rpc_ingress;
 mod rpc_trust;
 mod runtime_filter;
+mod scan_order;
 mod scan_readiness;
 mod show_metadata_type_signatures;
 mod sql_client;
@@ -191,6 +192,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.extend(catalog_planning::scenarios());
     scenarios.push(Box::new(iceberg_file_generation::Generation::default()));
     scenarios.extend(iceberg_range_reads::scenarios());
+    scenarios.push(Box::<scan_order::ScanOrder>::default());
     scenarios.extend(scan_readiness::scenarios());
     scenarios.extend(runtime_filter::scenarios());
     scenarios.extend(runtime_filter::rpc_trust_directional_scenarios());

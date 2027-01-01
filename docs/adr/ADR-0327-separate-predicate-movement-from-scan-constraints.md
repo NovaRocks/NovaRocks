@@ -10,6 +10,8 @@ partially-superseded-by:
   - ADR-0393
   - id: ADR-0473
     scope: "Decision 4 on the separate floating member operator and the interpretation of membership UNKNOWN. Predicate movement and scan constraints remain in force."
+  - id: ADR-0478
+    scope: "Rule R5 for the row-count assertion of a scalar subquery whose result nobody reads. Every other rule remains in force."
 date: 2026-12-13
 provenance:
   - "design: NovaRocks/workflow/specs/2026-12-12-spd-01-trino-error-semantics-and-recursive-domain-extraction-design.md (v2, 7300a436c0cb702046cd9ec71043ff3d873a4f64)"

@@ -20,7 +20,7 @@
 -- analyzed inputs would otherwise favor broadcast.
 -- Golden derivation: append_exchange retains p.k/b.k on the two hash sinks
 -- and join keys. Preserve the RF crossing from fragment 1/node 4 to
--- fragment 2/node 7 with BlockingSnapshot and the four-row result.
+-- fragment 2/node 7 and the four-row result.
 CREATE TABLE ${case_db}.rf_shuffle_probe (k INT, v INT);
 CREATE TABLE ${case_db}.rf_shuffle_build (k INT, v INT);
 INSERT INTO ${case_db}.rf_shuffle_probe VALUES ROW(1, 1), ROW(2, 2), ROW(3, 3), ROW(4, 4);

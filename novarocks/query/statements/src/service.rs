@@ -141,8 +141,6 @@ pub fn query_options_from_session_settings(settings: &SessionExecutionSettings) 
         task_concurrency: settings.task_concurrency(),
         max_drivers_per_task: settings.max_drivers_per_task(),
         coordinator_task_concurrency: settings.coordinator_task_concurrency(),
-        runtime_filter_scan_wait_time_ms: settings.runtime_filter_scan_wait_time_ms(),
-        runtime_filter_wait_timeout_ms: settings.runtime_filter_wait_timeout_ms(),
         ..Default::default()
     }
 }
@@ -165,6 +163,13 @@ pub struct CommandPlan {
 }
 
 impl CommandPlan {
+    /// Whether the command creates query executions, or explains one. Only
+    /// those look up the execution policy of the session.
+    pub fn creates_query_execution(&self) -> bool {
+        self.window_class == ResultWindowClass::Internal
+            || self.admission.kind == StatementKind::Explain
+    }
+
     pub fn local(kind: StatementKind, shape: StatementOutputShape) -> Self {
         Self {
             admission: StatementAdmission { kind, shape },

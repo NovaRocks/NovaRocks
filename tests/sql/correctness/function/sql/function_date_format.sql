@@ -47,13 +47,13 @@ SELECT LENGTH(DATE_FORMAT(CAST(reset_period_data AS TIMESTAMP(3)), '%Y-%m-%d %H:
 FROM test_order WHERE id='1';
 
 -- query 5
--- IFNULL wrapping LENGTH of DATE_FORMAT with extra-long literal in format
+-- COALESCE wrapping LENGTH of DATE_FORMAT with extra-long literal in format
 USE ${case_db};
-SELECT IFNULL(LENGTH(DATE_FORMAT(CAST(reset_period_data AS TIMESTAMP(3)), '%Y-%m-%d %H:%i:%s.tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt%f')),-1)
+SELECT COALESCE(LENGTH(DATE_FORMAT(CAST(reset_period_data AS TIMESTAMP(3)), '%Y-%m-%d %H:%i:%s.tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt%f')),-1)
 FROM test_order WHERE id='1';
 
 -- query 6
--- IFNULL wrapping LENGTH of DATE_FORMAT with even longer literal and trailing chars after %f
+-- COALESCE wrapping LENGTH of DATE_FORMAT with even longer literal and trailing chars after %f
 USE ${case_db};
-SELECT IFNULL(LENGTH(DATE_FORMAT(CAST(reset_period_data AS TIMESTAMP(3)), '%Y-%m-%d %H:%i:%s.ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt%ftttttttt')),-1)
+SELECT COALESCE(LENGTH(DATE_FORMAT(CAST(reset_period_data AS TIMESTAMP(3)), '%Y-%m-%d %H:%i:%s.ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt%ftttttttt')),-1)
 FROM test_order WHERE id='1';

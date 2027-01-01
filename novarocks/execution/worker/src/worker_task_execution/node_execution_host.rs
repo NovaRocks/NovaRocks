@@ -1865,30 +1865,6 @@ impl<T: TaskDeployment> TaskNodeExecutionFacts for T {
         })
     }
 
-    fn runtime_filter_session(
-        &self,
-        execution: QueryExecutionId,
-        task_key: UniqueId,
-        expects_bindings: bool,
-    ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError> {
-        let Some(participant) = self.task_participant(execution) else {
-            // A query that installs no filter on this backend is the ordinary
-            // case; a task whose plan binds one and finds none is not, because
-            // it would otherwise read unfiltered and call that success.
-            return if expects_bindings {
-                Err(crate::RuntimeFilterContractError::invalid_contract(
-                    format!(
-                        "task of {execution:?} binds a runtime filter but its node execution installed \
-                     none on this backend"
-                    ),
-                ))
-            } else {
-                Ok(None)
-            };
-        };
-        participant.session_for_task(execution, task_key, expects_bindings)
-    }
-
     fn runtime_filter_session_for_bindings(
         &self,
         execution: QueryExecutionId,
@@ -1896,8 +1872,8 @@ impl<T: TaskDeployment> TaskNodeExecutionFacts for T {
         bindings: &BTreeSet<u32>,
     ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError> {
         let Some(participant) = self.task_participant(execution) else {
-            // As for a plan-tree task: no participant hosts nothing, which is
-            // the ordinary answer only for a program that binds nothing.
+            // No participant hosts nothing, which is the ordinary answer only
+            // for a program that binds nothing.
             return if bindings.is_empty() {
                 Ok(None)
             } else {

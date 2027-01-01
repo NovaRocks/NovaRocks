@@ -10,6 +10,9 @@ partially-superseded-by:
   - id: ADR-0391
     scope: "Coverage and progress as planned facts. SQL-owned placement, activation and wait proofs remain active."
     link: "ADR-0391-derive-runtime-filter-completion-from-join-distribution.md"
+  - id: ADR-0481
+    scope: "Activation as a planned fact. SQL-owned placement and wait proofs remain active."
+    link: "ADR-0481-wait-for-runtime-filters-once-before-the-first-split.md"
 date: 2026-08-02
 provenance:
   - "discussion: 2026-08-02 SQL runtime-filter planning ownership"

@@ -43,7 +43,7 @@ use super::table_procedure::{
 };
 use super::trino_admission::unsupported_statement;
 use super::{
-    lower_command_literal, lower_object_name, lower_sql_type, validate_bounded_varchar_default,
+    lower_default_literal, lower_object_name, lower_sql_type, validate_bounded_varchar_default,
 };
 use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
 
@@ -103,7 +103,7 @@ pub fn lower_trino_add_column(
         None => None,
         Some(ast::Expr::Literal(literal)) => {
             validate_bounded_varchar_default(source, literal, &data_type, control)?;
-            Some(lower_command_literal(literal).map_err(invalid_value)?)
+            Some(lower_default_literal(source, literal)?)
         }
         Some(expression) => {
             return Err(unsupported_statement(

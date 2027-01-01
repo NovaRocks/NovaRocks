@@ -34,6 +34,7 @@ use novarocks_attempt::{
 };
 use novarocks_coordination::filters::{self, FilterOwner};
 use novarocks_coordination::split::supply::ScanAnswer;
+use novarocks_coordination_types::MonotonicClock;
 use novarocks_execution_types::{DomainVersion, TaskIdentity, TaskOperationId};
 use std::sync::Arc;
 
@@ -42,6 +43,8 @@ pub struct Feedback<T> {
     read_started: AtomicBool,
     transport: Arc<T>,
     feedback: Arc<RuntimeFilterFeedbackState>,
+    /// The timeline that also bounds the first waits of the scans.
+    clock: Arc<dyn MonotonicClock>,
     #[cfg(novarocks_dev_controls)]
     observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
@@ -49,6 +52,7 @@ pub fn bind<T: FilterReadPort>(
     pump: PayloadRef,
     transport: Arc<T>,
     feedback: Arc<RuntimeFilterFeedbackState>,
+    clock: Arc<dyn MonotonicClock>,
     #[cfg(novarocks_dev_controls)] observation: Option<
         crate::preparation_diagnostics::StatementObservationHandle,
     >,
@@ -64,6 +68,7 @@ pub fn bind<T: FilterReadPort>(
             read_started: AtomicBool::new(false),
             transport,
             feedback,
+            clock,
             #[cfg(novarocks_dev_controls)]
             observation,
         },
@@ -96,7 +101,7 @@ impl<T: FilterReadPort> FilterOwner for Feedback<T> {
         read.version().filter(|_| !read.feedback().is_empty())
     }
     fn answer(&self, inquiry: &ScanInquiry) -> ScanAnswer {
-        inquiry.answer(&self.feedback)
+        inquiry.answer()
     }
     fn refused(detail: String) -> TaskExecutionError {
         TaskExecutionError::Schedule(detail)
@@ -109,7 +114,9 @@ impl<T: FilterReadPort> FilterOwner for Feedback<T> {
     }
     fn admit_read(&self, task: TaskIdentity, read: HostRead) -> Result<(), TaskExecutionError> {
         for value in read.feedback() {
-            let admitted = self.feedback.admit_task_feedback_from(value, task);
+            let admitted = self
+                .feedback
+                .admit_task_feedback_from(value, task, || self.clock.now());
             #[cfg(novarocks_dev_controls)]
             if let (Err(error), Some(observer)) = (&admitted, &self.observation) {
                 use crate::filter::feedback::FeedbackAdmissionError;

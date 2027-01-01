@@ -955,10 +955,10 @@ fn aggregate_over_without_a_window_kernel_is_refused_before_running() {
     // Install the real aggregate-only owner. Its legitimate metadata and
     // effects reach the missing window ABI boundary instead of failing an
     // earlier unknown-function lookup.
-    let catalog = window_catalog(&[("any_value", FunctionKind::Aggregate)]);
+    let catalog = window_catalog(&[("map_agg", FunctionKind::Aggregate)]);
     let declaration = catalog
         .metadata()
-        .definition("any_value", FunctionKind::Aggregate)
+        .definition("map_agg", FunctionKind::Aggregate)
         .unwrap()
         .binding_declaration()
         .unwrap();
@@ -975,7 +975,10 @@ fn aggregate_over_without_a_window_kernel_is_refused_before_running() {
     let shape = Shape {
         partition: vec![P],
         order: vec![key(O, true, false)],
-        calls: vec![Call::aggregate("any_value", &[Arg::Column(X)])],
+        calls: vec![Call::aggregate(
+            "map_agg",
+            &[Arg::Column(X), Arg::Column(X)],
+        )],
     };
     let connectors =
         novarocks_connector_api::PureConnectorProgramCatalog::<std::io::Error>::try_new(

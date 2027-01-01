@@ -103,7 +103,7 @@ fn float(out: &mut impl Write, value: f64, scalar: Scalar<'_>) -> fmt::Result {
 // BigDecimal.toString keeps the scale and switches to exponent notation for
 // an adjusted exponent below -6.
 fn decimal(out: &mut impl Write, coefficient: i128, scale: u8) -> fmt::Result {
-    if scale > 38 || coefficient.unsigned_abs() >= 10_u128.pow(38) {
+    if scale > 38 {
         return Err(fmt::Error);
     }
     let mut text = crate::json_value::FixedText::<39>::new();

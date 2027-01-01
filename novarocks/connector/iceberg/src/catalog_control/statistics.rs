@@ -31,7 +31,8 @@ use novarocks_connector_api::connector::{
     ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
     StatisticsArtifactDraft, StatisticsCollection, StatisticsCollectionSession,
     StatisticsCollectionStart, StatisticsCollectionStartRequest, StatisticsPublicationClose,
-    StatisticsPublicationReady, StatisticsReadRequest, StatisticsReader, StatisticsSessionFuture,
+    StatisticsPublicationReady, StatisticsReadRequest, StatisticsReadVersion, StatisticsReader,
+    StatisticsSessionFuture,
 };
 use novarocks_connector_api::connector::{
     StatisticsArtifactIdentity, StatisticsRequiredAggregation,
@@ -826,9 +827,15 @@ impl StatisticsCollection for IcebergMetadata {
                 &request.context,
             )
             .map_err(unavailable)?;
-        let (table, version, ordinal, requirements, session) =
+        let (table, version, read_version, requirements, session) =
             self.collection_session(request, table_payload, physical.table)?;
-        StatisticsCollectionStart::try_new(table, version, ordinal, requirements, Box::new(session))
+        StatisticsCollectionStart::try_new(
+            table,
+            version,
+            read_version,
+            requirements,
+            Box::new(session),
+        )
     }
 }
 
@@ -843,7 +850,7 @@ pub(crate) fn is_s3_tables_location(location: &str) -> bool {
 type CollectionSessionParts = (
     novarocks_connector_types::ConnectorTableHandle,
     StatisticsDataVersion,
-    Option<i64>,
+    Option<StatisticsReadVersion>,
     Vec<StatisticsRequiredAggregation>,
     IcebergStatisticsCollectionSession,
 );
@@ -891,24 +898,26 @@ impl IcebergMetadata {
                             "the snapshot selected for statistics is no longer present in table metadata",
                         )
                     })?;
-                let schema = snapshot
-                    .schema(physical_table.metadata())
-                    .map_err(|error| {
-                        corrupt(format!(
-                            "resolve the schema of the measured Iceberg snapshot: {error}"
-                        ))
+                // Adding or retyping a column creates no snapshot, so the
+                // columns come from the schema the statement resolved.
+                let schema = physical_table
+                    .metadata()
+                    .schema_by_id(info.schema_id)
+                    .ok_or_else(|| {
+                        corrupt(
+                            "the schema selected for statistics is no longer present in table metadata",
+                        )
                     })?;
                 let execution =
                     crate::metadata::with_pure_schema_creation(&request.context, |creation| {
                         crate::schema_mapping::catalog_value::statistics_read_projection(
                             physical_table.metadata(),
-                            &schema,
+                            schema,
                             creation,
                         )
                         .map_err(crate::metadata::metadata_creation_error)
                     })?;
-                let requirements =
-                    collection_requirements(&schema, &execution, &request.selection)?;
+                let requirements = collection_requirements(schema, &execution, &request.selection)?;
                 (
                     Some(snapshot_id),
                     Some(snapshot.sequence_number()),
@@ -939,7 +948,10 @@ impl IcebergMetadata {
         Ok((
             request.table.clone(),
             request.data_version.clone(),
-            snapshot_id,
+            snapshot_id.map(|version_ordinal| StatisticsReadVersion {
+                version_ordinal,
+                schema_id: info.schema_id,
+            }),
             requirements,
             session,
         ))
@@ -1309,7 +1321,7 @@ fn collection_requirements(
         && let Some(missing) = explicit.difference(&matched).next()
     {
         return Err(invalid(format!(
-            "Iceberg statistics column `{missing}` is absent from the measured schema"
+            "Iceberg statistics column `{missing}` is absent from the table schema"
         )));
     }
     Ok(requirements)
@@ -1693,6 +1705,7 @@ fn file_with_empty_manifest(stats: DataFileWithStats) -> StatisticsFile {
 
 #[cfg(test)]
 mod tests {
+    mod collection_schema;
     mod integer_statistics;
 
     use super::*;

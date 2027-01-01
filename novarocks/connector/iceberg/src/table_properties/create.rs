@@ -114,8 +114,13 @@ pub(crate) fn prepare_create_table_properties(
     comment: Option<&str>,
     control: &dyn ConnectorOperationControl,
 ) -> Result<PreparedCreateTableProperties, ConnectorError> {
-    let mut prepared = prepare_create_table_properties_inner(properties, comment, control)
-        .map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)?;
+    let mut prepared = prepare_create_table_properties_inner(
+        properties,
+        comment,
+        ExtraPropertyWrite::Create,
+        control,
+    )
+    .map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)?;
     // Empty explicitly delegates compression to the catalog. Omitting the
     // key would let the Iceberg catalog choose its own table-level default.
     prepared
@@ -132,8 +137,13 @@ pub(crate) fn prepare_mv_staged_storage(
     properties: &[(Arc<str>, DdlPropertyValue)],
     control: &dyn ConnectorOperationControl,
 ) -> Result<(PreparedCreateTableProperties, Option<String>), ConnectorError> {
-    let mut storage = prepare_create_table_properties_inner(properties, None, control)
-        .map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)?;
+    let mut storage = prepare_create_table_properties_inner(
+        properties,
+        None,
+        ExtraPropertyWrite::CreateMaterializedView,
+        control,
+    )
+    .map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)?;
     if storage.format_version != FormatVersion::V3 {
         return Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
@@ -156,6 +166,7 @@ pub(crate) fn prepare_mv_staged_storage(
 fn prepare_create_table_properties_inner(
     properties: &[(Arc<str>, DdlPropertyValue)],
     comment: Option<&str>,
+    extra_write: ExtraPropertyWrite,
     control: &dyn ConnectorOperationControl,
 ) -> Result<PreparedCreateTableProperties, ConnectorError> {
     control.check_active()?;
@@ -205,12 +216,7 @@ fn prepare_create_table_properties_inner(
                 location = Some(copy_text(value, control)?);
             }
             _ => {
-                let changes = project_raw_table_property_set(
-                    name,
-                    value,
-                    ExtraPropertyWrite::Create,
-                    control,
-                )?;
+                let changes = project_raw_table_property_set(name, value, extra_write, control)?;
                 for change in changes {
                     control.check_active()?;
                     let ConnectorPropertyChange::Set { key, value } = change else {
@@ -243,14 +249,15 @@ fn prepare_create_table_properties_inner(
         ))
     })?;
     if let Some(comment) = comment {
-        if raw_properties.contains_key("comment") {
-            return Err(invalid("Duplicate Iceberg raw property 'comment'"));
-        }
         raw_properties.insert("comment".to_owned(), copy_text(comment, control)?);
     }
     control.check_active()?;
     for column in &bloom {
-        raw_properties.insert(format!("{}{column}", super::layout::BLOOM), "true".into());
+        let key = format!("{}{column}", super::layout::BLOOM);
+        if raw_properties.contains_key(&key) {
+            return Err(invalid(format!("Duplicate Iceberg raw property '{key}'")));
+        }
+        raw_properties.insert(key, "true".into());
     }
 
     Ok(PreparedCreateTableProperties {

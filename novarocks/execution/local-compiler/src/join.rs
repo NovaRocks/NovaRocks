@@ -50,11 +50,11 @@ use crate::{
 
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
-    DiagnosticSourceNodeId, FilterConsumerAtJoinKey, FilterProducerAtExpr, JoinDistributionMode,
-    JoinOutputSource, JoinType, LocalOperatorId, LocalOperatorOrigin, LocalOperatorProvenance,
-    MetricAggregation, NestedLoopJoinType, OperatorMetricAggregation, ProgramChannelLayoutRole,
-    ProgramChannelSite, ProgramJoinCondition, ProgramJoinKey, ProgramNode, ProgramNodeId,
-    ProgramNodeKind, ProgramRootRef, StaticFilterProducer, StaticLayout,
+    DiagnosticSourceNodeId, FilterProducerAtExpr, JoinDistributionMode, JoinOutputSource, JoinType,
+    LocalOperatorId, LocalOperatorOrigin, LocalOperatorProvenance, MetricAggregation,
+    NestedLoopJoinType, OperatorMetricAggregation, ProgramChannelLayoutRole, ProgramChannelSite,
+    ProgramJoinCondition, ProgramJoinKey, ProgramNode, ProgramNodeId, ProgramNodeKind,
+    ProgramRootRef, StaticFilterProducer, StaticLayout,
 };
 use novarocks_physical_plan::{
     Distribution, EdgeKind, Fragment, FragmentPackage, JoinDistribution, JoinKind, JoinSide,
@@ -803,11 +803,6 @@ pub(crate) fn lower_join_with_creation<
     factory: Option<&F>,
     runtime_filters: Vec<(usize, StaticFilterProducer)>,
     runtime_filter_build_presence: Option<StaticFilterProducer>,
-    runtime_filter_consumers: Vec<(
-        usize,
-        ProgramRootRef,
-        novarocks_local_program::StaticFilterConsumer,
-    )>,
     control: &dyn PureCompileControl,
     creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredJoin, crate::FragmentCreationError<H>> {
@@ -826,7 +821,6 @@ pub(crate) fn lower_join_with_creation<
         factory,
         runtime_filters,
         runtime_filter_build_presence,
-        runtime_filter_consumers,
         &mut work,
         creation,
     );
@@ -962,11 +956,6 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
     factory: Option<&F>,
     runtime_filters: Vec<(usize, StaticFilterProducer)>,
     runtime_filter_build_presence: Option<StaticFilterProducer>,
-    runtime_filter_consumers: Vec<(
-        usize,
-        ProgramRootRef,
-        novarocks_local_program::StaticFilterConsumer,
-    )>,
     work: &mut CompileCheckpoints<'_>,
     creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredJoin, crate::FragmentCreationError<H>> {
@@ -1252,22 +1241,6 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
                 });
                 work.step()?;
             }
-            let mut consumers = Vec::new();
-            reserve_vec(&mut consumers, runtime_filter_consumers.len(), work)?;
-            for (key_ordinal, expr_id, consumer) in runtime_filter_consumers {
-                if keys.get(key_ordinal).map(|key| key.probe) != Some(expr_id) {
-                    return Err((FragmentCompileError::Invalid(
-                        "probe consumer differs from its exact key ordinal",
-                    ))
-                    .into());
-                }
-                consumers.push(FilterConsumerAtJoinKey {
-                    key_ordinal,
-                    expr_id,
-                    consumer,
-                });
-                work.step()?;
-            }
             ProgramNodeKind::Join {
                 left: probe.node,
                 right: build.node,
@@ -1298,7 +1271,6 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
                     },
                 },
                 runtime_filters: producers,
-                runtime_filter_consumers: consumers,
                 runtime_filter_build_presence,
             }
         }
@@ -1306,10 +1278,7 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
             NodeKind::NestLoopJoin { .. },
             LocalJoinKind::NestLoop(_),
             JoinOutput::NestedLoop { .. },
-        ) if !runtime_filters.is_empty()
-            || !runtime_filter_consumers.is_empty()
-            || runtime_filter_build_presence.is_some() =>
-        {
+        ) if !runtime_filters.is_empty() || runtime_filter_build_presence.is_some() => {
             return Err((FragmentCompileError::Invalid(
                 "nested-loop join has runtime-filter producers",
             ))

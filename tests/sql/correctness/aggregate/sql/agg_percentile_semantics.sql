@@ -41,10 +41,17 @@ SELECT approx_percentile(x, DOUBLE '1', DOUBLE '0.5') AS median
 FROM (VALUES BIGINT '2') t(x);
 
 -- query 4
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @statement_stats=nodes=0
-SELECT approx_percentile(DISTINCT x, DOUBLE '1', DOUBLE '0.5')
-FROM (VALUES BIGINT '2') t(x);
+-- Weights belong to the DISTINCT row.
+WITH samples(x, w) AS (
+    VALUES (BIGINT '1', DOUBLE '1'), (1, 1), (1, 1), (1, 1), (2, 1), (3, 1), (NULL, 1)
+)
+SELECT approx_percentile(DISTINCT x, DOUBLE '0.5') AS distinct_median,
+       approx_percentile(x, DOUBLE '0.5') AS median,
+       approx_percentile(DISTINCT x, w, DOUBLE '0.5') AS weighted_distinct_median,
+       approx_percentile(DISTINCT x, ARRAY[DOUBLE '0', DOUBLE '0.5', DOUBLE '1']) AS distinct_points,
+       approx_most_frequent(DISTINCT 3, x, 10) AS distinct_counts,
+       approx_most_frequent(3, x, 10) AS counts
+FROM samples;
 
 -- query 5
 WITH sample AS (

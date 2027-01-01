@@ -49,6 +49,19 @@ pub(crate) fn codec(text: &str) -> Result<&'static str, ConnectorError> {
     }
 }
 
+/// Codec names that a table may store. `none` is the spelling that Trino keeps
+/// for a raw property, so tables from other writers can contain it.
+pub(crate) fn file_compression(name: &str) -> Option<parquet::basic::Compression> {
+    use parquet::basic::Compression;
+    Some(match name.to_ascii_lowercase().as_str() {
+        "snappy" => Compression::SNAPPY,
+        "none" | "uncompressed" => Compression::UNCOMPRESSED,
+        "gzip" => Compression::GZIP(Default::default()),
+        "zstd" => Compression::ZSTD(Default::default()),
+        _ => return None,
+    })
+}
+
 pub(crate) fn string_list(
     value: &DdlPropertyValue,
     name: &str,
@@ -72,6 +85,43 @@ pub(crate) fn bloom_names(value: &DdlPropertyValue) -> Result<BTreeSet<String>, 
         .collect())
 }
 
+fn bloom_type(data_type: &Type) -> bool {
+    use PrimitiveType as P;
+    matches!(
+        data_type,
+        Type::Primitive(P::Int | P::Long | P::Float | P::Double | P::Uuid | P::Binary | P::String)
+    )
+}
+
+/// Top-level columns that the stored settings select. A raw key can name a
+/// column that is absent or has no Bloom filter, which writers skip.
+pub(crate) fn stored_bloom_columns(
+    metadata: &TableMetadata,
+) -> Result<Vec<String>, ConnectorError> {
+    let domains = crate::schema_mapping::nominal_declaration::from_metadata(metadata)?;
+    let mut columns = metadata
+        .properties()
+        .iter()
+        .filter(|(_, value)| value.eq_ignore_ascii_case("true"))
+        .filter_map(|(key, _)| key.strip_prefix(BLOOM))
+        .filter(|name| {
+            metadata
+                .current_schema()
+                .as_struct()
+                .fields()
+                .iter()
+                .any(|field| {
+                    field.name == *name
+                        && bloom_type(&field.field_type)
+                        && !domains.contains_key(&field.id)
+                })
+        })
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    columns.sort_unstable();
+    Ok(columns)
+}
+
 pub(crate) fn validate_bloom(
     names: &BTreeSet<String>,
     schema: &Schema,
@@ -79,7 +129,6 @@ pub(crate) fn validate_bloom(
     metadata: Option<&TableMetadata>,
 ) -> Result<(), ConnectorError> {
     use ConnectorDataType as C;
-    use PrimitiveType as P;
     if names.is_empty() {
         return Ok(());
     }
@@ -104,12 +153,8 @@ pub(crate) fn validate_bloom(
                 C::Int | C::BigInt | C::Float | C::Double | C::Uuid | C::Binary | C::String
             ),
             None => {
-                matches!(
-                    field.field_type.as_ref(),
-                    Type::Primitive(
-                        P::Int | P::Long | P::Float | P::Double | P::Uuid | P::Binary | P::String
-                    )
-                ) && !domains.as_ref().is_some_and(|d| d.contains_key(&field.id))
+                bloom_type(&field.field_type)
+                    && !domains.as_ref().is_some_and(|d| d.contains_key(&field.id))
             }
         };
         if !supported {

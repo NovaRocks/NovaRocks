@@ -184,7 +184,6 @@ pub(crate) async fn original_plan(
             }],
         )]),
         vec![source],
-        Duration::ZERO,
         data.connector_blocking_io().clone(),
     )
 }

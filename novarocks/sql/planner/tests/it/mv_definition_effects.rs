@@ -560,6 +560,19 @@ fn mv_syntax_uses_only_the_supplied_catalogue_for_public_functions() {
         assert!(query_has_aggregate_surface(product, &query));
         assert!(!query_has_aggregate_surface(reduced_metadata, &query));
     }
+    for sql in [
+        "select overlay(max(name) placing 'x' from 1) from ice.ns.orders",
+        "select overlay(name placing max(name) from 1) from ice.ns.orders",
+        "select overlay(name placing 'x' from sum(k)) from ice.ns.orders",
+        "select overlay(name placing 'x' from 1 for sum(k)) from ice.ns.orders",
+    ] {
+        assert!(
+            query_has_aggregate_surface(product, &parse_query(sql)),
+            "{sql}"
+        );
+    }
+    let scalar = parse_query("select overlay(name placing 'x' from 1 for 2) from ice.ns.orders");
+    assert!(!query_has_aggregate_surface(product, &scalar));
     let window = parse_query("select row_number() from ice.ns.orders");
     assert!(classify_incremental_mv_query(product, &window).is_err());
     assert!(classify_incremental_mv_query(reduced_metadata, &window).is_ok());

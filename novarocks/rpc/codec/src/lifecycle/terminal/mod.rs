@@ -484,9 +484,7 @@ fn validate_consumers(
         match novarocks::QueryTerminalRuntimeFilterSubscriptionTerminalV1::try_from(value.subscription_terminal) {
             Ok(novarocks::QueryTerminalRuntimeFilterSubscriptionTerminalV1::Pending)
             | Ok(novarocks::QueryTerminalRuntimeFilterSubscriptionTerminalV1::Acquired)
-            | Ok(novarocks::QueryTerminalRuntimeFilterSubscriptionTerminalV1::TimedOut)
             | Ok(novarocks::QueryTerminalRuntimeFilterSubscriptionTerminalV1::Unavailable)
-            | Ok(novarocks::QueryTerminalRuntimeFilterSubscriptionTerminalV1::Unsupported)
             | Ok(novarocks::QueryTerminalRuntimeFilterSubscriptionTerminalV1::Cancelled)
             | Ok(novarocks::QueryTerminalRuntimeFilterSubscriptionTerminalV1::Completed)
             | Ok(novarocks::QueryTerminalRuntimeFilterSubscriptionTerminalV1::CompletedWithoutArtifact) => {}

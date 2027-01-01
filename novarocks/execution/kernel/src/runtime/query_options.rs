@@ -33,8 +33,6 @@ pub struct QueryOptions {
     pub max_drivers_per_task: Option<i32>,
     pub query_memory_limit_per_node_bytes: Option<i64>,
     pub orc_use_column_names: bool,
-    pub runtime_filter_scan_wait_time_ms: Option<i64>,
-    pub runtime_filter_wait_timeout_ms: Option<i32>,
 
     pub enable_join_runtime_bitset_filter: Option<bool>,
     pub global_runtime_filter_build_max_size: Option<i64>,
@@ -52,8 +50,6 @@ impl QueryOptions {
             max_drivers_per_task: parts.max_drivers_per_task,
             query_memory_limit_per_node_bytes: parts.query_memory_limit_per_node_bytes,
             orc_use_column_names: parts.orc_use_column_names,
-            runtime_filter_scan_wait_time_ms: parts.runtime_filter_scan_wait_time_ms,
-            runtime_filter_wait_timeout_ms: parts.runtime_filter_wait_timeout_ms,
 
             enable_join_runtime_bitset_filter: parts.enable_join_runtime_bitset_filter,
             global_runtime_filter_build_max_size: parts.global_runtime_filter_build_max_size,
@@ -105,14 +101,6 @@ impl QueryOptions {
 
     pub const fn orc_use_column_names(&self) -> bool {
         self.orc_use_column_names
-    }
-
-    pub const fn runtime_filter_scan_wait_time_ms(&self) -> Option<i64> {
-        self.runtime_filter_scan_wait_time_ms
-    }
-
-    pub const fn runtime_filter_wait_timeout_ms(&self) -> Option<i32> {
-        self.runtime_filter_wait_timeout_ms
     }
 
     pub const fn enable_join_runtime_bitset_filter(&self) -> Option<bool> {

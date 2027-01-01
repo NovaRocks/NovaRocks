@@ -59,17 +59,12 @@ fn approximate_aggregate_availability_uses_the_exact_selected_profile() {
         saw_selected,
         "the exact three-argument overload must be frozen"
     );
-    let unsupported = try_sql_source_with_declared_fields_in(
+    try_sql_source_with_declared_fields_in(
         installed![Collection, Aggregate],
         "SELECT approx_percentile(DISTINCT k, 1, 0.5) FROM t",
         &fields,
     )
-    .unwrap_err();
-    let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = unsupported else {
-        panic!("expected typed FE refusal for the original DISTINCT shape: {unsupported:?}");
-    };
-    assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
-    assert!(error.message().contains("(i64,f64,f64)->i64"), "{error}");
+    .unwrap();
     let failure = try_sql_source_with_declared_fields_in(
         installed![Collection, Aggregate],
         "SELECT approx_percentile(k, 1, 0.5, 0.01) FROM t",
@@ -579,6 +574,9 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
         "SELECT array_agg(DISTINCT v ORDER BY k) OVER (ORDER BY k) FROM t",
         "SELECT listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY v) OVER (ORDER BY k) FROM t",
         "SELECT listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY k) OVER (ORDER BY k) FROM t",
+        "SELECT min(k, 2) OVER (ORDER BY k), max(x, k) OVER (ORDER BY k) FROM t",
+        "SELECT any_value(v) OVER (ORDER BY k), arbitrary(v) OVER (ORDER BY k) FROM t",
+        "SELECT arbitrary(DISTINCT JSON '1') OVER (ORDER BY k) FROM t",
     ] {
         try_sql_source_with_declared_fields_in(installed![Aggregate], sql, &fields)
             .unwrap_or_else(|failure| panic!("{sql}: {failure:?}"));
@@ -602,6 +600,8 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
         ("stddev(DISTINCT x)", vec![DataType::Float64]),
         ("covar_pop(DISTINCT k,k)", vec![DataType::Float32; 2]),
         ("corr(DISTINCT k,x)", vec![DataType::Float64; 2]),
+        ("any_value(DISTINCT v)", vec![DataType::Utf8View]),
+        ("arbitrary(DISTINCT v)", vec![DataType::Utf8View]),
     ] {
         let sql = format!("SELECT {expression} OVER (ORDER BY k) FROM t");
         let source = try_sql_source_with_declared_fields_in(installed![Aggregate], &sql, &fields)
@@ -767,9 +767,24 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
             "map_agg",
         ),
         (
-            "SELECT min(k, 2) OVER (ORDER BY k) FROM t",
+            "SELECT min(DISTINCT k, 2) OVER (ORDER BY k) FROM t",
             AnalyzeErrorKind::UnavailableImplementation,
             "min",
+        ),
+        (
+            "SELECT arbitrary(v ORDER BY k) OVER () FROM t",
+            AnalyzeErrorKind::UnavailableImplementation,
+            "arbitrary",
+        ),
+        (
+            "SELECT arbitrary(DISTINCT approx_set(k)) OVER () FROM t",
+            AnalyzeErrorKind::TypeMismatch,
+            "",
+        ),
+        (
+            "SELECT count_if(DISTINCT v) FROM t",
+            AnalyzeErrorKind::UnknownFunction,
+            "",
         ),
         (
             "SELECT array_agg(DISTINCT v ORDER BY k) FROM t",

@@ -169,4 +169,8 @@ impl Host {
     pub fn live_blocks(&self) -> usize {
         self.ledger.lock().unwrap().blocks.len()
     }
+    pub fn live_bytes(&self) -> usize {
+        let ledger = self.ledger.lock().unwrap();
+        ledger.blocks.iter().map(|(_, layout)| layout.size()).sum()
+    }
 }

@@ -264,26 +264,14 @@ mod tests {
             query_options_from_session_settings(&settings).query_memory_limit_per_node_bytes,
             None
         );
-        let defaults = query_options_from_session_settings(&settings);
-        let wire = novarocks_coordinator_rpc::query_options::encode_query_options(&defaults);
-        assert_eq!(wire.runtime_filter_scan_wait_time_ms, None);
-        assert_eq!(wire.runtime_filter_wait_timeout_ms, None);
         settings.set_query_mem_limit_bytes(23).unwrap();
         settings.set_query_max_run_time(Duration::from_secs(17));
-        settings
-            .set_runtime_filter_scan_wait_time_ms(0)
-            .expect("zero is valid");
-        settings
-            .set_runtime_filter_wait_timeout_ms(3)
-            .expect("positive timeout is valid");
         let options = query_options_from_session_settings(&settings);
         let proto = novarocks_coordinator_rpc::query_options::encode_query_options(&options);
 
         assert_eq!(proto.query_max_run_time_ms, Some(17_000));
         assert_eq!(proto.query_memory_limit_per_node_bytes, Some(23));
         assert_eq!(proto.task_concurrency, Some(4));
-        assert_eq!(proto.runtime_filter_scan_wait_time_ms, Some(0));
-        assert_eq!(proto.runtime_filter_wait_timeout_ms, Some(3));
     }
 
     #[test]

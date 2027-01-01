@@ -152,7 +152,6 @@ impl RequiredRepairEmission {
                         RuntimeFilterArtifactCapability::Membership,
                         RuntimeFilterArtifactCapability::EmptyDomain,
                     ]),
-                    activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
                     target: RuntimeFilterConsumerTarget::RequiredScopeScan,
                 })
                 .collect(),

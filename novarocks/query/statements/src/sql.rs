@@ -347,7 +347,8 @@ fn validate_bounded_varchar_default(
     }
     let width = character.length();
     match &literal.kind {
-        LiteralKind::Null => return Ok(()),
+        // The catalog owner classifies a typed literal.
+        LiteralKind::Null | LiteralKind::Generic(_) => return Ok(()),
         LiteralKind::String(value) => {
             let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)
                 .map_err(QueryServiceError::from_compile_control)?;
@@ -377,30 +378,54 @@ fn validate_bounded_varchar_default(
     ))
 }
 
-fn lower_command_literal(
+/// Keep a column default's literal form. The catalog owner knows the column
+/// type and decides which forms it accepts.
+fn lower_default_literal(
+    source: &str,
     literal: &novarocks_sql_parser::ast::Literal,
-) -> Result<CommandLiteral, String> {
+) -> Result<CommandLiteral, QueryServiceError> {
+    use dml_admission::DmlAdmissionError;
     use novarocks_sql_parser::ast::LiteralKind;
 
-    match &literal.kind {
-        LiteralKind::Null => Ok(CommandLiteral::Null),
-        LiteralKind::Boolean(value) => Ok(CommandLiteral::Bool(*value)),
-        LiteralKind::Long { parsed_value, .. } => {
-            Ok(CommandLiteral::Number(parsed_value.to_string()))
-        }
-        LiteralKind::Double(value) => Ok(CommandLiteral::Number(format!("{:?}", value.get()))),
-        LiteralKind::Decimal(value) => Ok(CommandLiteral::Number(value.clone())),
-        LiteralKind::String(value) => Ok(CommandLiteral::String(value.clone())),
-        LiteralKind::Binary(value) => Ok(CommandLiteral::Binary(value.clone())),
+    let invalid = |message: &str| {
+        QueryServiceError::from_user_error(
+            DmlAdmissionError::InvalidDefaultColumnValue.to_user_error(
+                source,
+                literal.span,
+                message,
+            ),
+        )
+    };
+    let typed = |type_name: &str, value: String| CommandLiteral::Typed {
+        type_name: type_name.into(),
+        value,
+    };
+    Ok(match &literal.kind {
+        LiteralKind::Null => CommandLiteral::Null,
+        LiteralKind::Boolean(value) => CommandLiteral::Bool(*value),
+        LiteralKind::Long { parsed_value, .. } => CommandLiteral::Number(parsed_value.to_string()),
+        LiteralKind::Double(value) => typed(
+            "DOUBLE",
+            match value.get() {
+                f64::INFINITY => "Infinity".into(),
+                f64::NEG_INFINITY => "-Infinity".into(),
+                value => format!("{value:?}"),
+            },
+        ),
+        LiteralKind::Decimal(value) => typed("DECIMAL", value.clone()),
+        LiteralKind::String(value) => CommandLiteral::String(value.clone()),
+        LiteralKind::Binary(value) => CommandLiteral::Binary(value.clone()),
         LiteralKind::Generic(literal) if literal.type_name.eq_ignore_ascii_case("uuid") => {
-            novarocks_functions::parse_uuid(&literal.value)
-                .map(CommandLiteral::Uuid)
-                .ok_or_else(|| "Invalid UUID literal".into())
+            CommandLiteral::Uuid(
+                novarocks_functions::parse_uuid(&literal.value)
+                    .ok_or_else(|| invalid("Invalid UUID literal"))?,
+            )
         }
-        LiteralKind::Generic(_) | LiteralKind::Interval(_) => {
-            Err("typed literals are not supported in command arguments".into())
+        LiteralKind::Generic(literal) => typed(&literal.type_name, literal.value.clone()),
+        LiteralKind::Interval(_) => {
+            return Err(invalid("An INTERVAL literal cannot be a column default"));
         }
-    }
+    })
 }
 
 /// Lower an admitted object name into the semantic command vocabulary.
@@ -534,45 +559,67 @@ mod tests {
     }
 
     #[test]
-    fn command_literals_preserve_numeric_category_and_binary_payload() {
+    fn default_literals_preserve_their_form_and_payload() {
         use novarocks_sql_parser::{SYNTHETIC, ast};
         let lower = |kind| {
-            super::lower_command_literal(&ast::Literal {
-                kind,
-                span: SYNTHETIC,
-            })
-            .unwrap()
+            super::lower_default_literal(
+                "",
+                &ast::Literal {
+                    kind,
+                    span: SYNTHETIC,
+                },
+            )
         };
-        assert_eq!(
-            lower(ast::LiteralKind::Long {
-                spelling: "0x10".into(),
-                parsed_value: 16
-            }),
-            CommandLiteral::Number("16".into())
-        );
-        assert_eq!(
-            lower(ast::LiteralKind::Double(ast::DoubleValue::from_f64(1.0))),
-            CommandLiteral::Number("1.0".into())
-        );
-        assert_eq!(
-            lower(ast::LiteralKind::Decimal(
-                "12345678901234567890.00100".into()
-            )),
-            CommandLiteral::Number("12345678901234567890.00100".into())
-        );
-        assert_eq!(
-            lower(ast::LiteralKind::Binary(vec![0, 255, 39, 92])),
-            CommandLiteral::Binary(vec![0, 255, 39, 92])
-        );
-        assert!(
-            super::lower_command_literal(&ast::Literal {
-                kind: ast::LiteralKind::Generic(ast::GenericLiteral {
-                    type_name: "DATE".into(),
-                    value: "2020-01-01".into()
-                }),
-                span: SYNTHETIC
+        let typed = |type_name: &str, value: &str| CommandLiteral::Typed {
+            type_name: type_name.into(),
+            value: value.into(),
+        };
+        let generic = |type_name: &str, value: &str| {
+            ast::LiteralKind::Generic(ast::GenericLiteral {
+                type_name: type_name.into(),
+                value: value.into(),
             })
-            .is_err()
+        };
+        for (kind, expected) in [
+            (
+                ast::LiteralKind::Long {
+                    spelling: "0x10".into(),
+                    parsed_value: 16,
+                },
+                CommandLiteral::Number("16".into()),
+            ),
+            (
+                ast::LiteralKind::Double(ast::DoubleValue::from_f64(1.0)),
+                typed("DOUBLE", "1.0"),
+            ),
+            (
+                ast::LiteralKind::Double(ast::DoubleValue::from_f64(f64::NEG_INFINITY)),
+                typed("DOUBLE", "-Infinity"),
+            ),
+            (
+                ast::LiteralKind::Decimal("12345678901234567890.00100".into()),
+                typed("DECIMAL", "12345678901234567890.00100"),
+            ),
+            (
+                ast::LiteralKind::Binary(vec![0, 255, 39, 92]),
+                CommandLiteral::Binary(vec![0, 255, 39, 92]),
+            ),
+            (generic("DATE", "2020-01-01"), typed("DATE", "2020-01-01")),
+            (
+                generic("UUID", "00000000-0000-0000-0000-0000000000ff"),
+                CommandLiteral::Uuid(255u128.to_be_bytes()),
+            ),
+        ] {
+            assert_eq!(lower(kind).unwrap(), expected);
+        }
+        assert_eq!(
+            lower(generic("UUID", "bad"))
+                .unwrap_err()
+                .user_error()
+                .unwrap()
+                .code()
+                .as_str(),
+            "sql.admit.invalid_default_column_value"
         );
     }
 

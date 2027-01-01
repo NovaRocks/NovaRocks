@@ -40,6 +40,7 @@ use super::{EntrySize, ManifestEntryWrite, invariant};
 /// follows them into the index that survives consumption of the DataFile.
 pub(crate) struct RegisteredColumns {
     pub(crate) leaf_ids: Vec<i32>,
+    pub(crate) names: Option<crate::schema_mapping::registration::RegistrationNames>,
     pub(crate) _retention: ConnectorPayloadRetentionGuard,
 }
 
@@ -237,10 +238,8 @@ impl RegisteredPaths {
         self.paths.is_empty()
     }
 
-    pub(crate) fn field_sets(&self) -> impl Iterator<Item = &[i32]> {
-        self.paths
-            .iter()
-            .map(|entry| entry.columns.leaf_ids.as_slice())
+    pub(crate) fn columns(&self) -> impl Iterator<Item = &RegisteredColumns> {
+        self.paths.iter().map(|entry| &entry.columns)
     }
 
     pub(crate) fn get(&self, index: usize) -> Option<&str> {

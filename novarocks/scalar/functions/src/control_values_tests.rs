@@ -144,13 +144,21 @@ fn control_values_retains_actual_arrow_source_with_bounded_diagnostic() {
         .unwrap_err()
         .to_string();
     assert!(expected.len() > 512);
-    let error = ifnull_legacy(left, bad, &DataType::Int64).unwrap_err();
+    let context = format!(
+        "coalesce: failed to cast array from {:?} to {:?}",
+        bad.data_type(),
+        DataType::Int64
+    );
+    assert!(context.len() > 512);
+    let error = coalesce_legacy(vec![left, bad], &DataType::Int64)
+        .err()
+        .unwrap();
     use novarocks_failure_types::{FailureClass, FailureProjection};
     use std::error::Error;
     assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
     assert_eq!(
         error.to_string(),
-        novarocks_failure_types::BoundedDetail::truncating_display(&expected).as_str()
+        novarocks_failure_types::BoundedDetail::truncating_display(&context).as_str()
     );
     let source = error.source().unwrap().source().unwrap().source().unwrap();
     assert!(source.is::<arrow_schema::ArrowError>());
@@ -401,21 +409,23 @@ fn control_values_text_extent_keeps_exact_value_and_whole_output_boundaries() {
 fn control_values_frozen_result_type_governs_null_and_numeric_inputs() {
     let left: ArrayRef = Arc::new(arrow_array::Int8Array::from(vec![Some(7), None, None]));
     let right: ArrayRef = Arc::new(Int64Array::from(vec![Some(1000), Some(120), Some(1000)]));
-    let output = ifnull_legacy(left, right, &DataType::Int64).unwrap();
+    let CoalesceStep::Complete(output) =
+        coalesce_legacy(vec![left, right], &DataType::Int64).unwrap()
+    else {
+        panic!("a non-NULL first value completes the call");
+    };
     assert_eq!(
         output.to_data(),
         Int64Array::from(vec![7, 120, 1000]).to_data()
     );
     let nulls: ArrayRef = Arc::new(arrow_array::NullArray::new(3));
     let CoalesceStep::Complete(output) =
-        coalesce_legacy(vec![nulls.clone(), nulls.clone()], &DataType::Null).unwrap()
+        coalesce_legacy(vec![nulls.clone(), nulls], &DataType::Null).unwrap()
     else {
         panic!("exact Null result");
     };
     assert_eq!(output.data_type(), &DataType::Null);
     assert_eq!(output.len(), 3);
-    let output = ifnull_legacy(nulls.clone(), nulls, &DataType::Null).unwrap();
-    assert_eq!(output.data_type(), &DataType::Null);
 }
 
 #[test]

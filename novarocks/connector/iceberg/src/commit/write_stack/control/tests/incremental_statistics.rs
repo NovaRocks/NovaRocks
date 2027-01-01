@@ -212,8 +212,8 @@ fn only_columns_with_a_reusable_sketch_are_computed() {
     );
     assert_eq!(
         computed(&metadata, Write::Insert),
-        BTreeSet::from([1]),
-        "k was never analyzed, one column changed type and one is new"
+        BTreeSet::from([1, 3]),
+        "k was never analyzed and one column is new"
     );
     let unanalyzed = table(&[id_and_k()], 1, Vec::new());
     assert!(computed(&unanalyzed, Write::Insert).is_empty());
@@ -402,16 +402,7 @@ async fn columns_sharing_a_file_open_it_once() {
 /// Publishing the new rows' sketch alone would describe them as the whole table.
 #[tokio::test]
 async fn a_column_without_a_reusable_sketch_is_not_published() {
-    let widened = schema(&[(1, "id", PrimitiveType::Int), (2, "k", PrimitiveType::Long)]);
-    let metadata = table_metadata(
-        LOCATION,
-        &[id_and_k(), widened],
-        &[
-            SnapshotSpec::append(1, None),
-            SnapshotSpec::append(2, Some(1)).with_schema(1),
-        ],
-        vec![registration(1, &[(2, Some("4"))])],
-    );
+    let metadata = table(&[id_and_k()], 2, Vec::new());
     let io = crate::iceberg::io::FileIO::new_with_memory();
     let merged = artifacts_for_staged_metadata(
         &metadata,
@@ -424,6 +415,42 @@ async fn a_column_without_a_reusable_sketch_is_not_published() {
     .await
     .unwrap();
     assert!(merged.is_empty());
+}
+
+/// ANALYZE can measure a column that its snapshot was written without, and a
+/// later ALTER can widen a measured column. Both continue from that sketch.
+#[tokio::test]
+async fn columns_changed_after_their_snapshot_are_merged() {
+    let directory = tempfile::tempdir().unwrap();
+    let io = local_file_io(directory.path());
+    let path = local_path(directory.path(), "analyzed.puffin");
+    let sketches = vec![SketchSpec::column(1, 0..5), SketchSpec::column(3, [7])];
+    let file = write_statistics(&io, &path, 1, sketches).await;
+    let evolved = schema(&[
+        (1, "id", PrimitiveType::Long),
+        (2, "k", PrimitiveType::Int),
+        (3, "added", PrimitiveType::Int),
+    ]);
+    let metadata = table_metadata(
+        LOCATION,
+        &[id_and_k(), evolved],
+        &[
+            SnapshotSpec::append(1, None),
+            SnapshotSpec::append(2, Some(1)).with_schema(1),
+        ],
+        vec![file],
+    );
+    let merged = artifacts_for_staged_metadata(
+        &metadata,
+        &io,
+        "main",
+        CommitOpKind::FastAppend,
+        SketchScope::History,
+        vec![draft(1, 5..7), draft(2, 0..2), draft(3, 7..9)],
+    )
+    .await
+    .unwrap();
+    assert_eq!(published(&merged), BTreeMap::from([(1, 7.0), (3, 2.0)]));
 }
 
 /// A registration can outlive its snapshot in the loaded metadata. Planning and

@@ -18,8 +18,8 @@
 use super::super::super::fixtures::{column, literal_int, stats, values};
 use super::super::*;
 use super::fixtures::{
-    assert_runtime_filter_attachments_match_endpoints, attach_singleton_join_runtime_filter,
-    finish_for_test, hash_join, literal_int32, receiver_estimates, redistribute, with_cost,
+    assert_runtime_filter_attachments_match_endpoints, finish_for_test, finish_with_scan_for_test,
+    hash_join, literal_int32, receiver_estimates, redistribute, singleton_scan, with_cost,
 };
 use novarocks_physical_plan::{NodeKind, PhysicalPlan, ValueOrigin};
 
@@ -472,8 +472,17 @@ fn cte_self_join_retains_the_exact_probe_for_either_build_side() {
                         edge.delivery = novarocks_physical_plan::DeliveryRequirement::MustDrain;
                     }
                 }
+                let control = crate::compiler::SqlCompileControl::unbounded();
+                let mut work =
+                    CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
                 assert!(matches!(
-                    resolve_runtime_filter_activations(&mut [], plan.fragments(), &strict),
+                    resolve_waits_observed(
+                        &[],
+                        plan.fragments(),
+                        &mut strict,
+                        &BTreeMap::new(),
+                        &mut work,
+                    ),
                     Err(ContractLoweringError::UnsupportedWaitCycle(_))
                 ));
             }
@@ -546,7 +555,7 @@ fn cte_multicast_has_one_exact_edge_per_consumer() {
 }
 
 #[test]
-fn multicast_with_independent_builds_keeps_blocking_runtime_filters() {
+fn a_multicast_receiver_takes_no_filter_and_a_scan_branch_still_blocks_for_its_own() {
     let cte_id = 81;
     let producer_column = column(1, "shared_key", DataType::Int64, false);
     let produce = cte_produce(
@@ -556,7 +565,7 @@ fn multicast_with_independent_builds_keeps_blocking_runtime_filters() {
     );
     let mut branches = Vec::new();
     let mut branch_outputs = Vec::new();
-    for (filter_id, raw, shared) in [(81, 10, true), (82, 20, true), (83, 30, false)] {
+    for (raw, shared) in [(10, true), (20, true), (30, false)] {
         let probe = column(raw, "probe", DataType::Int64, false);
         let build = column(raw + 1, "build", DataType::Int64, false);
         let probe_plan = if shared {
@@ -573,9 +582,9 @@ fn multicast_with_independent_builds_keeps_blocking_runtime_filters() {
                 RedistributeMode::Gather,
             )
         } else {
-            values(vec![probe.clone()], vec![vec![literal_int(9)]])
+            singleton_scan(vec![probe.clone()])
         };
-        let mut branch = hash_join(
+        let branch = hash_join(
             crate::common::JoinKind::Inner,
             PhysicalHashJoinBuildSide::Right,
             SqlJoinDistribution::Singleton,
@@ -584,12 +593,6 @@ fn multicast_with_independent_builds_keeps_blocking_runtime_filters() {
             values(vec![build], vec![vec![literal_int(9)]]),
             vec![probe.clone()],
         );
-        attach_singleton_join_runtime_filter(&mut branch, filter_id, false, true);
-        if shared {
-            let gather = &mut branch.children[0];
-            gather.children[0].probe_runtime_filters =
-                std::mem::take(&mut gather.probe_runtime_filters);
-        }
         branches.push(branch);
         branch_outputs.push(vec![probe]);
     }
@@ -605,54 +608,43 @@ fn multicast_with_independent_builds_keeps_blocking_runtime_filters() {
         stats: stats(),
         probe_runtime_filters: Vec::new(),
     };
-    let plan = finish_for_test(&cte_anchor(cte_id, produce, body))
-        .expect("independent RF builds must not leave the shared multicast blocked");
+    let mut root = cte_anchor(cte_id, produce, body);
+    crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled_test(
+        &mut root,
+        &crate::optimizer::options::SessionOptimizerSettings::default(),
+    );
+    let plan = finish_with_scan_for_test(&root).unwrap();
     assert_runtime_filter_attachments_match_endpoints(&plan);
-    assert!(plan.fragments().values().any(|fragment| {
-        matches!(fragment.sink(), FragmentSink::Multicast { edges } if edges.len() == 2)
-    }));
-    for id in [82, 83] {
-        let filter = &plan.runtime_filters()[&RuntimeFilterId::new(id)];
-        let producer = &filter.producer;
-        let fragment = &plan.fragments()[&producer.endpoint.fragment];
-        let join = &fragment.nodes()[&producer.endpoint.node];
-        assert!(
-            matches!(
-                fragment.nodes()[&join.inputs[1]].kind,
-                NodeKind::Values { .. }
-            ),
-            "the filter build is independent of the shared multicast"
-        );
-        assert_eq!(filter.consumers.len(), 1);
-        assert_eq!(
-            filter.consumers[0].activation,
-            RuntimeFilterConsumerActivation::BlockingSnapshot
-        );
-        let endpoint = &filter.consumers[0].endpoint;
-        assert_eq!(endpoint.node, join.id);
-        let edge = plan
-            .edges()
-            .values()
-            .find(|edge| {
-                edge.kind.cte_delivery_mode().is_some()
-                    && edge.destination.fragment == endpoint.fragment
-                    && edge.destination.node == join.inputs[0]
-            })
-            .expect("the runtime-filter probe reads from the fused CTE receiver");
-        assert_eq!(edge.partitioning.destination, Distribution::Singleton);
-        let import = edge.destination.receive_mapping[0].1;
-        assert_eq!(endpoint.values.as_ref(), &[import]);
+    let imports = plan
+        .edges()
+        .values()
+        .filter(|edge| edge.kind.cte_delivery_mode().is_some())
+        .map(|edge| {
+            (
+                edge.destination.fragment,
+                edge.destination.receive_mapping[0].1,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(imports.len(), 2, "both branches read the shared relation");
+    for (fragment, import) in imports {
         assert!(plan.annotations().iter().any(|annotation| {
             annotation.subject
-                == novarocks_physical_plan::AnnotationSubject::Value(endpoint.fragment, import)
+                == novarocks_physical_plan::AnnotationSubject::Value(fragment, import)
                 && annotation.key.as_ref() == "sql.display_name"
                 && annotation.value.as_ref() == "probe"
         }));
     }
-    assert_eq!(
-        plan.runtime_filters()[&RuntimeFilterId::new(84)].consumers[0].activation,
-        RuntimeFilterConsumerActivation::BlockingSnapshot
-    );
+    let mut filters = plan.runtime_filters().values();
+    let filter = filters
+        .next()
+        .expect("the scan branch keeps its runtime filter");
+    assert!(filters.next().is_none(), "a receiver is not a scan");
+    let [consumer] = filter.consumers.as_ref() else {
+        panic!("one scan consumes the filter")
+    };
+    let node = &plan.fragments()[&consumer.endpoint.fragment].nodes()[&consumer.endpoint.node];
+    assert!(matches!(node.kind, NodeKind::Scan { .. }));
 }
 
 #[test]

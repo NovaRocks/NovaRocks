@@ -33,7 +33,7 @@ use super::partition_pruning::decode_typed_bound;
 use super::partition_types::legal_partition_type_join;
 
 mod projection;
-pub(crate) use projection::{project_partition, promote};
+pub(crate) use projection::{project_partition, promote, supports_projection};
 
 /// ORC writers can record a negative fractional timestamp in a different
 /// second from the value returned by the reader. A manifest summary has no
@@ -76,6 +76,14 @@ pub(crate) struct PartitionProjections {
     /// Steps left before the selection yields. Manifests share it because a
     /// single manifest takes only a few steps.
     remaining: usize,
+}
+
+impl std::fmt::Debug for PartitionProjections {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PartitionProjections")
+            .field("predicate", &self.predicate)
+            .finish_non_exhaustive()
+    }
 }
 
 pub(crate) struct SpecProjection {

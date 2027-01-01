@@ -185,7 +185,7 @@ fn work(
 }
 
 fn original_pending(feedback: &RuntimeFilterFeedbackState) -> bool {
-    feedback.initial_split_feedback_wait(ScanNodeKey::new(2, 17), [FILTER])
+    feedback.initial_split_feedback_wait(ScanNodeKey::new(2, 17), &[FILTER].into())
         == InitialSplitFeedbackWait::Pending
 }
 
@@ -349,7 +349,6 @@ async fn interrupted(at: Pause, expires: bool) {
             Box::new(source),
             Splits::new(8).encoder(),
         )],
-        Duration::ZERO,
         data.connector_blocking_io().clone(),
     );
     let mut ready = AttemptReady::with_open_sources(execution, plan, feedback.clone());

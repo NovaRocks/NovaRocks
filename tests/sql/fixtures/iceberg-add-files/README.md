@@ -32,3 +32,19 @@ microsecond timestamp with field ID 1 using Parquet 2.6, without compression,
 dictionary encoding, optional statistics or an embedded Arrow schema.
 Reading the file as INT64 reproduces the original value. Its decoded
 SHA-256 is `7b2862f55a4fed09a4cd6b809d242009ba051fce99474258936b7be8d5604e1f`.
+
+## Name mapping inputs
+
+PyArrow 23.0.1 wrote these Parquet files with optional INT64 leaves and no
+field IDs. Each input uses a single row group. The nested field is an optional
+struct. Generate the bytes with
+`pq.write_table(table, stream, compression=None, use_dictionary=False, store_schema=False)`
+and base64 encode the stream. The checksums refer to the decoded bytes.
+
+| File | Physical data | SHA-256 |
+| --- | --- | --- |
+| names-lower.parquet.b64 | a = 7 | 3c2cfd45f172d53f2db68cb3db89e890c03dd2db6e360605865ea6ff7b184410 |
+| names-upper.parquet.b64 | A = 7 | 107a0d9a13beb3ea0b6df6e4a0c5e22b83ff556d35c1beb7c7f33c67dcda3961 |
+| names-renamed.parquet.b64 | b = 8 | 5dc3d896abd9c3ebe7e7e5a9313a48623d35b53ba3e205a00596a1346c508bf0 |
+| names-nested.parquet.b64 | INFO.City = 7 followed by a null INFO struct | 7a9b918bb50a9709f96de07f83bda97ec2a6336f5947593ac6f250c18923927d |
+| names-dotted.parquet.b64 | A single top-level column named INFO.City with value 42 | 2c578511dd099f1d49c603f7171c70918f972644857685b32a0f692e49076b36 |

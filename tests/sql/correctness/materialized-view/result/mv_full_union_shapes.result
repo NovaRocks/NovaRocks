@@ -76,3 +76,59 @@ new	1
 new	1
 seed	1
 seed	1
+
+-- query 25
+-- types	bigint	varchar	bigint
+id	region	amount
+1	seed	1
+1	seed	1
+2	new	2
+10	left	100
+20	right	200
+
+-- query 26
+-- types	varchar	bigint	bigint
+region	c	s
+left	1	100
+new	1	2
+right	1	200
+seed	2	2
+
+-- query 27
+-- types	bigint	varchar	bigint
+id	region	amount
+1	seed	1
+1	seed	1
+2	new	2
+10	left	100
+20	right	200
+
+-- query 33
+-- types	bigint	varchar	bigint
+id	region	amount
+1	seed	1
+1	seed	1
+2	new	2
+10	left	100
+11	left	110
+20	right	200
+21	right	210
+
+-- query 34
+-- types	varchar	bigint	bigint
+region	c	s
+left	2	210
+new	1	2
+right	2	410
+seed	2	2
+
+-- query 35
+-- types	bigint	varchar	bigint
+id	region	amount
+1	seed	1
+1	seed	1
+2	new	2
+10	left	100
+11	left	110
+20	right	200
+21	right	210

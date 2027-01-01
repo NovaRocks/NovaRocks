@@ -122,6 +122,11 @@ impl DmlAdmissionError {
         }
     }
 
+    /// An error raised after lowering, where the source position is gone.
+    pub fn without_location(self, message: impl Into<String>) -> UserError {
+        UserError::from_descriptor(self.descriptor(), message, None, RetryClass::Never)
+    }
+
     pub fn to_user_error(self, source: &str, span: Span, message: impl Into<String>) -> UserError {
         UserError::from_descriptor(
             self.descriptor(),

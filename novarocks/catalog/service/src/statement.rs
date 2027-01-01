@@ -41,11 +41,11 @@ use novarocks_connector_types::{
 use novarocks_query::{
     api::CommandError, protocol_delivery::QuerySessionOutput as StatementResult,
 };
-use novarocks_sql::literal::{parse_date_string_to_days, parse_datetime_string_to_micros};
 use novarocks_sql::semantic::command::{
     ColumnPositionSql, CommandLiteral, IcebergColumnSqlAction, IcebergSchemaSqlChange,
 };
 use novarocks_sql::semantic::{DefaultLiteral, ObjectName, TableColumnDef};
+use novarocks_user_error::UserError;
 
 /// Exact dependencies needed by catalog-drop statements.
 ///
@@ -107,54 +107,66 @@ pub(crate) fn execute_create_database_statement(
 /// Lower complete column defaults through the original typed literal author.
 pub fn lower_semantic_create_table_columns(
     columns: &[novarocks_sql::semantic::command::TableColumnSqlCommand],
-) -> Result<Vec<TableColumnDef>, String> {
+) -> Result<Vec<TableColumnDef>, CommandError> {
     columns
         .iter()
         .map(|column| {
             Ok(TableColumnDef {
                 comment: match &column.comment {
                     Some(CommandLiteral::String(value)) => Some(value.clone()),
-                    Some(_) => return Err("Expected a string column comment".into()),
+                    Some(_) => return Err("Expected a string column comment".to_string().into()),
                     None => None,
                 },
                 name: column.name.clone(),
                 nullable: column.nullable.unwrap_or(true),
                 default: lower_semantic_default_literal(
+                    &column.name,
                     column.default.as_ref(),
                     &column.data_type,
                 )?,
                 data_type: column.data_type.clone(),
             })
         })
-        .collect::<Result<Vec<_>, String>>()
+        .collect()
+}
+
+/// The value cannot be stored in the column.
+pub(crate) fn invalid_default_value(message: impl Into<String>) -> UserError {
+    novarocks_query::sql::dml_admission::DmlAdmissionError::InvalidDefaultColumnValue
+        .without_location(message)
+}
+
+/// The value converts to the column type but is not written as the column needs it.
+pub(crate) fn invalid_default_argument(message: impl Into<String>) -> UserError {
+    novarocks_sql::analyze_error::AnalyzeError::invalid_argument(
+        message,
+        novarocks_sql_parser::SYNTHETIC,
+    )
+    .to_user_error(None)
 }
 
 fn lower_semantic_default_literal(
+    column: &str,
     literal: Option<&CommandLiteral>,
     data_type: &SqlType,
-) -> Result<Option<DefaultLiteral>, String> {
+) -> Result<Option<DefaultLiteral>, CommandError> {
     let Some(literal) = literal.filter(|_| !contains_json_leaf(data_type)) else {
         // Preserve the declaration for the Connector's actual-target admission.
         // A JSON target cannot store a default, so there is no default to lower.
         return Ok(None);
     };
-    let lowered = match literal {
-        CommandLiteral::Null => DefaultLiteral::Null,
-        CommandLiteral::Bool(value) => DefaultLiteral::Bool(*value),
-        CommandLiteral::Number(value) => lower_typed_numeric_default(value, data_type)?,
-        CommandLiteral::String(value) => lower_typed_string_default(value, data_type)?,
-        CommandLiteral::Uuid(bytes) => DefaultLiteral::Uuid(*bytes),
-        CommandLiteral::Binary(value) => {
-            if !matches!(data_type, SqlType::Binary) {
-                return Err(format!(
-                    "hex DEFAULT not supported for column type {data_type:?}"
-                ));
-            }
-            DefaultLiteral::Binary(value.clone())
-        }
-    };
-    validate_typed_default_literal(&lowered, data_type)?;
-    Ok(Some(lowered))
+    column_default(literal, data_type)
+        .map(Some)
+        .map_err(|refusal| {
+            CommandError::from_user_error(match refusal {
+                DefaultRefusal::Value => invalid_default_value(format!(
+                    "DEFAULT value is not valid for the type of column '{column}'"
+                )),
+                DefaultRefusal::Form(expected) => invalid_default_argument(format!(
+                    "DEFAULT of column '{column}' must be written as {expected}"
+                )),
+            })
+        })
 }
 
 fn contains_json_leaf(data_type: &SqlType) -> bool {
@@ -774,7 +786,7 @@ pub(crate) struct AlterIcebergSchemaStmt {
 /// Lowers a semantic schema change to the catalog product request.
 pub(crate) fn lower_semantic_iceberg_schema_change(
     change: &IcebergSchemaSqlChange,
-) -> Result<IcebergSchemaChange, String> {
+) -> Result<IcebergSchemaChange, CommandError> {
     match change {
         IcebergSchemaSqlChange::AddColumn {
             path,
@@ -785,15 +797,20 @@ pub(crate) fn lower_semantic_iceberg_schema_change(
         } => {
             if matches!(nullable, Some(false)) {
                 return Err(
-                    "ADD COLUMN NOT NULL is not supported for Iceberg schema evolution".to_string(),
+                    "ADD COLUMN NOT NULL is not supported for Iceberg schema evolution"
+                        .to_string()
+                        .into(),
                 );
             }
             let (parent, name) = semantic_add_column_path(path)?;
+            // Trino adds a field to a ROW column without its DEFAULT.
+            let default = default.as_ref().filter(|_| parent.is_empty());
+            let default = lower_semantic_default_literal(&name, default, data_type)?;
             Ok(IcebergSchemaChange::AddColumn {
                 parent,
                 name,
                 data_type: data_type.clone(),
-                default: lower_semantic_default_literal(default.as_ref(), data_type)?,
+                default,
                 position: lower_semantic_add_position(position, true)?,
             })
         }
@@ -808,7 +825,8 @@ pub(crate) fn lower_semantic_iceberg_schema_change(
             if !target_parent.is_empty() && target_parent != source_parent {
                 return Err(
                     "RENAME COLUMN target must share the same parent path as the source"
-                        .to_string(),
+                        .to_string()
+                        .into(),
                 );
             }
             Ok(IcebergSchemaChange::RenameColumn {
@@ -996,245 +1014,299 @@ pub(crate) enum IcebergSchemaChange {
     },
 }
 
-fn lower_typed_numeric_default(text: &str, data_type: &SqlType) -> Result<DefaultLiteral, String> {
-    match data_type {
-        SqlType::TinyInt | SqlType::SmallInt | SqlType::Int | SqlType::BigInt => {
-            let value = text
-                .parse::<i64>()
-                .map_err(|error| format!("invalid integer DEFAULT `{text}`: {error}"))?;
-            Ok(DefaultLiteral::Int(value))
-        }
-        SqlType::Float | SqlType::Double => {
-            let value = text
-                .parse::<f64>()
-                .map_err(|error| format!("invalid float DEFAULT `{text}`: {error}"))?;
-            Ok(DefaultLiteral::Float(value))
-        }
-        SqlType::Decimal { scale, .. } => {
-            let (unscaled, literal_scale) = typed_decimal_from_str(text)?;
-            if literal_scale != *scale {
-                return Err(format!(
-                    "DEFAULT value scale {literal_scale} does not match column scale {scale}"
-                ));
-            }
-            Ok(DefaultLiteral::Decimal {
-                unscaled,
-                scale: *scale,
-            })
-        }
-        other => Err(format!(
-            "numeric DEFAULT not supported for column type {other:?}"
-        )),
-    }
+/// Trino checks a column default twice and names the two refusals differently.
+enum DefaultRefusal {
+    /// The value does not convert to the column type.
+    Value,
+    /// The value converts, but the column accepts only the form named here.
+    Form(&'static str),
 }
 
-fn lower_typed_string_default(value: &str, data_type: &SqlType) -> Result<DefaultLiteral, String> {
-    match data_type {
-        SqlType::String | SqlType::BoundedCharacter(_) => {
-            Ok(DefaultLiteral::String(value.to_string()))
-        }
-        SqlType::TinyInt
-        | SqlType::SmallInt
-        | SqlType::Int
-        | SqlType::BigInt
-        | SqlType::Float
-        | SqlType::Double
-        | SqlType::Decimal { .. } => lower_typed_numeric_default(value.trim(), data_type),
-        SqlType::Boolean => match value.trim().to_ascii_lowercase().as_str() {
-            "true" | "1" => Ok(DefaultLiteral::Bool(true)),
-            "false" | "0" => Ok(DefaultLiteral::Bool(false)),
-            other => Err(format!(
-                "invalid boolean DEFAULT `{other}` (expected true/false/0/1)"
-            )),
-        },
-        SqlType::Date => Ok(DefaultLiteral::Date(parse_date_string_to_days(value)?)),
-        SqlType::DateTime => Ok(DefaultLiteral::DateTime(parse_datetime_string_to_micros(
-            value,
-        )?)),
-        SqlType::DateTimeNs => Ok(DefaultLiteral::DateTime(typed_datetime_string_to_nanos(
-            value,
-        )?)),
-        SqlType::Temporal(ty) => {
-            use novarocks_functions::temporal_value::{
-                parse_time_literal, parse_timestamp_literal,
-            };
-            use novarocks_scalar_types::TemporalType;
-            let parsed = match ty {
-                TemporalType::Time(_) | TemporalType::TimeWithTimeZone(_) => {
-                    parse_time_literal(value)
-                }
-                TemporalType::Timestamp(_) | TemporalType::TimestampWithTimeZone(_) => {
-                    parse_timestamp_literal(value)
-                }
-                TemporalType::Interval(_) => {
-                    return Err("Iceberg cannot store an interval DEFAULT".into());
-                }
-            }
-            .map_err(|error| error.to_string())?;
-            Ok(DefaultLiteral::Temporal {
-                data_type: parsed.ty,
-                value: parsed.value,
-            })
-        }
-        SqlType::Binary => Ok(DefaultLiteral::Binary(value.as_bytes().to_vec())),
-        SqlType::Array(_) => {
-            let json: serde_json::Value = serde_json::from_str(value)
-                .map_err(|error| format!("invalid ARRAY DEFAULT literal: {error}"))?;
-            if !json.is_array() {
-                return Err(format!(
-                    "ARRAY DEFAULT must be a JSON array literal (e.g. '[]'), got: {value:?}"
-                ));
-            }
-            Ok(DefaultLiteral::String(value.to_string()))
-        }
-        SqlType::Map(_, _) => {
-            let json: serde_json::Value = serde_json::from_str(value)
-                .map_err(|error| format!("invalid MAP DEFAULT literal: {error}"))?;
-            if !json.is_object() {
-                return Err(format!(
-                    "MAP DEFAULT must be a JSON object literal (e.g. '{{}}'), got: {value:?}"
-                ));
-            }
-            Ok(DefaultLiteral::String(value.to_string()))
-        }
-        other => Err(format!(
-            "string DEFAULT not supported for column type {other:?}"
-        )),
-    }
-}
-
-fn validate_typed_default_literal(
-    literal: &DefaultLiteral,
+/// The default a literal gives a column of `data_type`. Text is accepted only
+/// for character, floating-point and decimal columns.
+fn column_default(
+    literal: &CommandLiteral,
     data_type: &SqlType,
-) -> Result<(), String> {
-    if matches!(literal, DefaultLiteral::Null) {
-        return Ok(());
-    }
-    if let DefaultLiteral::Decimal { scale, .. } = literal
-        && *scale < 0
-    {
-        return Err(format!("negative DECIMAL scale {scale} is not supported"));
-    }
-    if let SqlType::Decimal { scale, .. } = data_type
-        && *scale < 0
-    {
-        return Err(format!("negative DECIMAL scale {scale} is not supported"));
-    }
+) -> Result<DefaultLiteral, DefaultRefusal> {
+    use DefaultRefusal::{Form, Value};
+    use novarocks_functions::temporal_value::{parse_time_literal, parse_timestamp_literal};
+    use novarocks_scalar_types::{CharacterKind, TemporalType};
 
-    match (literal, data_type) {
-        (DefaultLiteral::String(value), SqlType::Array(_)) => {
-            let elements = serde_json::from_str::<serde_json::Value>(value)
-                .map_err(|error| format!("invalid ARRAY DEFAULT JSON: {error}"))?
-                .as_array()
-                .ok_or_else(|| format!("ARRAY DEFAULT must be a JSON array, got: {value:?}"))?
-                .clone();
-            if !elements.is_empty() {
-                return Err(
-                    "non-empty ARRAY DEFAULT literals are not yet supported; use '[]'".to_string(),
-                );
-            }
-        }
-        (DefaultLiteral::String(value), SqlType::Map(_, _)) => {
-            let entries = serde_json::from_str::<serde_json::Value>(value)
-                .map_err(|error| format!("invalid MAP DEFAULT JSON: {error}"))?
-                .as_object()
-                .ok_or_else(|| format!("MAP DEFAULT must be a JSON object, got: {value:?}"))?
-                .clone();
-            if !entries.is_empty() {
-                return Err(
-                    "non-empty MAP DEFAULT literals are not yet supported; use '{}'".to_string(),
-                );
-            }
-        }
-        (DefaultLiteral::Bool(_), SqlType::Boolean)
-        | (DefaultLiteral::Int(_), SqlType::BigInt)
-        | (DefaultLiteral::Float(_), SqlType::Float | SqlType::Double)
-        | (DefaultLiteral::String(_), SqlType::String | SqlType::BoundedCharacter(_))
-        | (DefaultLiteral::Uuid(_), SqlType::Uuid)
-        | (DefaultLiteral::Binary(_), SqlType::Binary)
-        | (DefaultLiteral::Date(_), SqlType::Date)
-        | (DefaultLiteral::DateTime(_), SqlType::DateTime | SqlType::DateTimeNs) => {}
-        (DefaultLiteral::Temporal { data_type, value }, SqlType::Temporal(target))
-            if std::mem::discriminant(data_type) == std::mem::discriminant(target) =>
-        {
-            value
-                .validate(*data_type)
-                .map_err(|error| error.to_string())?;
-        }
-        (DefaultLiteral::Int(value), SqlType::TinyInt) => {
-            i8::try_from(*value).map_err(|_| default_out_of_range("TINYINT", *value))?;
-        }
-        (DefaultLiteral::Int(value), SqlType::SmallInt) => {
-            i16::try_from(*value).map_err(|_| default_out_of_range("SMALLINT", *value))?;
-        }
-        (DefaultLiteral::Int(value), SqlType::Int) => {
-            i32::try_from(*value).map_err(|_| default_out_of_range("INT", *value))?;
-        }
-        (
-            DefaultLiteral::Decimal { scale, .. },
-            SqlType::Decimal {
-                scale: column_scale,
-                ..
-            },
-        ) if scale == column_scale => {}
-        (
-            DefaultLiteral::Decimal { scale, .. },
-            SqlType::Decimal {
-                scale: column_scale,
-                ..
-            },
-        ) => {
-            return Err(format!(
-                "DEFAULT value scale {scale} does not match column scale {column_scale}"
-            ));
-        }
-        (literal, column_type) => {
-            return Err(format!(
-                "DEFAULT value type does not match column type: literal={literal:?} column={column_type:?}"
-            ));
-        }
+    if matches!(literal, CommandLiteral::Null) {
+        return Ok(DefaultLiteral::Null);
     }
-    Ok(())
+    match data_type {
+        SqlType::Boolean => match literal {
+            CommandLiteral::Bool(value) => Ok(DefaultLiteral::Bool(*value)),
+            CommandLiteral::Typed { type_name, value }
+                if type_name.eq_ignore_ascii_case("boolean")
+                    && ["true", "false"]
+                        .iter()
+                        .any(|text| value.eq_ignore_ascii_case(text)) =>
+            {
+                Err(Form("TRUE or FALSE"))
+            }
+            _ => Err(Value),
+        },
+        SqlType::TinyInt | SqlType::SmallInt | SqlType::Int | SqlType::BigInt => {
+            let form = Err(Form("an integer without a type name"));
+            let limit = match data_type {
+                SqlType::TinyInt => 1i128 << 7,
+                SqlType::SmallInt => 1 << 15,
+                SqlType::Int => 1 << 31,
+                _ => 1 << 63,
+            };
+            match literal {
+                CommandLiteral::Number(text) => match text.parse::<i64>() {
+                    Ok(value) if (-limit..limit).contains(&i128::from(value)) => {
+                        Ok(DefaultLiteral::Int(value))
+                    }
+                    _ => Err(Value),
+                },
+                CommandLiteral::Bool(_) => form,
+                CommandLiteral::String(text) if text.trim().parse::<i64>().is_err() => Err(Value),
+                _ => match default_number(literal) {
+                    Some(value) if (-limit as f64..limit as f64).contains(&value.round()) => form,
+                    _ => Err(Value),
+                },
+            }
+        }
+        SqlType::Float | SqlType::Double => match literal {
+            CommandLiteral::Bool(_) => Err(Form("a number")),
+            _ => default_number(literal)
+                .map(DefaultLiteral::Float)
+                .ok_or(Value),
+        },
+        SqlType::Decimal { precision, scale } => decimal_default(literal, *precision, *scale),
+        SqlType::Date => match literal {
+            CommandLiteral::Typed { type_name, value }
+                if type_name.eq_ignore_ascii_case("date") =>
+            {
+                default_date(value).map(DefaultLiteral::Date).ok_or(Value)
+            }
+            CommandLiteral::String(text) if default_date(text).is_some() => Err(Form("DATE '...'")),
+            _ if matches!(valid_temporal_default(literal), Some("timestamp")) => {
+                Err(Form("DATE '...'"))
+            }
+            _ => Err(Value),
+        },
+        SqlType::Temporal(target) => {
+            let (name, form) = match target {
+                TemporalType::Time(_) => ("time", "TIME '...'"),
+                TemporalType::TimeWithTimeZone(_) => ("time", "TIME '...' with an offset"),
+                TemporalType::Timestamp(_) => ("timestamp", "TIMESTAMP '...' without a time zone"),
+                TemporalType::TimestampWithTimeZone(_) => {
+                    ("timestamp", "TIMESTAMP '...' with a time zone")
+                }
+                TemporalType::Interval(_) => return Err(Value),
+            };
+            let parse = |text: &str| {
+                if name == "time" {
+                    parse_time_literal(text)
+                } else {
+                    parse_timestamp_literal(text)
+                }
+            };
+            match literal {
+                CommandLiteral::Typed { type_name, value }
+                    if type_name.eq_ignore_ascii_case(name) =>
+                {
+                    let parsed = parse(value).map_err(|_| Value)?;
+                    if std::mem::discriminant(&parsed.ty) == std::mem::discriminant(target) {
+                        Ok(DefaultLiteral::Temporal {
+                            data_type: parsed.ty,
+                            value: parsed.value,
+                        })
+                    } else {
+                        Err(Form(form))
+                    }
+                }
+                CommandLiteral::String(text) if name == "time" && parse(text).is_ok() => {
+                    Err(Form(form))
+                }
+                _ => match valid_temporal_default(literal) {
+                    // A DATE has no time of day to give a TIME column.
+                    Some("date") if name == "time" => Err(Value),
+                    Some(_) => Err(Form(form)),
+                    None => Err(Value),
+                },
+            }
+        }
+        SqlType::Uuid => match literal {
+            CommandLiteral::Uuid(bytes) => Ok(DefaultLiteral::Uuid(*bytes)),
+            CommandLiteral::String(text) if novarocks_functions::parse_uuid(text).is_some() => {
+                Err(Form("UUID '...'"))
+            }
+            CommandLiteral::Binary(bytes) if bytes.len() == 16 => Err(Form("UUID '...'")),
+            _ => Err(Value),
+        },
+        SqlType::Binary => match literal {
+            CommandLiteral::Binary(value) => Ok(DefaultLiteral::Binary(value.clone())),
+            CommandLiteral::String(_) | CommandLiteral::Uuid(_) => Err(Form("X'...'")),
+            _ => Err(Value),
+        },
+        SqlType::String | SqlType::BoundedCharacter(_) => {
+            let form = Err(Form("a string without a type name"));
+            let bounded_varchar = matches!(
+                data_type,
+                SqlType::BoundedCharacter(character)
+                    if character.kind() == CharacterKind::Varchar
+            );
+            match literal {
+                CommandLiteral::String(value) => Ok(DefaultLiteral::String(value.clone())),
+                CommandLiteral::Typed { type_name, .. }
+                    if ["varchar", "char"]
+                        .iter()
+                        .any(|name| type_name.eq_ignore_ascii_case(name)) =>
+                {
+                    form
+                }
+                _ if bounded_varchar => Err(Value),
+                // Every valid value has a text form.
+                CommandLiteral::Typed { type_name, .. }
+                    if !type_name.eq_ignore_ascii_case("json")
+                        && !type_name.eq_ignore_ascii_case("boolean")
+                        && default_number(literal).is_none()
+                        && valid_temporal_default(literal).is_none() =>
+                {
+                    Err(Value)
+                }
+                _ => form,
+            }
+        }
+        _ => Err(Value),
+    }
 }
 
-fn typed_decimal_from_str(text: &str) -> Result<(i128, i8), String> {
-    let trimmed = text.trim();
-    let (sign, body) = if let Some(rest) = trimmed.strip_prefix('-') {
-        (-1_i128, rest)
+/// The number a literal denotes, in any numeric form or as text.
+fn default_number(literal: &CommandLiteral) -> Option<f64> {
+    let (type_name, text) = match literal {
+        CommandLiteral::Number(text) => ("bigint", text),
+        CommandLiteral::String(text) => ("double", text),
+        CommandLiteral::Typed { type_name, value } => (type_name.as_str(), value),
+        _ => return None,
+    };
+    match type_name.to_ascii_lowercase().as_str() {
+        "tinyint" | "smallint" | "integer" | "int" | "bigint" => {
+            text.trim().parse::<i64>().ok().map(|value| value as f64)
+        }
+        "decimal" => {
+            exact_decimal(text)?;
+            text.parse().ok()
+        }
+        "real" | "double" => {
+            let text = text.trim();
+            let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+            // Rust also reads `inf` and `nan`, which are not SQL numbers.
+            if !matches!(unsigned, "NaN" | "Infinity")
+                && !unsigned.starts_with(|first: char| first.is_ascii_digit() || first == '.')
+            {
+                return None;
+            }
+            text.parse().ok()
+        }
+        _ => None,
+    }
+}
+
+/// The unscaled digits and scale of plain decimal text.
+fn exact_decimal(text: &str) -> Option<(i128, u32)> {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let digits = format!("{whole}{fraction}");
+    if !digits.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    let magnitude = digits.parse::<i128>().ok()?;
+    let unscaled = if text.starts_with('-') {
+        -magnitude
     } else {
-        (1_i128, trimmed)
+        magnitude
     };
-    let (whole, fraction) = match body.split_once('.') {
-        Some((whole, fraction)) => (whole, fraction),
-        None => (body, ""),
-    };
-    let combined: String = whole.chars().chain(fraction.chars()).collect();
-    let unscaled = combined
-        .parse::<i128>()
-        .map_err(|error| format!("invalid decimal DEFAULT `{text}`: {error}"))?;
-    let scale = i8::try_from(fraction.len()).map_err(|_| "decimal scale too large".to_string())?;
-    Ok((sign * unscaled, scale))
+    Some((unscaled, u32::try_from(fraction.len()).ok()?))
 }
 
-fn typed_datetime_string_to_nanos(value: &str) -> Result<i64, String> {
-    use chrono::{NaiveDate, NaiveDateTime};
-
-    let value = value.trim();
-    let date_time = NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S")
-        .or_else(|_| NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f"))
-        .or_else(|_| {
-            NaiveDate::parse_from_str(value, "%Y-%m-%d")
-                .map(|date| date.and_hms_opt(0, 0, 0).expect("midnight"))
-        })
-        .map_err(|_| format!("invalid datetime literal `{value}`"))?;
-    date_time
-        .and_utc()
-        .timestamp_nanos_opt()
-        .ok_or_else(|| format!("DATETIME literal '{value}' out of nanosecond representable range"))
+/// The scale must match: Iceberg records a default at the scale of its column.
+fn decimal_default(
+    literal: &CommandLiteral,
+    precision: u8,
+    column_scale: i8,
+) -> Result<DefaultLiteral, DefaultRefusal> {
+    use DefaultRefusal::{Form, Value};
+    let form = Err(Form("a decimal number with the scale of the column"));
+    let scale = u32::try_from(column_scale).map_err(|_| Value)?;
+    let limit = 10i128.checked_pow(u32::from(precision)).ok_or(Value)?;
+    let exact = match literal {
+        CommandLiteral::Bool(_) => return form,
+        CommandLiteral::Typed { type_name, .. }
+            if ["real", "double"]
+                .iter()
+                .any(|name| type_name.eq_ignore_ascii_case(name)) =>
+        {
+            None
+        }
+        CommandLiteral::Number(text)
+        | CommandLiteral::String(text)
+        | CommandLiteral::Typed { value: text, .. }
+            if default_number(literal).is_some() =>
+        {
+            exact_decimal(text)
+        }
+        _ => return Err(Value),
+    };
+    let Some((unscaled, literal_scale)) = exact else {
+        let value = default_number(literal).ok_or(Value)?;
+        let rounded = (value * 10f64.powi(i32::from(column_scale))).round();
+        return if rounded.abs() < limit as f64 {
+            form
+        } else {
+            Err(Value)
+        };
+    };
+    let rounded = if literal_scale > scale {
+        // A divisor beyond i128 leaves less than half a unit.
+        10i128
+            .checked_pow(literal_scale - scale)
+            .map_or(0, |divisor| {
+                let half_up = i128::from(unscaled.abs() % divisor >= divisor / 2);
+                unscaled.abs() / divisor + half_up
+            })
+    } else {
+        10i128
+            .checked_pow(scale - literal_scale)
+            .and_then(|factor| unscaled.abs().checked_mul(factor))
+            .ok_or(Value)?
+    };
+    if rounded >= limit {
+        return Err(Value);
+    }
+    if literal_scale != scale {
+        return form;
+    }
+    Ok(DefaultLiteral::Decimal {
+        unscaled,
+        scale: column_scale,
+    })
 }
 
-fn default_out_of_range(type_name: &str, value: i64) -> String {
-    format!("DEFAULT value {value} out of range for {type_name}")
+fn default_date(text: &str) -> Option<i32> {
+    novarocks_functions::temporal_value::parse_date_literal_observed(text, || Ok(()))
+        .ok()
+        .flatten()
+}
+
+/// The type name of a typed temporal literal whose text is valid.
+fn valid_temporal_default(literal: &CommandLiteral) -> Option<&'static str> {
+    use novarocks_functions::temporal_value::{parse_time_literal, parse_timestamp_literal};
+    let CommandLiteral::Typed { type_name, value } = literal else {
+        return None;
+    };
+    match type_name.to_ascii_lowercase().as_str() {
+        "date" => default_date(value).map(|_| "date"),
+        "time" => parse_time_literal(value).ok().map(|_| "time"),
+        "timestamp" => parse_timestamp_literal(value).ok().map(|_| "timestamp"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -1845,33 +1917,147 @@ mod tests {
                 position: super::AddPosition::After("id".to_string()),
             }
         );
-    }
 
-    #[test]
-    fn semantic_iceberg_schema_lowering_rejects_invalid_defaults() {
-        let novarocks_sql::semantic::command::IcebergTableSqlAction::Schema(overflow) =
-            semantic_iceberg_action("ALTER TABLE ice.db.orders ADD COLUMN d TINYINT DEFAULT 200")
-        else {
-            panic!("expected semantic schema action");
-        };
-        assert!(
-            super::lower_semantic_iceberg_schema_change(&overflow)
-                .expect_err("tinyint overflow")
-                .contains("out of range for TINYINT")
-        );
-
-        let novarocks_sql::semantic::command::IcebergTableSqlAction::Schema(wrong_type) =
+        let novarocks_sql::semantic::command::IcebergTableSqlAction::Schema(change) =
             semantic_iceberg_action(
-                "ALTER TABLE ice.db.orders ADD COLUMN d BOOLEAN DEFAULT 'maybe'",
+                "ALTER TABLE ice.db.orders ADD COLUMN detail.day DATE DEFAULT 'abc'",
             )
         else {
             panic!("expected semantic schema action");
         };
-        assert!(
-            super::lower_semantic_iceberg_schema_change(&wrong_type)
-                .expect_err("boolean coercion must validate")
-                .contains("invalid boolean DEFAULT")
-        );
+        assert!(matches!(
+            super::lower_semantic_iceberg_schema_change(&change).expect("lower a ROW field"),
+            super::IcebergSchemaChange::AddColumn { parent, default: None, .. }
+                if parent.last() == Some("detail")
+        ));
+    }
+
+    #[test]
+    fn column_defaults_classify_the_literal_against_the_column_type() {
+        use super::{DefaultLiteral as D, SqlType};
+        const VALUE: &str = "sql.admit.invalid_default_column_value";
+        const ARGUMENT: &str = "sql.analyze.invalid_argument";
+        let lower = |declaration: &str| {
+            let action = semantic_iceberg_action(&format!(
+                "ALTER TABLE ice.db.orders ADD COLUMN c {declaration}"
+            ));
+            let novarocks_sql::semantic::command::IcebergTableSqlAction::Schema(change) = action
+            else {
+                panic!("expected semantic schema action");
+            };
+            super::lower_semantic_iceberg_schema_change(&change)
+        };
+
+        for (declaration, expected) in [
+            ("TINYINT DEFAULT -128", D::Int(-128)),
+            ("INTEGER DEFAULT -7", D::Int(-7)),
+            ("REAL DEFAULT 1", D::Float(1.0)),
+            ("REAL DEFAULT 1.5", D::Float(1.5)),
+            ("REAL DEFAULT 1E0", D::Float(1.0)),
+            ("REAL DEFAULT REAL '1.5'", D::Float(1.5)),
+            ("DOUBLE DEFAULT DOUBLE '1.5'", D::Float(1.5)),
+            ("DOUBLE DEFAULT DECIMAL '1.5'", D::Float(1.5)),
+            ("DOUBLE DEFAULT ' 1.5 '", D::Float(1.5)),
+            (
+                "DECIMAL(3,1) DEFAULT DECIMAL '-1.5'",
+                D::Decimal {
+                    unscaled: -15,
+                    scale: 1,
+                },
+            ),
+            ("DATE DEFAULT DATE '1970-01-02'", D::Date(1)),
+            ("VARBINARY DEFAULT X'00FF'", D::Binary(vec![0, 255])),
+            ("CHAR(2) DEFAULT 'abc'", D::String("abc".into())),
+            ("BOOLEAN DEFAULT NULL", D::Null),
+        ] {
+            let super::IcebergSchemaChange::AddColumn { default, .. } = lower(declaration).unwrap()
+            else {
+                panic!("expected an added column");
+            };
+            assert_eq!(default, Some(expected), "{declaration}");
+        }
+
+        for (code, declarations) in [
+            (
+                VALUE,
+                &[
+                    "TINYINT DEFAULT 200",
+                    "SMALLINT DEFAULT 40000",
+                    "INTEGER DEFAULT 2147483648",
+                    "INTEGER DEFAULT 99999999999.0",
+                    "INTEGER DEFAULT 1E30",
+                    "INTEGER DEFAULT 'abc'",
+                    "INTEGER DEFAULT DATE '2024-01-01'",
+                    "BOOLEAN DEFAULT 1",
+                    "BOOLEAN DEFAULT 'true'",
+                    "REAL DEFAULT 'inf'",
+                    "DECIMAL(3,1) DEFAULT 99.96",
+                    "DECIMAL(3,1) DEFAULT 1000",
+                    "DECIMAL(3,1) DEFAULT 'NaN'",
+                    "DECIMAL(3,1) DEFAULT 1E5",
+                    "DATE DEFAULT 1",
+                    "DATE DEFAULT DATE '2024-13-01'",
+                    "DATE DEFAULT TIME '01:02:03'",
+                    "TIME(6) DEFAULT DATE '2024-01-01'",
+                    "TIME(6) DEFAULT 'abc'",
+                    "TIMESTAMP(6) DEFAULT '2024-01-01 00:00:00'",
+                    "UUID DEFAULT X'01'",
+                    "VARBINARY DEFAULT 1",
+                    "VARCHAR(20) DEFAULT DATE '2024-01-01'",
+                    "VARCHAR DEFAULT DATE 'bad'",
+                    "ARRAY(INTEGER) DEFAULT '[]'",
+                    "MAP(VARCHAR, INTEGER) DEFAULT '{}'",
+                    "DATE DEFAULT UNKNOWN_TYPE '1'",
+                ][..],
+            ),
+            (
+                ARGUMENT,
+                &[
+                    "INTEGER DEFAULT '7'",
+                    "BIGINT DEFAULT 1.5",
+                    "BIGINT DEFAULT 1E0",
+                    "BIGINT DEFAULT BIGINT '7'",
+                    "BIGINT DEFAULT DECIMAL '7'",
+                    "BOOLEAN DEFAULT BOOLEAN 'true'",
+                    "REAL DEFAULT TRUE",
+                    "DECIMAL(3,1) DEFAULT 1",
+                    "DECIMAL(3,1) DEFAULT 1.55",
+                    "DECIMAL(3,1) DEFAULT 1E0",
+                    "DATE DEFAULT '2024-01-01'",
+                    "DATE DEFAULT TIMESTAMP '2024-01-01 00:00:00'",
+                    "TIME(6) DEFAULT '01:02:03'",
+                    "TIME(6) DEFAULT TIME '01:02:03+01:00'",
+                    "TIMESTAMP(6) DEFAULT DATE '2024-01-01'",
+                    "TIMESTAMP(6) DEFAULT TIMESTAMP '2024-01-01 00:00:00 UTC'",
+                    "TIMESTAMP(6) WITH TIME ZONE DEFAULT TIMESTAMP '2024-01-01 00:00:00'",
+                    "UUID DEFAULT '12345678-1234-1234-1234-123456789012'",
+                    "VARBINARY DEFAULT 'abc'",
+                    "VARCHAR DEFAULT 1",
+                    "VARCHAR DEFAULT X'01'",
+                    "VARCHAR(5) DEFAULT VARCHAR 'x'",
+                    "CHAR(5) DEFAULT DATE '2024-01-01'",
+                ][..],
+            ),
+        ] {
+            for declaration in declarations {
+                let error = lower(declaration).expect_err(declaration);
+                assert_eq!(
+                    error.user_error().unwrap().code().as_str(),
+                    code,
+                    "{declaration}: {error}"
+                );
+            }
+        }
+
+        let timestamp = lower("TIMESTAMP(6) DEFAULT TIMESTAMP '1970-01-01 00:00:00.5'").unwrap();
+        assert!(matches!(
+            timestamp,
+            super::IcebergSchemaChange::AddColumn {
+                data_type: SqlType::Temporal(_),
+                default: Some(D::Temporal { .. }),
+                ..
+            }
+        ));
     }
 
     fn semantic_iceberg_action(

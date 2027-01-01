@@ -325,7 +325,7 @@ fn partitioned_join_executes_its_remote_scan_filter_with_sparse_unsigned_binding
             Arc::new(worker.seal().unwrap()),
         );
         assert_eq!(run.published, BTreeSet::from([7, 8, 20]));
-        assert_eq!(run.records, ["published"]);
+        assert_eq!(run.filtered, [(5, 3)]);
         assert_eq!(joined_rows(&run.chunks), [(7, 70), (20, 200), (20, 201)]);
     }
 }

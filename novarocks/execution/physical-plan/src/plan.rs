@@ -2035,40 +2035,16 @@ pub enum RuntimeFilterArtifactCapability {
     EmptyDomain,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LateApplyGranularity {
-    Row,
-    Batch,
-    RowGroup,
-    Split,
-    File,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterConsumerActivation {
-    BlockingSnapshot,
-    /// Start without the filter, then install its one final snapshot only for
-    /// work that has not crossed the named scheduling boundary.
-    StartUnfilteredThenApplyComplete {
-        late_apply: LateApplyGranularity,
-    },
-    /// Remain runnable while installing every monotonic update at the named
-    /// scheduling boundary. There is no complete snapshot admission barrier.
-    NonBlockingLive {
-        late_apply: LateApplyGranularity,
-    },
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RuntimeFilterConsumerTarget {
     /// Gate an exclusive probe scan on the exact complete build's presence.
-    /// No connector field is named. The FE owns this mandatory activation.
+    /// No connector field is named. The FE holds the scan until then, and no
+    /// Task consumes the filter.
     RequiredScopeScan,
-    /// The probe side of the producer's equality key, at the same hash join.
-    JoinProbeKey,
-    /// One scan column that feeds the probe side of the producer's equality key.
+    /// One scan column that feeds the probe side of the producer's equality
+    /// key. The scan never waits. The complete set applies from the next batch.
     ScanField,
-    /// Skip scan units by the group key's current ordered bound.
+    /// Skip rows by the group key's current ordered bound, updated as it moves.
     AggregateTopNScan,
     /// Read only target rows whose content the refresh changes.
     ContentDemandScan,
@@ -2093,7 +2069,6 @@ pub struct RuntimeFilterConsumer {
     pub endpoint: RuntimeFilterEndpoint,
     pub apply_point: RuntimeFilterApplyPoint,
     pub capabilities: Box<[RuntimeFilterArtifactCapability]>,
-    pub activation: RuntimeFilterConsumerActivation,
     pub target: RuntimeFilterConsumerTarget,
 }
 
