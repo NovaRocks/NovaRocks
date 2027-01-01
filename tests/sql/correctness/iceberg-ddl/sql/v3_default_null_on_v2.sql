@@ -16,9 +16,8 @@
 -- under the License.
 
 -- @order_sensitive=true
--- Test Point: DEFAULT NULL is permitted on v2 Iceberg tables and produces NULL on omitted-column INSERTs (preserves pre-existing v2 behavior).
--- Method: CREATE v2 (default) table, ALTER ADD COLUMN b INT DEFAULT NULL, INSERT (a) VALUES (1), SELECT to confirm NULL.
--- Scope: D5 — DEFAULT NULL semantics never write metadata, work on v2.
+-- Test Point: DEFAULT NULL is a column default too, so ALTER ADD COLUMN refuses it on a v2 table and accepts it on a v3 table.
+-- Method: ALTER a v2 (default) table and confirm it is unchanged, then ALTER a v3 table and omit the column on INSERT.
 
 -- query 1
 -- @skip_result_check=true
@@ -26,12 +25,24 @@ DROP TABLE IF EXISTS ${case_db}.t_v3_default_null_v2 ;
 CREATE TABLE ${case_db}.t_v3_default_null_v2 (
   a INT
 );
-ALTER TABLE ${case_db}.t_v3_default_null_v2 ADD COLUMN b INT DEFAULT NULL;
 INSERT INTO ${case_db}.t_v3_default_null_v2 (a) VALUES ROW(1);
 
 -- query 2
-SELECT a, b FROM ${case_db}.t_v3_default_null_v2 ORDER BY a;
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+ALTER TABLE ${case_db}.t_v3_default_null_v2 ADD COLUMN b INT DEFAULT NULL;
 
 -- query 3
+SELECT * FROM ${case_db}.t_v3_default_null_v2 ORDER BY a;
+
+-- query 4
+CREATE TABLE ${case_db}.t_v3_default_null_v3 (
+  a INT
+) WITH (format_version = 3);
+ALTER TABLE ${case_db}.t_v3_default_null_v3 ADD COLUMN b INT DEFAULT NULL;
+INSERT INTO ${case_db}.t_v3_default_null_v3 (a) VALUES ROW(1);
+SELECT a, b FROM ${case_db}.t_v3_default_null_v3 ORDER BY a;
+
+-- query 5
 -- @skip_result_check=true
 DROP TABLE ${case_db}.t_v3_default_null_v2 ;
+DROP TABLE ${case_db}.t_v3_default_null_v3 ;

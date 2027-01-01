@@ -18,10 +18,11 @@
 use super::*;
 use crate::testkit::custody::{Control, Host};
 use arrow_array::{
-    ArrayRef, BinaryViewArray, Decimal128Array, Float32Array, ListArray, StructArray,
+    ArrayRef, BinaryViewArray, Decimal128Array, Float32Array, ListArray, StringViewArray,
+    StructArray,
 };
 use arrow_schema::Field;
-use novarocks_function_types::kernel_failure::INVALID_CAST_ARGUMENT;
+use novarocks_function_types::kernel_failure::{INVALID_CAST_ARGUMENT, INVALID_FUNCTION_ARGUMENT};
 
 fn nominal(domain: ValueLogicalType) -> FunctionValueType {
     FunctionValueType::try_with_logical_type(DataType::LargeBinary, true, domain).unwrap()
@@ -144,13 +145,15 @@ fn variant_json_projected_numbers_preserve_tokens_and_semantics() {
 fn variant_cast_uses_exact_json_integer_boundary_and_its_own_try_scope() {
     let host: Arc<dyn AggregateStateAllocator> = Arc::new(Host::default());
     let source: ArrayRef = Arc::new(json_value::test_array(&[
-        Some("99999999999999999999999999999999999999"),
-        Some("100000000000000000000000000000000000000"),
-        Some("-99999999999999999999999999999999999999"),
-        Some("-100000000000000000000000000000000000000"),
+        Some("170141183460469231731687303715884105727"),
+        Some("170141183460469231731687303715884105728"),
+        Some("-170141183460469231731687303715884105728"),
+        Some("-170141183460469231731687303715884105729"),
         Some(r#"{"x":1,"x":2}"#),
         Some("null"),
         None,
+        Some("[100000000000000000000000000000000000000]"),
+        Some("1000000000000000000000000000000000000000"),
     ]));
     let json = nominal(ValueLogicalType::Json);
     let variant = nominal(ValueLogicalType::Variant);
@@ -161,14 +164,23 @@ fn variant_cast_uses_exact_json_integer_boundary_and_its_own_try_scope() {
         TrinoCastMode::Explicit,
         &host,
     );
-    assert_eq!(strict.errors().len(), 3);
-    assert_eq!(strict.errors()[0].selected_ordinal(), 1);
-    assert_eq!(strict.errors()[1].selected_ordinal(), 3);
-    assert_eq!(strict.errors()[2].selected_ordinal(), 4);
     assert_eq!(
-        strict.errors()[0].reason(),
-        DataFailureReason::Domain(INVALID_CAST_ARGUMENT)
+        strict
+            .errors()
+            .iter()
+            .map(|error| error.selected_ordinal())
+            .collect::<Vec<_>>(),
+        [1, 3, 4, 8]
     );
+    for error in strict.errors() {
+        // Row 4 repeats an object key.
+        let reason = if error.selected_ordinal() == 4 {
+            INVALID_FUNCTION_ARGUMENT
+        } else {
+            INVALID_CAST_ARGUMENT
+        };
+        assert_eq!(error.reason(), DataFailureReason::Domain(reason));
+    }
     let values = strict
         .values()
         .as_any()
@@ -183,11 +195,62 @@ fn variant_cast_uses_exact_json_integer_boundary_and_its_own_try_scope() {
             .kind(),
         novarocks_value_arrays::variant::ValueKind::Primitive(Primitive::Null)
     ));
-    let nullable = cast(json, variant, &source, TrinoCastMode::Try, &host);
+    let nullable = cast(
+        json.clone(),
+        variant.clone(),
+        &source,
+        TrinoCastMode::Try,
+        &host,
+    );
     assert!(nullable.errors().is_empty());
-    for row in [1, 3, 4, 6] {
+    for row in [1, 3, 4, 6, 8] {
         assert!(nullable.values().is_null(row));
     }
+
+    let rendered = cast(
+        variant.clone(),
+        json,
+        nullable.values(),
+        TrinoCastMode::Explicit,
+        &host,
+    );
+    assert!(rendered.errors().is_empty());
+    let rendered = rendered
+        .values()
+        .as_any()
+        .downcast_ref::<LargeBinaryArray>()
+        .unwrap();
+    for (row, coefficient) in [(0, i128::MAX), (2, i128::MIN)] {
+        let node = json_value::Node::from_root(rendered.value(row)).unwrap();
+        let json_value::Kind::Scalar(value) = node.kind().unwrap() else {
+            panic!("expected an integer")
+        };
+        let mut text = FixedText::<96>::new();
+        json_value::write_scalar_text(&mut text, value).unwrap();
+        assert_eq!(text.as_str(), coefficient.to_string());
+    }
+    let text = cast(
+        variant.clone(),
+        FunctionValueType::new(DataType::Utf8View, true),
+        nullable.values(),
+        TrinoCastMode::Try,
+        &host,
+    );
+    let text = text
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(text.value(0), i128::MAX.to_string());
+    assert_eq!(text.value(2), i128::MIN.to_string());
+    let decimal = cast(
+        variant,
+        FunctionValueType::new(DataType::Decimal128(38, 0), true),
+        nullable.values(),
+        TrinoCastMode::Try,
+        &host,
+    );
+    assert!(decimal.values().is_null(0) && decimal.values().is_null(2));
 }
 
 #[test]

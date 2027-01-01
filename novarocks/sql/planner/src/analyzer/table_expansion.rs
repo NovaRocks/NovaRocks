@@ -20,7 +20,9 @@
 mod discovery;
 pub use discovery::{StatementFunction, StatementFunctions};
 
-use super::{AnalyzerContext, resolve_from::RelationAlias, scope::AnalyzerScope};
+use super::{
+    AnalyzerContext, function_name::builtin_part, resolve_from::RelationAlias, scope::AnalyzerScope,
+};
 use crate::analysis::{AnalyzedOutputField, Relation, ResolvedQuery};
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 use ast::TableFunctionArgumentValue as Value;
@@ -42,7 +44,7 @@ impl Expansion {
     }
 
     pub(crate) fn lookup(name: &ast::ObjectName) -> Result<Option<Self>, AnalyzeError> {
-        let Some((function, prefix)) = name.parts.split_last() else {
+        let Some(function) = name.parts.last() else {
             return Ok(None);
         };
         let Some(entry) = EXPANSIONS
@@ -51,9 +53,7 @@ impl Expansion {
         else {
             return Ok(None);
         };
-        if prefix.is_empty()
-            || matches!(prefix, [catalog, schema] if catalog.value.eq_ignore_ascii_case("system") && schema.value.eq_ignore_ascii_case("builtin"))
-        {
+        if builtin_part(name).is_some() {
             Ok(Some(*entry))
         } else {
             Err(crate::compiler::table_changes::function_not_found(name))

@@ -25,12 +25,12 @@ mod window;
 
 use crate::aggregate_basic_owner::Fold;
 use crate::aggregate_digest_emit::emit;
-use crate::aggregate_distinct_key::DistinctKeys;
 use crate::aggregate_fold_window::observed;
 use arrow_array::{Array, ArrayRef, BinaryArray};
 use arrow_schema::DataType;
 pub(crate) use input::supports_make_input;
 use input::{InputKind, RowValue};
+use novarocks_functions::aggregate_distinct_key::DistinctKeys;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator as Allocator;
 use novarocks_functions::kernel_control::{compile_failure, internal, invalid};
 use novarocks_functions::kernel_input::EvaluationCheckpoints;

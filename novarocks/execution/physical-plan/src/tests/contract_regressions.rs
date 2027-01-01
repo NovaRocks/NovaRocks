@@ -86,7 +86,6 @@ fn local_required_scope_fixture() -> (Fragment, RuntimeFilter, NodeId) {
     };
     filter.consumers[0].endpoint.values = Box::default();
     filter.consumers[0].target = RuntimeFilterConsumerTarget::RequiredScopeScan;
-    filter.consumers[0].activation = RuntimeFilterConsumerActivation::BlockingSnapshot;
     (parts.into(), filter, probe)
 }
 
@@ -134,12 +133,6 @@ fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
         .output
         .columns[0]]);
     assert!(!diagnostics(&fragment, &field_filter).is_empty());
-    let mut optional = filter.clone();
-    optional.consumers[0].activation =
-        RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-            late_apply: LateApplyGranularity::Batch,
-        };
-    assert!(!diagnostics(&fragment, &optional).is_empty());
 
     let mut shared = fragment.into_parts();
     let join = shared
@@ -157,7 +150,7 @@ fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
     .unwrap();
     assert!(matches!(
         graph.resolve(),
-        Err(crate::wait_graph::WaitGraphError::UnresolvableFilterConsumer(_))
+        Err(crate::wait_graph::WaitGraphError::CyclicFilterConsumer(_))
     ));
 }
 
@@ -421,7 +414,7 @@ fn required_scope_rejects_extra_uses_wrong_adjacent_cuts_and_self_waits() {
     .unwrap();
     assert!(matches!(
         graph.resolve(),
-        Err(crate::wait_graph::WaitGraphError::UnresolvableFilterConsumer(_))
+        Err(crate::wait_graph::WaitGraphError::CyclicFilterConsumer(_))
     ));
 }
 

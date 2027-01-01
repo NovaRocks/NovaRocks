@@ -35,8 +35,8 @@ INSERT INTO ${case_db}.t_project_arithmetic_cast VALUES
   ROW(3, -4, 10);
 SELECT
   id,
-  a + IFNULL(b, 0) AS sum_ab,
-  a * IFNULL(b, 1) AS mul_ab,
+  a + COALESCE(b, 0) AS sum_ab,
+  a * COALESCE(b, 1) AS mul_ab,
   CAST(a AS BIGINT) AS a_big
 FROM ${case_db}.t_project_arithmetic_cast
 ORDER BY id;

@@ -162,6 +162,8 @@ SELECT typeof(crc32(X'4142')), typeof(xxhash64(X'4142')),
 
 默认将无效序列换为 U+FFFD。第二项可传替代码点或单字符，空串表示移除无效内容。
 
+代码点大于 1114111 或落在代理区（55296 到 57343）时报 `INVALID_FUNCTION_ARGUMENT`。负数先截成 32 位再判断。截断后仍不是有效代码点时，全是 ASCII 字节的输入照常解码，含其他字节的输入报同一错误。例如 `from_utf8(X'41',-1)` 得到 A，`from_utf8(X'C3A9',-1)` 报错。
+
 `SELECT from_utf8(X'FF','?')` 得到 `"?"`。
 
 ### `to_hex`

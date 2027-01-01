@@ -179,11 +179,14 @@ struct Body {
     changed: bool,
 }
 struct RequestCell {
-    original: Mutex<Option<CellBody>>,
+    // Inspected and changed only under this lock. A caller that polls during a
+    // progress turn must see the state, not an absent body nobody reports.
+    original: Mutex<CellBody>,
     stream: Mutex<Option<StreamBody>>,
     progress: Mutex<Option<Arc<dyn ConnectorIoProgressSource>>>,
     cleanup_error: Mutex<Option<Box<dyn Any + Send>>>,
-    observer: AtomicWaker,
+    /// Aliases of one admitted phase can wait here at once.
+    observers: Waiters,
     root: Arc<MetadataWake>,
 }
 #[derive(Default)]
@@ -205,27 +208,31 @@ struct StreamBody {
     poll_failure: Option<Box<dyn Any + Send>>,
     drop_failure: Option<Box<dyn Any + Send>>,
 }
+/// Tasks waiting for one change. Each change reaches all of them once.
 #[derive(Default)]
-struct BodyReturn {
-    // Read and written only while holding the original Body mutex.
-    borrowed: AtomicBool,
-    /// Every caller that found the body on loan. Several deferred scans can
-    /// wait here at once, and one return has to reach all of them.
-    waiters: Mutex<Vec<Waker>>,
-}
+struct Waiters(Mutex<Vec<Waker>>);
 
-impl BodyReturn {
+impl Waiters {
     fn register(&self, waker: &Waker) {
-        let mut waiters = self.waiters.lock().unwrap_or_else(|p| p.into_inner());
+        let mut waiters = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if !waiters.iter().any(|waiting| waiting.will_wake(waker)) {
             waiters.push(waker.clone());
         }
     }
 
     fn wake_all(&self) {
-        let waiters = std::mem::take(&mut *self.waiters.lock().unwrap_or_else(|p| p.into_inner()));
+        let waiters = std::mem::take(&mut *self.0.lock().unwrap_or_else(|p| p.into_inner()));
         waiters.into_iter().for_each(Waker::wake);
     }
+}
+
+#[derive(Default)]
+struct BodyReturn {
+    // Read and written only while holding the original Body mutex.
+    borrowed: AtomicBool,
+    /// Every caller that found the body on loan or its source not ready.
+    /// Only a holder of the body changes that readiness.
+    waiters: Waiters,
 }
 
 enum BodyLoanError {
@@ -248,10 +255,11 @@ impl<T> Drop for Loan<'_, T> {
         }
         drop(slot);
         if let Some(observer) = self.on_return {
-            observer.wake_all();
+            observer.waiters.wake_all();
         }
     }
 }
+#[cfg(test)]
 fn loan<T>(source: &Mutex<Option<T>>) -> Option<Loan<'_, T>> {
     let body = source.lock().unwrap_or_else(|p| p.into_inner()).take()?;
     Some(Loan {
@@ -292,11 +300,11 @@ fn busy() -> ConnectorError {
 impl RequestCell {
     fn new(root: Arc<MetadataWake>) -> Self {
         Self {
-            original: Mutex::new(Some(CellBody::default())),
+            original: Mutex::new(CellBody::default()),
             stream: Mutex::new(Some(StreamBody::default())),
             progress: Mutex::new(None),
             cleanup_error: Mutex::new(None),
-            observer: AtomicWaker::new(),
+            observers: Waiters::default(),
             root,
         }
     }
@@ -342,7 +350,7 @@ impl RequestCell {
                 .is_none_or(|source| source.actual_exit_observed())
     }
     fn wake(&self) {
-        self.observer.wake();
+        self.observers.wake_all();
     }
     fn loan_cleanup(&self) -> Option<Loan<'_, StreamBody>> {
         let mut original = self.stream.lock().unwrap_or_else(|p| p.into_inner());
@@ -521,63 +529,56 @@ impl ConnectorIoRequestSource for RequestCell {
         Ok(())
     }
     fn poll_admitted(&self, cx: &mut Context<'_>) -> Poll<Result<(), ConnectorError>> {
-        self.observer.register(cx.waker());
-        let original = self.original.lock().unwrap_or_else(|p| p.into_inner());
-        match original.as_ref() {
-            Some(body) if body.failure.is_some() => {
-                Poll::Ready(Err(error(body.failure.as_ref().unwrap())))
-            }
-            Some(body)
-                if body.extension.is_none()
-                    && body.requested.as_ref().is_none_or(|route| {
-                        body.full.as_ref().is_some_and(|full| full.contains(route))
-                    })
-                    && body.admitted =>
-            {
-                Poll::Ready(Ok(()))
-            }
-            _ => Poll::Pending,
+        let body = self.original.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(failure) = &body.failure {
+            return Poll::Ready(Err(error(failure)));
         }
+        if body.admitted
+            && body.extension.is_none()
+            && body
+                .requested
+                .as_ref()
+                .is_none_or(|route| body.full.as_ref().is_some_and(|full| full.contains(route)))
+        {
+            return Poll::Ready(Ok(()));
+        }
+        // Registered under the lock, so the change that ends this wait
+        // cannot come before it.
+        self.observers.register(cx.waker());
+        Poll::Pending
     }
     fn poll_include_dependency(
         &self,
         dependency: &SharedDependency,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), ConnectorError>> {
-        self.observer.register(cx.waker());
-        let (result, changed) = {
-            let mut original = self.original.lock().unwrap_or_else(|p| p.into_inner());
-            match original.as_mut() {
-                Some(body)
-                    if body
-                        .full
-                        .as_ref()
-                        .is_some_and(|facts| facts.contains(dependency)) =>
-                {
-                    (Poll::Ready(Ok(())), false)
-                }
-                Some(body) if body.failure.is_some() => (
-                    Poll::Ready(Err(error(body.failure.as_ref().unwrap()))),
-                    false,
-                ),
-                Some(body) => {
-                    if body.extension.as_ref().is_some_and(|old| old != dependency) {
-                        return Poll::Ready(Err(ConnectorError::new(
-                            ConnectorErrorKind::ResourceExhausted,
-                            "one original request has an unfinished atomic route extension",
-                        )));
-                    }
-                    let changed = body.extension.is_none();
-                    body.extension = Some(dependency.clone());
-                    (Poll::Pending, changed)
-                }
-                None => (Poll::Pending, false),
-            }
-        };
+        let mut body = self.original.lock().unwrap_or_else(|p| p.into_inner());
+        if body
+            .full
+            .as_ref()
+            .is_some_and(|facts| facts.contains(dependency))
+        {
+            return Poll::Ready(Ok(()));
+        }
+        if let Some(failure) = &body.failure {
+            return Poll::Ready(Err(error(failure)));
+        }
+        if body.extension.as_ref().is_some_and(|old| old != dependency) {
+            return Poll::Ready(Err(ConnectorError::new(
+                ConnectorErrorKind::ResourceExhausted,
+                "one original request has an unfinished atomic route extension",
+            )));
+        }
+        let changed = body.extension.is_none();
+        if changed {
+            body.extension = Some(dependency.clone());
+        }
+        self.observers.register(cx.waker());
+        drop(body);
         if changed {
             self.root.wake();
         }
-        result
+        Poll::Pending
     }
 }
 /// The same original Source has observed every request/frame and last alias
@@ -835,7 +836,7 @@ impl MetadataIoAdmission {
     }
 
     fn observe_body_return(&self, cx: &Context<'_>) {
-        self.body_returned.register(cx.waker());
+        self.body_returned.waiters.register(cx.waker());
         // Return may race waiter registration. Observe the slot before waking
         // and release its lock before notifying the observer.
         let available = self
@@ -844,7 +845,7 @@ impl MetadataIoAdmission {
             .unwrap_or_else(|p| p.into_inner())
             .is_some();
         if available {
-            self.body_returned.wake_all();
+            self.body_returned.waiters.wake_all();
         }
     }
 
@@ -978,13 +979,15 @@ impl MetadataIoAdmission {
             body.failure.clone().or_else(|| body.root.check().err())
         };
         for original in &mut body.cells {
-            let idle = original.stream_clear() && Arc::get_mut(original).is_some();
-            let mut loaned = loan(&original.original).ok_or(StatementError::Conflict)?;
-            let cell = loaned.body.as_mut().unwrap();
-            if idle {
-                *cell = CellBody::default();
+            if original.stream_clear()
+                && let Some(idle) = Arc::get_mut(original)
+            {
+                *idle.original.get_mut().unwrap_or_else(|p| p.into_inner()) = CellBody::default();
                 continue;
             }
+            let mut cell = original.original.lock().unwrap_or_else(|p| p.into_inner());
+            #[cfg(test)]
+            pending_tests::pause_inspected_request();
             if !cell.claimed
                 || cell.failure.is_some()
                 || (cell.admitted && cell.extension.is_none())
@@ -1169,7 +1172,6 @@ impl MetadataIoAdmission {
                     return Err(StatementError::Conflict);
                 }
                 let state = cell.original.lock().unwrap_or_else(|p| p.into_inner());
-                let state = state.as_ref().ok_or(StatementError::Conflict)?;
                 if state.requested.is_some()
                     || state.owned.is_some()
                     || state.admitted
@@ -1190,7 +1192,6 @@ impl MetadataIoAdmission {
             let mut wake = Vec::new();
             for cell in &requests.pending {
                 let mut state = cell.original.lock().unwrap_or_else(|p| p.into_inner());
-                let state = state.as_mut().expect("pending original request");
                 if state.failure.is_none() {
                     state.failure = Some(StatementError::Released);
                     if live {
@@ -1321,12 +1322,8 @@ impl MetadataIoAdmission {
         // The empty receiving frontier and these original dispositions form
         // one cut. A later phase can still register a new necessary request.
         for original in &mut body.cells {
-            let Some(mut cell) = loan(&original.original) else {
-                drop(requests);
-                drop(retired);
-                return Poll::Ready(Err(StatementError::Conflict));
-            };
-            retired.push(std::mem::take(cell.body.as_mut().unwrap()));
+            let mut cell = original.original.lock().unwrap_or_else(|p| p.into_inner());
+            retired.push(std::mem::take(&mut *cell));
         }
         drop(requests);
         drop(retired);
@@ -1369,8 +1366,7 @@ impl MetadataIoAdmission {
             })?;
             let cell = Arc::new(RequestCell::new(Arc::clone(&self.wake)));
             {
-                let mut original = cell.original.lock().unwrap_or_else(|p| p.into_inner());
-                let state = original.as_mut().expect("new pending original request");
+                let mut state = cell.original.lock().unwrap_or_else(|p| p.into_inner());
                 state.requested = dependency;
                 state.owned = owned;
                 state.claimed = true;
@@ -1400,10 +1396,9 @@ impl MetadataIoAdmission {
             if !cell.stream_clear() || Arc::get_mut(cell).is_none() {
                 continue;
             }
-            let mut original = cell.original.lock().unwrap_or_else(|p| p.into_inner());
-            let state = original.as_mut().ok_or_else(busy)?;
+            let mut state = cell.original.lock().unwrap_or_else(|p| p.into_inner());
             let retired = if state.claimed {
-                Some(std::mem::take(state))
+                Some(std::mem::take(&mut *state))
             } else {
                 None
             };
@@ -1411,7 +1406,7 @@ impl MetadataIoAdmission {
             state.owned = owned;
             state.claimed = true;
             let caller = Arc::clone(cell) as Arc<dyn ConnectorIoRequestSource>;
-            drop(original);
+            drop(state);
             drop(source);
             drop(retired);
             let request = ConnectorIoRequest::from_original(caller);
@@ -1426,8 +1421,7 @@ impl MetadataIoAdmission {
         })?;
         let cell = Arc::new(RequestCell::new(Arc::clone(&self.wake)));
         {
-            let mut original = cell.original.lock().unwrap_or_else(|p| p.into_inner());
-            let state = original.as_mut().expect("new original request cell");
+            let mut state = cell.original.lock().unwrap_or_else(|p| p.into_inner());
             state.requested = dependency;
             state.owned = owned;
             state.claimed = true;
@@ -1463,22 +1457,21 @@ impl ConnectorIoAdmissionPort for MetadataIoAdmission {
         Ok(())
     }
     fn poll_read_source_ready(&self, cx: &mut Context<'_>) -> Poll<Result<(), ConnectorError>> {
-        self.wake.register(cx.waker());
         let original = self.original.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(body) = original.as_ref() else {
-            return Poll::Pending;
-        };
-        if let Some(failure) = &body.failure {
-            return Poll::Ready(Err(error(failure)));
+        if let Some(body) = original.as_ref() {
+            if let Some(failure) = &body.failure {
+                return Poll::Ready(Err(error(failure)));
+            }
+            if body.unstarted_withdrawing || body.unstarted_withdrawn {
+                return Poll::Ready(Err(error(&StatementError::Released)));
+            }
+            if body.first_ready {
+                return Poll::Ready(Ok(()));
+            }
         }
-        if body.unstarted_withdrawing || body.unstarted_withdrawn {
-            return Poll::Ready(Err(error(&StatementError::Released)));
-        }
-        if body.first_ready {
-            Poll::Ready(Ok(()))
-        } else {
-            Poll::Pending
-        }
+        // `wake` belongs to the task that drives this source.
+        self.body_returned.waiters.register(cx.waker());
+        Poll::Pending
     }
 
     fn request(&self, dependency: SharedDependency) -> Result<ConnectorIoRequest, ConnectorError> {
@@ -1703,15 +1696,7 @@ mod original_governor_tests {
         let body = original.as_ref().unwrap();
         assert!(body.failure.is_none());
         for cell in &body.cells {
-            assert!(
-                cell.original
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .unwrap()
-                    .failure
-                    .is_none()
-            );
+            assert!(cell.original.lock().unwrap().failure.is_none());
         }
     }
 
@@ -2794,7 +2779,6 @@ mod original_governor_tests {
                     .iter()
                     .filter(|cell| {
                         let state = cell.original.lock().unwrap();
-                        let state = state.as_ref().unwrap();
                         state.requested.as_ref() == Some(&route)
                             && state.admitted
                             && state
@@ -2950,7 +2934,7 @@ mod original_governor_tests {
             assert_eq!(
                 body.cells
                     .iter()
-                    .filter(|cell| cell.original.lock().unwrap().as_ref().unwrap().admitted)
+                    .filter(|cell| cell.original.lock().unwrap().admitted)
                     .count(),
                 8
             );

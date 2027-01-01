@@ -1579,10 +1579,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                 );
                 validate_runtime_filter_consumer_semantics(
                     fragment,
-                    filter
-                        .producer
-                        .as_ref()
-                        .map(|producer| (&producer.endpoint, producer.target)),
+                    filter.producer.as_ref().map(|producer| producer.target),
                     &filter.domain,
                     consumer,
                     &mut indexes,

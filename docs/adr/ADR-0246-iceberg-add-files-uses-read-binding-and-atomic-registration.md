@@ -10,7 +10,7 @@ partially-superseded-by:
     scope: "Reject unallocated user field IDs during complete-ID Parquet registration."
     link: "ADR-0461-preserve-iceberg-logical-types-and-retained-field-identity.md"
   - id: ADR-0303
-    scope: "Registration of Parquet files without field IDs through conditional installation of a name mapping."
+    scope: "Use standard REST requirements for file registration, including the initial name mapping."
     link: "ADR-0303-iceberg-writes-through-rest-catalogs.md"
 partially-supersedes:
   - id: ADR-0024
@@ -41,15 +41,15 @@ code-anchors:
   - "novarocks/connector/iceberg/src/file_reader/field_identity.rs (resolve_parquet_fields)"
   - "novarocks/connector/iceberg/src/parquet_metrics.rs (analyze_footer_metrics)"
   - "novarocks/connector/iceberg/src/catalog_control/data_mutation/publication/registration_checks.rs (RegistrationChecks)"
-  - "novarocks/connector/iceberg/src/hadoop_catalog/publication.rs (native conditional installation)"
+  - "novarocks/connector/iceberg/src/schema_mapping/registration.rs (RegistrationNames)"
   - "novarocks/connector/iceberg/src/commit/new_manifests/registered.rs (RegisteredNewFiles)"
-  - "novarocks/connector/iceberg/src/typed_read/split_source.rs (data_file_affinity_key)"
-  - "novarocks/frontend-application/src/dml/add_files.rs (registration_byte_author)"
+  - "novarocks/connector/iceberg/src/commit/attempt.rs (classify_retry_deadline)"
+  - "novarocks/query/table-write/src/dml/add_files.rs (registration_byte_author)"
 ---
 
 ## 问题
 
-`ALTER TABLE … EXECUTE add_files` 怎样把已有 Parquet 数据登记为普通 Iceberg append，同时保证文件可读、统计指向正确字段，并让同路径登记及名称映射变更在 Catalog 并发下得到确定结论？
+`ALTER TABLE … EXECUTE add_files` 怎样把已有 Parquet 数据登记为普通 Iceberg append，同时保证文件可读、统计指向正确字段，并在标准 REST 提交条件下处理同路径登记和名称映射变更？
 
 ## 背景与考虑过的选项
 
@@ -72,7 +72,7 @@ ADD FILES 由 FE 原语句执行。外部文件已经存在，BE 及写会话未
 
 ### 共享读取与统计
 
-普通、历史和变更扫描与登记预演沿同一 Parquet 解释政策，使用原 footer 与生效名称映射。完整的嵌入式 ID 按 ID 匹配，struct 子字段按目标的字段 ID 对齐。原文件部分具备 ID 时拒绝。已发布的无 ID 文件按现有 `schema.name-mapping.default` 读取。登记新文件必须有完整的嵌入式 ID，见下文的提交条件。未匹配的额外列被忽略，空别名与无 ID 映射项有其 Iceberg 语义。列表及映射组件按逻辑 `element`、`key`、`value` 解析，旧版 Parquet 的物理元素名不改变该逻辑身份。
+普通、历史和变更扫描与登记预演沿同一 Parquet 解释政策，使用原 footer 与生效名称映射。完整的嵌入式 ID 按 ID 匹配，struct 子字段按目标的字段 ID 对齐。原文件部分具备 ID 时拒绝。整份无 ID 的 Parquet 按有效映射逐段转小写匹配。一个条目中的大小写别名可相同，跨条目歧义、两个物理字段命中同一 ID、当前列缺少有效别名或点号连接后改指时拒绝登记。普通 ROW 的 metadata、value 子字段仍参与分类，只有真正的 VARIANT 编码子字段排除。嵌入或映射得到的 ID 均沿用 ADR-0461 的检查，防止将来分配给新列。未匹配的额外列被忽略，空别名与无 ID 映射项有其 Iceberg 语义。列表及映射组件按逻辑 `element`、`key`、`value` 解析，旧版 Parquet 的物理元素名不改变该逻辑身份。
 
 嵌套重建保留父层有效位。缺失字段按初始缺省、可选 NULL 或必填拒绝处理。登记还逐文件核对顶层必填列的 NULL 计数，缺失或非零均返回 `CONSTRAINT_VIOLATION`。类型不兼容返回 `TYPE_MISMATCH`，绑定的读取载体尚无支持时返回 `NOT_SUPPORTED`。其中包括目标列绑定到 INT96，不能凭无界值通过读取准入。
 
@@ -84,9 +84,11 @@ footer 统计使用与预演相同的叶子身份和生效映射。通常依 Ice
 
 并发登记同一路径时，有效 Catalog 条件保证只有首个成功请求按其基准推进 `main`。另一个请求收到确定冲突后刷新，若路径仍存活则报 `ICEBERG_COMMIT_ERROR`。不同路径的普通追加可以重试并复用 operation 已写的新增 manifest。只对确定竞争使用 `commit.retry.*`，重试用尽报 `TRANSACTION_CONFLICT`。
 
-有 ID 的文件和空批次无需写映射。每轮都以当前 Schema 和默认分区规范为提交条件。Schema 发生变化时，按每份文件实际绑定的叶子核对父路径、类型和缺列默认值。main 未移动只能复用存活路径的查重结果。
+每轮以当前 Schema 和默认分区规范为提交条件。若 B 没有映射且 E 也没有，按 B 的 Schema 生成 `schema.name-mapping.default`，仅使用当前字段名，随快照和 main 在同一请求中发布。全部文件有 ID 和空批同样安装。若 B 已有映射，原文复用且不发属性更新。E 中已有而 B 已删除时拒绝。
 
-无 ID 文件的读值和统计取决于 `schema.name-mapping.default`。REST 可以同时提交属性、追加快照和 main 更新，但 [Iceberg 1.12.0 的提交条件](https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/open-api/rest-catalog-open-api.yaml#L3674-L3686)不能比较该属性。[Trino 484](https://github.com/trinodb/trino/blob/484/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/procedure/MigrationUtils.java#L315-L334) 在缺少映射时将它与追加放进同一事务。NovaRocks 继续在准备阶段拒绝依赖名称映射的登记，包括同时含有完整 ID 文件的批次。
+每份无 ID 文件按预演结果保存路径分段及其命中或未命中状态。与路径和叶子 ID 一同保管到操作结束，写出清单后仍可重验。每轮按 E 和 B 的实际差异核对字段、父路径、缺列默认值及统计归属。等价映射、无关别名和兼容的新增列允许继续。已观察到的改绑或未命中转命中使整批失败。即使 main 没变化也适用。只有在已知竞争之后，次数、退避预算或较早的重试总期限耗尽才归为竞争。首次准备超时或原语句先到期保留超时，失答按原提交核对。
+
+[Trino 484](https://github.com/trinodb/trino/blob/484/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/procedure/MigrationUtils.java#L315-L334) 在缺少映射时随追加安装。[Iceberg 1.12.0 的 REST 条件](https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/open-api/rest-catalog-open-api.yaml#L3674-L3686)不能比较属性。沿用标准条件，迁移方在首次登记前核查存量无 ID 文件、保留快照和 TAG，协调并发的属性更新、DDL 及清理。首装只检查本批和 main 存活路径，不回扫历史页脚。后续 Schema 演进修改已有映射时仍按 [ADR-0461](ADR-0461-preserve-iceberg-logical-types-and-retained-field-identity.md) 核对历史路径。
 
 2026-12-31 在 Apache Iceberg REST fixture 1.10.1 上用独立客户端固定追加请求，要求表 UUID、当前 Schema ID、默认分区规范 ID 和 main 快照均不变。另一客户端先提交改名时，旧请求收到 409。只改属性时，旧请求仍收到 200。首次安装和扩充映射都能覆盖并发新增的别名。原样复用映射时，将物理名 `a` 从字段 1 改绑到字段 2 后，文件中的 7 被读到第二列。提交前再加载一次仍会留下相同的竞争窗口。
 
@@ -109,4 +111,4 @@ FE 从原结果窗口派生登记字节能力。候选、路径 backing、已绑
 
 ## 何时重新评估
 
-目录能在提交时保护原映射及所需的原子更新后，分别验证首次安装、扩充、原样复用。可用整版元数据条件或等效条件。须复测属性单独变化、结构演进和 main 往返，核对列值、谓词和指标后再开放对应组合。共享 reader 支持 INT96 或其它当前拒绝的物理载体时，独立验证物理解码、范围、字段绑定和实际读回，再更新登记准入。若导入规模经常耗尽原语句预算，按实际保留布局和对象存取证据评估溢写与原子可见性，保持 operation 的源文件与自产对象责任明确。
+若标准 REST 新增属性比较条件，可按 Trino 同期实现复评并发约定。共享 reader 支持 INT96 或其它当前拒绝的物理载体时，独立验证物理解码、范围、字段绑定和实际读回，再更新登记准入。若导入规模经常耗尽原语句预算，按实际保留布局和对象存取证据评估溢写与原子可见性，保持 operation 的源文件与自产对象责任明确。

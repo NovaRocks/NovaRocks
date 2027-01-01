@@ -81,9 +81,10 @@ impl PreparedQueryCompletion {
 fn render_profile_result(
     formatter: PreparedProfileFormatter,
     output_rows: u64,
-    profiles: crate::completion::profile::ProfileTerminalBuilder,
+    mut profiles: crate::completion::profile::ProfileTerminalBuilder,
     diagnostics: Vec<String>,
 ) -> Result<Vec<String>, String> {
+    let scans = std::mem::take(&mut profiles.scans);
     let (profiles, node_inputs) = profiles.finish_analysis();
     let fragment_profiles = profiles.into_profiles();
     let ProfilePlan::Completed {
@@ -97,6 +98,7 @@ fn render_profile_result(
         annotations,
         &fragment_profiles,
         &node_inputs,
+        scans,
         &formatter.control,
     )?;
     let reported_runtime = fragment_profiles
@@ -242,6 +244,7 @@ impl PreparedQueryCompletion {
                         )
                         .map_err(|error| error.to_string())?;
                 }
+                profiles.scans = scan_supply::collect(snapshot)?;
                 match snapshot.split {
                     novarocks_coordination::diagnostics::profile::ProfileSplitDiagnostic::Available(profile) => profiles.apply_split_assignment_profile(profile),
                     novarocks_coordination::diagnostics::profile::ProfileSplitDiagnostic::Missing(reason) => diagnostics.push(format!("CoordinatorSplitAssignment diagnostics unavailable: {reason:?}")),
@@ -293,6 +296,7 @@ fn render_completed_profile(
     annotations: &[novarocks_sql::compiler::SqlDisplayAnnotation],
     profiles: &[crate::completion::profile::FragmentProfileTree],
     node_inputs: &crate::completion::profile::InputsByNode,
+    scans: scan_supply::ScanSupplies,
     control: &novarocks_sql::compiler::SqlCompileControl,
 ) -> Result<Vec<String>, String> {
     use novarocks_sql::compiler::{
@@ -419,7 +423,8 @@ fn render_completed_profile(
         })
         .collect::<Vec<_>>();
     let profile = SqlCompletedExplainProfile::try_new(plan.version(), operators, fragments)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())?
+        .with_scan_supply(scans);
     novarocks_sql::compiler::render_completed_plan(
         plan,
         annotations,
@@ -602,3 +607,4 @@ mod tests {
 
 mod outcome;
 mod profile;
+mod scan_supply;

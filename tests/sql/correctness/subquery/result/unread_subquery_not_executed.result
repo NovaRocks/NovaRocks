@@ -1,0 +1,95 @@
+-- query 2
+-- types	integer
+k
+1
+2
+
+-- query 3
+-- types	integer
+k
+1
+2
+
+-- query 4
+-- types	integer
+k
+1
+2
+
+-- query 5
+-- types	integer	integer
+k	other
+1	1
+2	2
+
+-- query 6
+-- types	bigint
+n
+2
+
+-- query 7
+-- types	integer
+k
+1
+2
+
+-- query 8
+-- types	integer
+k
+1
+2
+
+-- query 9
+-- types	integer
+k
+1
+2
+
+-- query 10
+-- types	integer
+k
+3
+1
+2
+
+-- query 11
+-- types	integer
+k
+1
+2
+
+-- query 12
+-- types	integer
+k
+1
+2
+
+-- query 13
+-- types	integer
+k
+1
+2
+
+-- query 14
+-- types	integer
+k
+1
+2
+
+-- query 15
+-- types	integer
+k
+1
+2
+
+-- query 16
+-- types	integer	integer
+k	max_v
+1	30
+2	30
+
+-- query 40
+-- types	integer
+k
+1
+2

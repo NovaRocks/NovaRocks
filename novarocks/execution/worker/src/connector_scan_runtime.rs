@@ -34,17 +34,9 @@ use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKin
 use novarocks_execution::connector::SplitQueues;
 use novarocks_execution::exec::node::table_writer::{WriterResourceFactory, WriterResourceView};
 use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
-use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
 use novarocks_memory::MemoryTrackingContext;
 
 use crate::read_attempt::{ReceivedReadSplit, TaskReadBindingRegistry};
-
-/// Looks up an attempt's runtime-filter session at the moment a scan binds it.
-pub type RuntimeFilterSessionResolver = Arc<
-    dyn Fn() -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError>
-        + Send
-        + Sync,
->;
 
 /// Absence at the query-leased execution lookup, not proof of cancellation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -144,8 +136,8 @@ impl ConnectorReadDescriptor {
         &self.assignments
     }
 
-    pub fn complete_dynamic_filter(&self) -> Arc<ConnectorReadDynamicFilter> {
-        Arc::clone(&self.complete_dynamic_filter)
+    pub const fn complete_dynamic_filter(&self) -> &Arc<ConnectorReadDynamicFilter> {
+        &self.complete_dynamic_filter
     }
 }
 
@@ -341,7 +333,6 @@ pub struct ConnectorScanRuntime {
     catalog_write_execution: CatalogWriteExecutionResolver,
     queues: Arc<SplitQueues<ReceivedReadSplit>>,
     session: ConnectorSession,
-    runtime_filter: RuntimeFilterSessionResolver,
     read_context: Arc<TaskReadBindingRegistry>,
     storage_resolver: Arc<dyn ConnectorStorageResolver>,
     connector_resource_ledger: Arc<WorkerConnectorResourceLedger>,
@@ -473,7 +464,6 @@ impl ConnectorScanRuntime {
         catalog_write_execution: CatalogWriteExecutionResolver,
         queues: Arc<SplitQueues<ReceivedReadSplit>>,
         session: ConnectorSession,
-        runtime_filter: RuntimeFilterSessionResolver,
         read_context: Arc<TaskReadBindingRegistry>,
         storage_resolver: Arc<dyn ConnectorStorageResolver>,
         stream_host: ScanStreamHost,
@@ -485,7 +475,6 @@ impl ConnectorScanRuntime {
             catalog_write_execution,
             queues,
             session,
-            runtime_filter,
             read_context,
             storage_resolver,
             query_credentials: Default::default(),
@@ -522,10 +511,6 @@ impl ConnectorScanRuntime {
 
     pub fn session(&self) -> ConnectorSession {
         self.session.clone()
-    }
-
-    pub fn runtime_filter(&self) -> RuntimeFilterSessionResolver {
-        Arc::clone(&self.runtime_filter)
     }
 
     pub(crate) fn with_query_credentials(

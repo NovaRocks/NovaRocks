@@ -69,7 +69,9 @@ pub use session::{
 #[cfg(test)]
 pub use snapshot::BackendLogicalSnapshot;
 pub use snapshot::{BackendReducedLogicalDomain, BackendReducedLogicalSnapshot};
-pub use subscription::{BackendSubscriptionError, BackendSubscriptionGroup};
+pub use subscription::{
+    BackendConsumerDelivery, BackendSubscriptionError, BackendSubscriptionGroup,
+};
 pub use transport::{
     BackendAcceptStatus, BackendContributionRouteIdentity, BackendDeliveryRouteIdentity,
     BackendEnvelopeKind, BackendIngressResult, BackendProducerOpenMetadata, BackendTransportError,

@@ -1,0 +1,74 @@
+-- query 1
+-- types	boolean	boolean	boolean	boolean	boolean	boolean
+negated	null_value	null_low	null_low_and_smaller_high	asymmetric	asymmetric_reversed
+false	NULL	NULL	NULL	true	false
+
+-- query 3
+-- types	integer	boolean	boolean
+id	inside	outside
+1	true	false
+2	true	false
+3	false	true
+4	NULL	NULL
+5	NULL	NULL
+
+-- query 4
+-- types	integer
+id
+1
+2
+
+-- query 5
+-- types	integer
+id
+3
+
+-- query 6
+-- types	integer
+id
+1
+2
+3
+4
+
+-- query 7
+-- types	integer
+id
+1
+2
+
+-- query 8
+-- types	integer
+id
+1
+2
+
+-- query 9
+-- types	integer
+id
+1
+2
+
+-- query 10
+-- types	boolean	boolean
+mixed_numbers	wide_value
+true	true
+
+-- query 11
+-- types	integer	varchar(7)
+id	place
+1	inside
+2	inside
+3	inside
+4	outside
+5	missing
+
+-- query 12
+-- types	bigint
+n
+1000
+
+-- query 13
+-- types	bigint
+n
+15

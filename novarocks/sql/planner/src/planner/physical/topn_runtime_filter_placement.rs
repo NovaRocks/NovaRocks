@@ -1214,7 +1214,7 @@ mod tests {
             place_runtime_filters(&mut plan, &settings);
 
             assert!(hash_join(&plan).build_runtime_filters.is_empty());
-            assert!(aggregate_topn_builds(&plan.children[0]).is_empty());
+            assert!(aggregate_topn_builds(&plan.children[1]).is_empty());
             assert!(source_probes(&plan).is_empty());
         }
     }
@@ -1230,7 +1230,7 @@ mod tests {
         place_runtime_filters(&mut plan, &settings);
 
         assert_eq!(hash_join(&plan).build_runtime_filters[0].filter_id, 0);
-        assert_eq!(aggregate_topn_builds(&plan.children[0])[0].filter_id, 1);
+        assert_eq!(aggregate_topn_builds(&plan.children[1])[0].filter_id, 1);
         let ids = source_probes(&plan)
             .into_iter()
             .map(|probe| probe.filter_id)
@@ -1277,9 +1277,10 @@ mod tests {
         }
     }
 
+    /// The join filter reaches the probe scan, and the TopN is on the build side.
     fn join_with_eligible_topn() -> PhysicalPlanNode {
-        let probe = eligible_topn_plan(DataType::Int64, true, false);
-        let build = leaf(2, "build_key", DataType::Int64, false);
+        let probe = leaf(2, "probe_key", DataType::Int64, false);
+        let build = eligible_topn_plan(DataType::Int64, true, false);
         let output_columns = probe
             .output_columns
             .iter()
@@ -1298,8 +1299,8 @@ mod tests {
                 condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
                     keys: vec![PhysicalHashJoinEqCondition {
                         facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
-                        left: column(1, "key", DataType::Int64, false),
-                        right: column(2, "build_key", DataType::Int64, false),
+                        left: column(2, "probe_key", DataType::Int64, false),
+                        right: column(1, "key", DataType::Int64, false),
                         null_safe: false,
                         match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     }],

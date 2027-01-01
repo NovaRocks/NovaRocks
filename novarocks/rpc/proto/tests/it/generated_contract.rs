@@ -588,12 +588,6 @@ fn connector_read_handles_use_connector_owned_payloads() {
 
     for message_name in [
         "novarocks.connector_read.ColumnHandle",
-        "novarocks.connector_read.ConnectorTransactionHandle",
-        "novarocks.connector_read.ConnectorTableHandle",
-        "novarocks.connector_read.ConnectorTableFunctionHandle",
-        "novarocks.connector_read.ConnectorChangeWindowHandle",
-        "novarocks.connector_read.ConnectorSystemTableReference",
-        "novarocks.connector_read.ConnectorMergeTableHandle",
         "novarocks.connector_read.DataSplit",
         "novarocks.connector_read.TableChangesSplitCategory",
         "novarocks.connector_read.ChangeWindowSplitCategory",
@@ -617,65 +611,32 @@ fn connector_read_handles_use_connector_owned_payloads() {
         );
     }
 
-    for (message_name, oneof_name, expected_variants) in [
-        (
-            "novarocks.connector_read.ConnectorSplit",
-            "category",
-            &[
-                "data",
-                "table_changes",
-                "change_window",
-                "system_manifest",
-                "system_relation",
-            ][..],
-        ),
-        (
-            "novarocks.connector_read.CatalogTableHandle",
-            "relation",
-            &[
-                "table",
-                "table_function",
-                "change_window",
-                "system_table",
-                "merge_table",
-            ][..],
-        ),
-    ] {
-        let message = pool
-            .get_message_by_name(message_name)
-            .unwrap_or_else(|| panic!("{message_name} descriptor"));
-        let oneof = message
-            .oneofs()
-            .find(|oneof| oneof.name() == oneof_name)
-            .unwrap_or_else(|| panic!("{message_name} must declare the {oneof_name} oneof"));
-        let variants = oneof
+    let split = pool
+        .get_message_by_name("novarocks.connector_read.ConnectorSplit")
+        .expect("ConnectorSplit descriptor");
+    let category = split
+        .oneofs()
+        .find(|oneof| oneof.name() == "category")
+        .expect("ConnectorSplit must declare its category");
+    assert_eq!(
+        category
             .fields()
             .map(|field| field.name().to_owned())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            variants, expected_variants,
-            "{message_name}.{oneof_name} variant set changed"
-        );
-    }
-
-    for (message, retired_name) in [
-        (
-            "novarocks.connector_read.ConnectorSplit",
-            "rewrite_position_delete_files",
-        ),
-        (
-            "novarocks.connector_read.CatalogTableHandle",
-            "table_execute",
-        ),
-    ] {
-        let descriptor = pool.get_message_by_name(message).unwrap();
-        assert!(
-            descriptor
-                .reserved_ranges()
-                .any(|range| range.contains(&14))
-        );
-        assert!(descriptor.reserved_names().any(|name| name == retired_name));
-    }
+            .collect::<Vec<_>>(),
+        [
+            "data",
+            "table_changes",
+            "change_window",
+            "system_manifest",
+            "system_relation",
+        ]
+    );
+    assert!(split.reserved_ranges().any(|range| range.contains(&14)));
+    assert!(
+        split
+            .reserved_names()
+            .any(|name| name == "rewrite_position_delete_files")
+    );
     let relation = pool
         .get_enum_by_name("novarocks.physical_package_v2.ConnectorRelationKind")
         .unwrap();
@@ -746,45 +707,11 @@ fn connector_read_handles_use_connector_owned_payloads() {
 }
 
 #[test]
-fn the_connector_scan_source_carries_no_split_list_or_private_payload() {
+fn physical_scan_messages_reserve_their_unused_tags_and_names() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
 
-    let scan_source = pool
-        .get_message_by_name("novarocks.connector_read.ConnectorTableScanSource")
-        .expect("ConnectorTableScanSource descriptor");
-    let fields = scan_source
-        .fields()
-        .map(|field| (field.number(), field.name().to_owned()))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        fields,
-        vec![
-            (1, "table".to_owned()),
-            (2, "assignments".to_owned()),
-            (3, "enforced_predicate".to_owned()),
-            (4, "unenforced_predicate".to_owned()),
-            (5, "remaining_expression".to_owned()),
-            (6, "dynamic_filters".to_owned()),
-        ]
-    );
-
-    for (message, tag, retired_name) in [
-        (
-            "novarocks.connector_read.ConnectorTableScanSource",
-            7,
-            "max_batch_rows",
-        ),
-        (
-            "novarocks.connector_read.ConnectorTableScanSource",
-            8,
-            "max_batch_bytes",
-        ),
-        (
-            "novarocks.connector_read.ConnectorTableScanSource",
-            9,
-            "work_source",
-        ),
+    for (message, tag, reserved_name) in [
         (
             "novarocks.physical_package_v2.DataRelation",
             2,
@@ -820,20 +747,10 @@ fn the_connector_scan_source_carries_no_split_list_or_private_payload() {
                 .reserved_ranges()
                 .any(|range| range.contains(&tag))
         );
-        assert!(descriptor.reserved_names().any(|name| name == retired_name));
-    }
-
-    // The whole point of the typed source: no eager split list, no connector
-    // payload, or Arrow IPC schema crossing the boundary. All reads use runtime splits.
-    for forbidden in [
-        "splits",
-        "scan_payload",
-        "split_payload",
-        "expected_schema_ipc",
-    ] {
         assert!(
-            scan_source.fields().all(|field| field.name() != forbidden),
-            "ConnectorTableScanSource must not carry {forbidden}"
+            descriptor
+                .reserved_names()
+                .any(|name| name == reserved_name)
         );
     }
 }

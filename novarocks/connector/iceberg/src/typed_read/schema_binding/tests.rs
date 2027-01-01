@@ -205,7 +205,7 @@ fn an_identity_partition_column_becomes_a_frozen_constant() {
 fn a_legacy_file_without_field_ids_binds_through_the_name_mapping() {
     let schema = table_schema();
     let file_schema: SchemaRef = Arc::new(ArrowSchema::new(vec![Field::new(
-        "legacy_id",
+        "LeGaCy_ID",
         DataType::Int64,
         false,
     )]));

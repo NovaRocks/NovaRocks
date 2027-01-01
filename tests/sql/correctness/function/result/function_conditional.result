@@ -44,3 +44,8 @@ yes	no	unknown
 -- types	integer	integer
 skipped	skipped_null
 NULL	NULL
+
+-- query 30
+-- types	integer	bigint	integer
+both_null	widened	skipped
+NULL	7	5

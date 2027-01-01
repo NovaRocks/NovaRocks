@@ -42,12 +42,6 @@ pub(super) fn register(
             Nullability::Branches,
         ),
         (
-            "ifnull",
-            ControlOperation::Coalesce,
-            Signature::new(vec![Any("T"), Any("T")], Any("T")),
-            Nullability::All,
-        ),
-        (
             "coalesce",
             ControlOperation::Coalesce,
             Signature::variadic(vec![Any("T")], Any("T")),

@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One real immutable owner for the installed any_value aggregate identity.
-//! DISTINCT and encoded-source aggregate OVER retain separate obligations.
+//! ANY_VALUE, its ARBITRARY name and the hidden JSON group representative.
 
 use super::{
     aggregate_any_value::{AnyValueKernel, validate_contract},
+    aggregate_window_adapter::tracked::prepare_fold,
     registration::AggregateResolver,
 };
 use arrow_schema::DataType;
@@ -49,9 +49,17 @@ pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     use super::registration::Aggregate;
-    Aggregate::exact("any_value", 1, "(any)->derived")
-        .display(&[("T", "T")])
-        .install(builder, effects(), PureKernelAbi::AggregateV1, definition)?;
+    for name in ["any_value", "arbitrary"] {
+        Aggregate::exact(name, 1, "(any)->derived")
+            .display(&[("T", "T")])
+            .meaning(AggregateSemantics::AnyValue)
+            .install(
+                builder,
+                effects(),
+                PureKernelAbi::AggregateWindowV1,
+                definition,
+            )?;
+    }
     Aggregate::exact(
         novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_NAME,
         1,
@@ -71,12 +79,15 @@ pub(super) fn definition(
     resolver: Arc<AggregateResolver>,
 ) -> Result<FunctionDefinition, FunctionCatalogError> {
     let visibility = resolver.visibility();
-    let owner = Arc::new(AnyValueOwner::new(name, declaration, resolver)?);
-    FunctionDefinition::try_new_pure_aggregate(name, visibility, owner).map_err(|error| {
-        FunctionCatalogError::InvalidStableIdentity {
-            subject: "builtin any_value aggregate pure owner",
-            value: error.to_string().into(),
-        }
+    let owner = Arc::new(AnyValueOwner::new(declaration, resolver));
+    if name == novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_NAME {
+        FunctionDefinition::try_new_pure_aggregate(name, visibility, owner)
+    } else {
+        FunctionDefinition::try_new_pure_aggregate_window(name, visibility, owner)
+    }
+    .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+        subject: "builtin any_value aggregate pure owner",
+        value: error.to_string().into(),
     })
 }
 struct AnyValueOwner {
@@ -86,19 +97,15 @@ struct AnyValueOwner {
     state_format: novarocks_functions::AggregateStateFormatIdentity,
 }
 impl AnyValueOwner {
-    fn new(
-        _name: &str,
-        declaration: FunctionBindingDeclaration,
-        resolver: Arc<AggregateResolver>,
-    ) -> Result<Self, FunctionCatalogError> {
+    fn new(declaration: FunctionBindingDeclaration, resolver: Arc<AggregateResolver>) -> Self {
         let implementations = resolver.implementations.clone();
         let state_format = resolver.primary_state();
-        Ok(Self {
+        Self {
             resolver,
             declaration,
             implementations,
             state_format,
-        })
+        }
     }
     fn call_effects(&self, proof_scope: CallProofScope) -> CallEffects {
         let base = effects();
@@ -191,6 +198,32 @@ impl PureFunctionMetadataOwner for AnyValueOwner {
     fn implementation_declarations(&self) -> &[PureImplementationDeclaration] {
         &self.implementations
     }
+    fn admit_selected_lifecycle_profile_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        logical_argument_count: usize,
+        lifecycle: PureCallLifecycle,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        // Repeated rows cannot change the first value, so DISTINCT needs no
+        // hash key. The SQL domain still has to be comparable.
+        let refused = match lifecycle {
+            PureCallLifecycle::AggregateWindow { ordered: true, .. } => true,
+            PureCallLifecycle::AggregateWindow { distinct: true, .. } => {
+                selected.argument_types.iter().any(|argument| {
+                    matches!(argument, FunctionArgumentType::Value(value)
+                        if value.value_type().non_comparable_leaf().is_some())
+                })
+            }
+            _ => false,
+        };
+        if refused {
+            return Err(FunctionBindingError::UnavailableImplementation(
+                selected.overload.clone(),
+            ));
+        }
+        self.admit_selected_profile_observed(selected, logical_argument_count, control)
+    }
 }
 impl FunctionEffectOwner for AnyValueOwner {
     novarocks_functions::register_checked_effect_refinement!();
@@ -265,6 +298,17 @@ impl PureAggregateImplementation for AnyValueOwner {
             checked.require_binding_author(self.resolver.as_ref(), input)
         })
         .map_err(novarocks_functions::CheckedOwnerFailure::Original)
+    }
+}
+
+impl PureAggregateWindowImplementation for AnyValueOwner {
+    fn prepare_aggregate_window(
+        &self,
+        aggregate: Arc<AnyValueKernel>,
+        contract: Arc<WindowCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<dyn PreparedWindowKernel>, KernelFailure> {
+        prepare_fold(aggregate, contract, control)
     }
 }
 

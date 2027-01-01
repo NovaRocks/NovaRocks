@@ -172,24 +172,43 @@ pub fn command_error_from_connector(error: ConnectorError) -> novarocks_query::a
     let control = cause
         .downcast_ref::<novarocks_scalar_types::CompileControlError>()
         .cloned();
-    let user = table_property_user_error(&cause, cause.detail());
+    let user = PublicRefusal::of(&cause).map(|refusal| refusal.user_error(cause.detail()));
     command_failure_with_projection(cause, user).with_compile_control(control)
 }
 
-fn table_property_user_error(
-    cause: &novarocks_failure_types::SharedFailureCause,
-    detail: &str,
-) -> Option<novarocks_user_error::UserError> {
-    is_table_property_failure(cause).then(|| {
-        novarocks_query::sql::property_admit::DdlPropertyScope::Table.without_location(detail)
-    })
+/// A connector refusal that has its own public error name.
+#[derive(Clone, Copy)]
+enum PublicRefusal {
+    TableProperty,
+    DefaultValue,
+    DefaultArgument,
 }
 
-fn is_table_property_failure(cause: &novarocks_failure_types::SharedFailureCause) -> bool {
-    cause.failure_fact().class() == novarocks_failure_types::FailureClass::Data
-        && cause
-            .downcast_ref::<novarocks_connector_types::InvalidTableProperty>()
-            .is_some()
+impl PublicRefusal {
+    fn of(cause: &novarocks_failure_types::SharedFailureCause) -> Option<Self> {
+        use novarocks_connector_types::{InvalidColumnDefault, InvalidTableProperty};
+        if cause.failure_fact().class() != novarocks_failure_types::FailureClass::Data {
+            return None;
+        }
+        if cause.downcast_ref::<InvalidTableProperty>().is_some() {
+            return Some(Self::TableProperty);
+        }
+        cause
+            .downcast_ref::<InvalidColumnDefault>()
+            .map(|refusal| match refusal {
+                InvalidColumnDefault::Value(_) => Self::DefaultValue,
+                InvalidColumnDefault::Argument(_) => Self::DefaultArgument,
+            })
+    }
+
+    fn user_error(self, detail: &str) -> novarocks_user_error::UserError {
+        match self {
+            Self::TableProperty => novarocks_query::sql::property_admit::DdlPropertyScope::Table
+                .without_location(detail),
+            Self::DefaultValue => crate::statement::invalid_default_value(detail),
+            Self::DefaultArgument => crate::statement::invalid_default_argument(detail),
+        }
+    }
 }
 
 fn command_failure_with_projection(
@@ -386,16 +405,13 @@ fn present_command_result(
         .cloned();
     // Classify only the real primary marker before wrapping the entire outcome.
     // The public message still includes original cleanup/publication diagnostics.
-    let property = is_table_property_failure(&primary);
+    let refusal = PublicRefusal::of(&primary);
     let cause = novarocks_failure_types::SharedFailureCause::new(CatalogMutationCommandFailure {
         primary,
         outcome: result,
         ddl,
     });
-    let user = property.then(|| {
-        novarocks_query::sql::property_admit::DdlPropertyScope::Table
-            .without_location(cause.detail())
-    });
+    let user = refusal.map(|refusal| refusal.user_error(cause.detail()));
     Err(command_failure_with_projection(cause, user)
         .with_compile_control(control)
         .with_external_effect_disposition(disposition))
@@ -1313,6 +1329,24 @@ mod tests {
             service.external_effect_disposition(),
             Some(StatementExternalEffectDisposition::KnownUncommitted)
         );
+    }
+
+    #[test]
+    fn refused_column_defaults_keep_their_two_public_error_names() {
+        use novarocks_connector_types::InvalidColumnDefault as Refusal;
+        for (refusal, code) in [
+            (
+                Refusal::Value("too precise".into()),
+                "sql.admit.invalid_default_column_value",
+            ),
+            (
+                Refusal::Argument("not finite".into()),
+                "sql.analyze.invalid_argument",
+            ),
+        ] {
+            let error = command_error_from_connector(refusal.into_error());
+            assert_eq!(error.user_error().unwrap().code().as_str(), code);
+        }
     }
 
     #[test]

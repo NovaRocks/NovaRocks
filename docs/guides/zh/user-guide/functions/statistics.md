@@ -25,7 +25,7 @@ under the License.
 
 ## 由极值找到对应的记录
 
-`max` 和 `min` 比较数值本身。`max_by(x,y)` 和 `min_by(x,y)` 按 y 选择 x。`any_value` 适合组内非空值相同，或明确允许任取一个非空值的场景。
+`max` 和 `min` 比较数值本身。`max_by(x,y)` 和 `min_by(x,y)` 按 y 选择 x。`any_value` 适合组内非空值相同，或明确允许任取一个非空值的场景，也可以写成 `arbitrary`。
 
 ```sql
 WITH t(sku, n) AS (VALUES ('a',2),('b',5),('c',1))

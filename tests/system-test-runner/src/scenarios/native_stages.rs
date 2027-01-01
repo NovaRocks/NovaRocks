@@ -81,6 +81,15 @@ impl NativeStages {
             .with_context(|| format!("the query has no stage {public}: {:?}", self.0))
     }
 
+    /// The public number of a stage that a log names.
+    pub(super) fn public(&self, native: u64) -> Result<u32> {
+        self.0
+            .iter()
+            .find(|(_, id)| u64::from(**id) == native)
+            .map(|(public, _)| *public)
+            .with_context(|| format!("no stage of the query has the ID {native}: {:?}", self.0))
+    }
+
     /// The source stage, destination stage and receiving node of one edge.
     pub(super) fn stream(&self, edge: &ExplainedReceiver) -> Result<[u32; 3]> {
         Ok([

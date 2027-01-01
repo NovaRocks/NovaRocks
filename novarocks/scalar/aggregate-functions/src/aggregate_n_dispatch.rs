@@ -30,6 +30,8 @@ use novarocks_functions::*;
 use novarocks_scalar_types::PureCompileControl;
 use std::sync::Arc;
 
+mod window;
+
 #[derive(Debug)]
 pub(super) enum NKernel {
     Physical(Arc<PhysicalKernel>),

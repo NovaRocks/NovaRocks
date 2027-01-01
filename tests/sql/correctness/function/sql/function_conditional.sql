@@ -182,3 +182,9 @@ SELECT IF(TRUE, SMALLINT '7') AS yes,
 -- query 29
 SELECT IF(FALSE, 1 / 0) AS skipped,
        IF(NULL, 1 / 0) AS skipped_null;
+
+-- query 30
+-- Later COALESCE values are only computed when they are needed.
+SELECT coalesce(CAST(NULL AS INTEGER), CAST(NULL AS INTEGER)) AS both_null,
+       coalesce(CAST(NULL AS INTEGER), BIGINT '7') AS widened,
+       coalesce(5, 7 / 0) AS skipped;

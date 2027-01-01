@@ -119,7 +119,7 @@ ALTER TABLE ice_hms.iru7_${uuid0}.v3 DROP COLUMN note;
 -- query 24
 -- Set properties
 -- @expect_error=Hive Metastore catalog is a read-only compatibility entry
-ALTER TABLE ice_hms.iru7_${uuid0}.v3 SET PROPERTIES extra_properties = MAP(ARRAY['comment'], ARRAY['refused']);
+ALTER TABLE ice_hms.iru7_${uuid0}.v3 SET PROPERTIES extra_properties = MAP(ARRAY['owner.note'], ARRAY['refused']);
 
 -- query 25
 -- Unset properties

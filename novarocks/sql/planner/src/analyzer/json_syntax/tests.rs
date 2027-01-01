@@ -307,7 +307,7 @@ fn opaque_dynamic_json_call(quoted: bool) -> ast::Expr {
         novarocks_sql_parser::SYNTHETIC,
     );
     let mut call = ordinary_constructor(
-        "json_query",
+        "get_json_object",
         vec![input, path],
         novarocks_sql_parser::SYNTHETIC,
     );
@@ -454,13 +454,11 @@ fn typeof_cast_preserves_ordinary_and_quoted_child_resolution() {
         let direct = ctx.analyze_expr(&child, &scope).unwrap_err();
         assert_eq!(actual.kind(), direct.kind());
         assert_eq!(actual.message(), direct.message());
-        if !quoted {
-            assert_eq!(
-                direct.kind(),
-                AnalyzeErrorKind::UnavailableImplementation,
-                "{direct}"
-            );
-        }
+        assert_eq!(
+            direct.kind(),
+            AnalyzeErrorKind::UnavailableImplementation,
+            "{direct}"
+        );
     }
 }
 
@@ -504,13 +502,13 @@ fn full_compiler_typeof_json_keeps_original_scalar_presence_refusal() {
         ));
         let error = match result {
             Err(SqlCompileError::Analyze(error)) => error,
-            _ => panic!("full scalar presence must refuse the unavailable JSON query owner"),
+            _ => panic!("full scalar presence must refuse the unavailable JSON accessor"),
         };
         assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
         assert_eq!(
             error.code().as_str(),
             "sql.analyze.unavailable_implementation"
         );
-        assert!(error.message().contains("json_query"), "{error}");
+        assert!(error.message().contains("get_json_object"), "{error}");
     }
 }

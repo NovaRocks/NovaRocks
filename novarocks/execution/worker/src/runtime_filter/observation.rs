@@ -30,9 +30,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use novarocks_cluster_types::UniqueId;
-use novarocks_execution::runtime_filter::{
-    ArtifactUnsupportedReason, LiveTerminal, LogicalVersion, UnavailableReason,
-};
+use novarocks_execution::runtime_filter::{LiveTerminal, LogicalVersion, UnavailableReason};
 
 use super::domain::{
     BackendChannelIdentity, BackendConsumerSubscriptionIdentity, BackendEnvelopeKind,
@@ -94,9 +92,6 @@ pub enum RuntimeFilterObservationError {
         consumer: BackendConsumerSubscriptionIdentity,
     },
     ConsumerAppliedVersionExceedsDelivery {
-        consumer: BackendConsumerSubscriptionIdentity,
-    },
-    ConsumerOutcomeConflict {
         consumer: BackendConsumerSubscriptionIdentity,
     },
     ConsumerTerminalConflict {
@@ -270,12 +265,11 @@ pub struct RuntimeFilterConsumerObservation {
     identity: BackendConsumerSubscriptionIdentity,
     latest_delivered_version: Option<LogicalVersion>,
     latest_applied_version: Option<LogicalVersion>,
-    outcome: Option<RuntimeFilterConsumerOutcome>,
+    acquired: bool,
     terminal: Option<LiveTerminal>,
     row_evaluations: u64,
     row_input: u64,
     row_output: u64,
-    outcome_conflicted: bool,
     terminal_conflicted: bool,
 }
 
@@ -292,8 +286,9 @@ impl RuntimeFilterConsumerObservation {
         self.latest_applied_version
     }
 
-    pub const fn outcome(&self) -> Option<RuntimeFilterConsumerOutcome> {
-        self.outcome
+    /// Whether the consumer took at least one published snapshot.
+    pub const fn acquired(&self) -> bool {
+        self.acquired
     }
 
     pub const fn terminal(&self) -> Option<LiveTerminal> {
@@ -311,15 +306,6 @@ impl RuntimeFilterConsumerObservation {
     pub const fn row_output(&self) -> u64 {
         self.row_output
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterConsumerOutcome {
-    Acquired,
-    TimedOut,
-    Unavailable(UnavailableReason),
-    Unsupported(ArtifactUnsupportedReason),
-    Cancelled,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -482,7 +468,6 @@ impl RuntimeFilterUnattributedObservations {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RuntimeFilterConflictingReportObservations {
     channel_terminal: u64,
-    consumer_outcome: u64,
     consumer_terminal: u64,
 }
 
@@ -493,13 +478,6 @@ impl RuntimeFilterConflictingReportObservations {
     )]
     pub const fn channel_terminal(&self) -> u64 {
         self.channel_terminal
-    }
-    #[allow(
-        dead_code,
-        reason = "Retained for staged backend runtime-filter domain and materialization integration."
-    )]
-    pub const fn consumer_outcome(&self) -> u64 {
-        self.consumer_outcome
     }
     #[allow(
         dead_code,
@@ -1046,125 +1024,18 @@ fn fold_event(
             }
             route.bytes = increment(route.bytes, bytes, saturated);
         }
-        WorkerRuntimeFilterEvent::SubscriptionAcquired { identity, version } => {
-            let conflicted = {
-                let consumer = consumer_mut(state, *identity)?;
-                consumer.latest_delivered_version =
-                    max_option(consumer.latest_delivered_version, *version);
-                join_consumer_outcome(consumer, RuntimeFilterConsumerOutcome::Acquired)
-            };
-            if conflicted {
-                state.correctness_error.get_or_insert(
-                    RuntimeFilterObservationError::ConsumerOutcomeConflict {
-                        consumer: *identity,
-                    },
-                );
-                increment_field(
-                    &mut state.anomalies.conflicting_reports.consumer_outcome,
-                    1,
-                    saturated,
-                );
-            }
-        }
-        WorkerRuntimeFilterEvent::SubscriptionTimedOut { identity } => {
-            let conflicted = join_consumer_outcome(
-                consumer_mut(state, *identity)?,
-                RuntimeFilterConsumerOutcome::TimedOut,
-            );
-            if conflicted {
-                state.correctness_error.get_or_insert(
-                    RuntimeFilterObservationError::ConsumerOutcomeConflict {
-                        consumer: *identity,
-                    },
-                );
-                increment_field(
-                    &mut state.anomalies.conflicting_reports.consumer_outcome,
-                    1,
-                    saturated,
-                );
-            }
-        }
-        WorkerRuntimeFilterEvent::SubscriptionUnavailable { identity, reason } => {
-            let conflicted = join_consumer_outcome(
-                consumer_mut(state, *identity)?,
-                RuntimeFilterConsumerOutcome::Unavailable(*reason),
-            );
-            if conflicted {
-                state.correctness_error.get_or_insert(
-                    RuntimeFilterObservationError::ConsumerOutcomeConflict {
-                        consumer: *identity,
-                    },
-                );
-                increment_field(
-                    &mut state.anomalies.conflicting_reports.consumer_outcome,
-                    1,
-                    saturated,
-                );
-            }
-        }
-        WorkerRuntimeFilterEvent::SubscriptionUnsupported { identity, reason } => {
-            let conflicted = join_consumer_outcome(
-                consumer_mut(state, *identity)?,
-                RuntimeFilterConsumerOutcome::Unsupported(*reason),
-            );
-            if conflicted {
-                state.correctness_error.get_or_insert(
-                    RuntimeFilterObservationError::ConsumerOutcomeConflict {
-                        consumer: *identity,
-                    },
-                );
-                increment_field(
-                    &mut state.anomalies.conflicting_reports.consumer_outcome,
-                    1,
-                    saturated,
-                );
-            }
-        }
-        WorkerRuntimeFilterEvent::SubscriptionCancelled { identity } => {
-            let conflicted = join_consumer_outcome(
-                consumer_mut(state, *identity)?,
-                RuntimeFilterConsumerOutcome::Cancelled,
-            );
-            if conflicted {
-                state.correctness_error.get_or_insert(
-                    RuntimeFilterObservationError::ConsumerOutcomeConflict {
-                        consumer: *identity,
-                    },
-                );
-                increment_field(
-                    &mut state.anomalies.conflicting_reports.consumer_outcome,
-                    1,
-                    saturated,
-                );
-            }
-        }
         WorkerRuntimeFilterEvent::LiveSubscriptionUpdated {
             identity,
             version,
             terminal,
         } => {
-            let (outcome_conflicted, terminal_conflicted) = {
+            let terminal_conflicted = {
                 let consumer = consumer_mut(state, *identity)?;
                 consumer.latest_delivered_version =
                     max_option(consumer.latest_delivered_version, *version);
-                let outcome_conflicted =
-                    join_consumer_outcome(consumer, RuntimeFilterConsumerOutcome::Acquired);
-                let terminal_conflicted =
-                    terminal.is_some_and(|terminal| join_consumer_terminal(consumer, terminal));
-                (outcome_conflicted, terminal_conflicted)
+                consumer.acquired = true;
+                terminal.is_some_and(|terminal| join_consumer_terminal(consumer, terminal))
             };
-            if outcome_conflicted {
-                state.correctness_error.get_or_insert(
-                    RuntimeFilterObservationError::ConsumerOutcomeConflict {
-                        consumer: *identity,
-                    },
-                );
-                increment_field(
-                    &mut state.anomalies.conflicting_reports.consumer_outcome,
-                    1,
-                    saturated,
-                );
-            }
             if terminal_conflicted {
                 state.correctness_error.get_or_insert(
                     RuntimeFilterObservationError::ConsumerTerminalConflict {
@@ -1436,7 +1307,6 @@ fn record_anomaly(
         | RuntimeFilterObservationError::TransportAcknowledgementExceedsDelivery { .. }
         | RuntimeFilterObservationError::ConsumerAppliedWithoutDelivery { .. }
         | RuntimeFilterObservationError::ConsumerAppliedVersionExceedsDelivery { .. }
-        | RuntimeFilterObservationError::ConsumerOutcomeConflict { .. }
         | RuntimeFilterObservationError::ConsumerTerminalConflict { .. } => {
             increment_field(&mut state.anomalies.rejected, 1, saturated);
         }
@@ -1491,27 +1361,6 @@ fn join_channel_terminal_values(
         (Cancelled, terminal) | (terminal, Cancelled) => Some(terminal),
         (left, right) if left == right => Some(left),
         _ => None,
-    }
-}
-
-fn join_consumer_outcome(
-    consumer: &mut RuntimeFilterConsumerObservation,
-    incoming: RuntimeFilterConsumerOutcome,
-) -> bool {
-    if consumer.outcome_conflicted {
-        return false;
-    }
-    match consumer.outcome {
-        None => {
-            consumer.outcome = Some(incoming);
-            false
-        }
-        Some(observed) if observed == incoming => false,
-        Some(_) => {
-            consumer.outcome = None;
-            consumer.outcome_conflicted = true;
-            true
-        }
     }
 }
 
@@ -1587,12 +1436,11 @@ fn consumer_observation(
         identity,
         latest_delivered_version: None,
         latest_applied_version: None,
-        outcome: None,
+        acquired: false,
         terminal: None,
         row_evaluations: 0,
         row_input: 0,
         row_output: 0,
-        outcome_conflicted: false,
         terminal_conflicted: false,
     }
 }
@@ -1629,12 +1477,11 @@ mod tests {
         let producer = fixture.producer_contract();
         let producer_instance = UniqueId::new(101, 102);
         let consumer_instance = UniqueId::new(201, 202);
-        let consumer_contract = RuntimeFilterConsumerContract::membership_blocking(
+        let consumer_contract = RuntimeFilterConsumerContract::new(
             RuntimeFilterBindingId::new(70),
             producer.channel_id(),
             producer.contract().clone(),
-        )
-        .expect("consumer contract");
+        );
         let profile = ConsumerArtifactProfile::new(
             BTreeSet::from([ArtifactKind::ValueSet, ArtifactKind::EmptyDomain]),
             None,
@@ -1689,7 +1536,11 @@ mod tests {
         identity: BackendConsumerSubscriptionIdentity,
         version: LogicalVersion,
     ) {
-        emitter.record(WorkerRuntimeFilterEvent::SubscriptionAcquired { identity, version });
+        emitter.record(WorkerRuntimeFilterEvent::LiveSubscriptionUpdated {
+            identity,
+            version,
+            terminal: None,
+        });
     }
 
     #[test]
@@ -1729,9 +1580,10 @@ mod tests {
             kind: BackendTransportEventKind::Sent,
             bytes: 17,
         });
-        emitter.record(WorkerRuntimeFilterEvent::SubscriptionAcquired {
+        emitter.record(WorkerRuntimeFilterEvent::LiveSubscriptionUpdated {
             identity: fixture.consumer,
             version: LogicalVersion::FIRST,
+            terminal: None,
         });
         emitter.record(WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
             identity: fixture.consumer,
@@ -1758,6 +1610,7 @@ mod tests {
         assert_eq!(channel.completed(), 2);
         assert_eq!(frozen.transport_routes()[0].sent(), 1);
         assert_eq!(frozen.transport_routes()[0].bytes(), 17);
+        assert!(frozen.consumers()[0].acquired());
         assert_eq!(frozen.consumers()[0].row_input(), 100);
         assert_eq!(frozen.consumers()[0].row_output(), 20);
 
@@ -2130,9 +1983,10 @@ mod tests {
                 .expect("installed consumer")
                 .row_input = u64::MAX;
         }
-        store.fold(&WorkerRuntimeFilterEvent::SubscriptionAcquired {
+        store.fold(&WorkerRuntimeFilterEvent::LiveSubscriptionUpdated {
             identity: fixture.consumer,
             version: LogicalVersion::FIRST,
+            terminal: None,
         });
         store.fold(&WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
             identity: fixture.consumer,
@@ -2153,9 +2007,10 @@ mod tests {
     fn invalid_row_effect_is_a_first_wins_correctness_failure() {
         let fixture = fixture();
         let store = RuntimeFilterObservationStore::from_install(&fixture.install);
-        store.fold(&WorkerRuntimeFilterEvent::SubscriptionAcquired {
+        store.fold(&WorkerRuntimeFilterEvent::LiveSubscriptionUpdated {
             identity: fixture.consumer,
             version: LogicalVersion::FIRST,
+            terminal: None,
         });
         store.fold(&WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
             identity: fixture.consumer,

@@ -19,9 +19,9 @@ use std::sync::Arc;
 
 use arrow_schema::{DataType, Field};
 use novarocks_functions::{
-    AggregateOverloadIdentity, FunctionArgument, FunctionBindingError, FunctionBindingRequest,
-    FunctionBindingResolver, FunctionKind, FunctionResolutionError, FunctionResultType,
-    FunctionValueType, binding_test_control, resolve_bound_aggregate,
+    AggregateOverloadIdentity, AggregateSemantics, FunctionArgument, FunctionBindingError,
+    FunctionBindingRequest, FunctionBindingResolver, FunctionKind, FunctionResolutionError,
+    FunctionResultType, FunctionValueType, binding_test_control, resolve_bound_aggregate,
     signature::{declared_list, declared_struct},
     testkit::aggregate_resolver,
 };
@@ -105,6 +105,54 @@ fn original_builtin_state_law_matches_signature_port_declaration_and_selection()
             original.state_argument_contract(&foreign),
             Err(FunctionResolutionError::BadSignature(_))
         ));
+    }
+}
+
+#[test]
+fn arbitrary_binds_its_own_name_to_the_any_value_call() {
+    let catalog = build_builtin_engine_function_catalog().unwrap();
+    for value_type in [
+        FunctionValueType::from_legacy_declared_projection(DataType::Int64, true),
+        FunctionValueType::from_legacy_declared_projection(DataType::Utf8, true),
+        declared_list(
+            &FunctionValueType::from_legacy_declared_projection(DataType::Int64, true),
+            true,
+        )
+        .unwrap(),
+    ] {
+        let args = [value(value_type)];
+        let [any_value, arbitrary] = ["any_value", "arbitrary"].map(|name| {
+            let bound = catalog
+                .resolve_bound_user(
+                    name,
+                    FunctionKind::Aggregate,
+                    FunctionBindingRequest {
+                        expected_result_type: None,
+                        arguments: &args,
+                        logical_argument_count: 1,
+                    },
+                    binding_test_control(),
+                )
+                .unwrap();
+            assert_eq!(
+                bound.function_id.as_str(),
+                format!("builtin.aggregate/{name}/v1")
+            );
+            assert_eq!(
+                bound.selected.overload.as_str(),
+                format!("builtin.aggregate/{name}/(any)->derived")
+            );
+            assert_eq!(
+                bound.aggregate_semantics(),
+                Some(AggregateSemantics::AnyValue)
+            );
+            bound.selected
+        });
+        assert_eq!(arbitrary.argument_types, any_value.argument_types);
+        assert_eq!(arbitrary.result_type, any_value.result_type);
+        let [any_value, arbitrary] =
+            [any_value, arbitrary].map(|selected| selected.aggregate.unwrap());
+        assert_eq!(arbitrary.intermediate_type, any_value.intermediate_type);
     }
 }
 

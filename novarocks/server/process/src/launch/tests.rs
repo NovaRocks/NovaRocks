@@ -204,6 +204,38 @@ fn deployment_config_query_defaults_reach_the_session_registry() {
 }
 
 #[test]
+fn the_deployed_execution_policy_becomes_the_session_default_unchecked() {
+    use novarocks_query::sql::session::registry::{
+        SessionPropertyOrigin, SessionPropertyRegistry, SessionPropertyValue,
+    };
+    let fixture = tempfile::tempdir().unwrap();
+    for (public, expected) in [
+        ("", "phased"),
+        ("query.execution-policy=all-at-once\n", "all-at-once"),
+        ("query.execution-policy=PHASED\n", "PHASED"),
+    ] {
+        write_config(
+            fixture.path(),
+            true,
+            "127.0.0.1",
+            (19081, 18041, 19082),
+            public,
+            "",
+        );
+        let role = single(ClusterRole::Coordinator, fixture.path()).unwrap();
+        let baseline = role.config.prepared_session_defaults.unwrap();
+        let registry = SessionPropertyRegistry::with_configured_baseline(vec![], baseline).unwrap();
+        let property = registry
+            .lookup_system("execution_policy", SessionPropertyOrigin::Header)
+            .unwrap();
+        assert_eq!(
+            property.default_value(),
+            Some(&SessionPropertyValue::Varchar(expected.into()))
+        );
+    }
+}
+
+#[test]
 fn coordinator_statement_limits_use_positive_trino_integers() {
     let fixture = tempfile::tempdir().unwrap();
     let prepare = |public: &str| {

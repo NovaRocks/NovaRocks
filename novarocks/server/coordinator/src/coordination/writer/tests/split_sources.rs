@@ -23,7 +23,8 @@ use crate::{
     fixtures::{
         recipe::HoldGate,
         splits::{
-            ScriptedSource, Splits, Turn, admit_empty_filter, awaited_feedback, filtered_source,
+            ScriptedSource, Splits, Turn, admit_empty_filter, awaited_feedback, filter_targets,
+            filtered_source,
         },
     },
     rpc::data_runtime::CoordinatorDataRuntime,
@@ -124,12 +125,8 @@ async fn a_source_that_was_not_ready_is_asked_again_once_it_woke() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_first_fetch_waits_for_its_filter_or_the_deadline_and_never_polls() {
-    let asked = Duration::from_secs(60);
-    for (cap, admitted) in [
-        (Duration::MAX, true),
-        (Duration::MAX, false),
-        (Duration::from_secs(5), false),
-    ] {
+    let wait = Duration::from_secs(60);
+    for admitted in [true, false] {
         let splits = Splits::new(8);
         let layout = Layout::new(&[(1, &[7])]);
         let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
@@ -140,30 +137,30 @@ async fn the_first_fetch_waits_for_its_filter_or_the_deadline_and_never_polls() 
             Turn::Batch(vec![splits.split(100, 1)]),
             Turn::Last(Vec::new()),
         ]);
-        source.first_wait = asked;
+        source.targets = filter_targets(wait);
         let log = source.log();
         let source = filtered_source(scan, Box::new(source), splits.encoder(), feedback.clone());
-        let plan = layout.plan(vec![source], cap, &data);
+        let plan = layout.plan(vec![source], &data);
         let mut bench = Bench::new(layout, data, plan);
         // Time spent before the attempt runs does not count.
         bench.script.now = bench.script.now.saturating_add(Duration::from_secs(7));
         bench.install_all();
         bench.step();
-        let end = bench.script.now.saturating_add(asked.min(cap));
+        let end = bench.script.now.saturating_add(wait);
         assert_eq!(bench.splits.next_deadline(), Some(end));
         bench.script.now = bench
             .script
             .now
-            .saturating_add(asked.min(cap) - Duration::from_millis(1));
+            .saturating_add(wait - Duration::from_millis(1));
         for _ in 0..3 {
             bench.step();
         }
         assert!(bench.started.is_empty());
 
         if admitted {
+            // The writer only has to look again. No inquiry carries the wait.
             admit_empty_filter(&feedback, execution, publisher);
-            assert_eq!(bench.splits.open_inquiries().len(), 1);
-            bench.answer(&feedback);
+            assert!(bench.splits.open_inquiries().is_empty());
         } else {
             bench.script.now = end;
         }
@@ -191,12 +188,7 @@ async fn a_failure_being_decided_stops_the_supply_and_keeps_its_cause() {
         unreachable!()
     };
     layout.uncreated = Some(refused);
-    let mut bench = Bench::open_layout(
-        layout,
-        &splits,
-        vec![(0, 7, busy), (0, 8, quiet)],
-        Duration::MAX,
-    );
+    let mut bench = Bench::open_layout(layout, &splits, vec![(0, 7, busy), (0, 8, quiet)]);
     bench.install(installed);
     bench
         .until(|bench| gate.entered() && quiet_log.counts().0 == 1 && bench.jobs.split.len() == 1)

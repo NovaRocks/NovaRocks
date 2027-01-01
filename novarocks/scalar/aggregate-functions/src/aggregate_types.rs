@@ -784,7 +784,7 @@ fn aggregate_type_recipes_core<'a>(
                 _ => existing(),
             },
         ),
-        "any_value" | novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_NAME => {
+        "any_value" | "arbitrary" | novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_NAME => {
             (existing(), existing())
         }
         "listagg" => (

@@ -225,7 +225,7 @@ fn control_signatures_keep_widening_and_exact_common_targets() {
     for (name, types, expected) in [
         ("coalesce", vec![Int8, Int64], Int64),
         ("if", vec![Boolean, Int8, Int64], Int64),
-        ("ifnull", vec![Int8, Float64], Float64),
+        ("coalesce", vec![Int8, Float64], Float64),
         ("coalesce", vec![Int64, Int64, Int64], Int64),
     ] {
         let args = types
