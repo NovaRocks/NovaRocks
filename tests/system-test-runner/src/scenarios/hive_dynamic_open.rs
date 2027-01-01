@@ -42,8 +42,16 @@ use std::{
 
 const BUILD: &str = QueryLifecycleFaultKind::MembershipHold.as_str();
 const SPLIT: &str = QueryLifecycleFaultKind::SplitConsumptionHold.as_str();
-const QUERY: &str = "SELECT p.amount FROM shop.sales.items p \
-    JOIN (VALUES (DATE '2026-01-01'), (DATE '2026-01-03')) b(ds) ON p.ds = b.ds";
+// Populate the build on all three workers. An empty inner build may
+// retire its Task before the remote handoffs reach the designated FE
+// publisher (ADR-0415). Only day 1 matches the two probe partitions.
+const QUERY: &str = "SELECT p.amount FROM shop.sales.items p JOIN (VALUES
+    (DATE '2026-01-01'), (DATE '2026-01-03'), (DATE '2026-01-04'),
+    (DATE '2026-01-05'), (DATE '2026-01-06'), (DATE '2026-01-07'),
+    (DATE '2026-01-08'), (DATE '2026-01-09'), (DATE '2026-01-10'),
+    (DATE '2026-01-11'), (DATE '2026-01-12'), (DATE '2026-01-13'),
+    (DATE '2026-01-14'), (DATE '2026-01-15'), (DATE '2026-01-16')
+    ) b(ds) ON p.ds = b.ds";
 const DAYS: [&str; 2] = ["ds=2026-01-01", "ds=2026-01-02"];
 const PER_DAY: usize = 3;
 
@@ -323,6 +331,34 @@ fn trial(
         "unexpected GET set {gets:?}, expected {expect:?}"
     );
     let requests = fixture.storage.request_log();
+    // Only a ready initial wait can cut the original metadata batch here.
+    let days = if when == Timing::BeforeList {
+        1
+    } else {
+        DAYS.len()
+    };
+    let details = format!("details {}", DAYS[..days].join(","));
+    ensure!(
+        fixture
+            .observed()
+            .iter()
+            .filter(|op| op.starts_with("details "))
+            .eq([&details]),
+        "unexpected partition metadata requests: {:?}",
+        fixture.observed()
+    );
+    let lists = requests[first..]
+        .iter()
+        .filter(|r| {
+            r.method == "GET"
+                && r.path == "/current"
+                && r.credential_key_id.as_deref() == Some(READERS[0])
+        })
+        .count();
+    ensure!(
+        lists == days,
+        "expected {days} partition listings, saw {lists}"
+    );
     for file in &expect {
         ensure!(
             requests[first..].iter().any(|r| r.path.ends_with(file)
