@@ -103,13 +103,13 @@ fn discovery_input() -> Result<(Fixture, &'static str)> {
     let input = FIXTURE_MANIFEST_INPUT.read()?;
     let manifest: Value = serde_json::from_slice(&fs::read(&input)?)?;
     let (stage, column) = match manifest["last_stage"].as_str() {
-        Some("compacted") => ("compacted","old_name"),
-        Some("schema") => ("schema","name"),
+        Some("compacted") => ("compacted", "old_name"),
+        Some("schema") => ("schema", "name"),
         _ => bail!("Paimon discovery requires a compacted or schema publication"),
     };
-    let fixture = load_fixture(Path::new(&input),stage)?;
+    let fixture = load_fixture(Path::new(&input), stage)?;
     verify_fixture(&fixture.root)?;
-    Ok((fixture,column))
+    Ok((fixture, column))
 }
 
 impl Scenario for PaimonCatalogDiscovery {
@@ -123,29 +123,54 @@ impl Scenario for PaimonCatalogDiscovery {
             .with_heavy(PREPARED_DATASET)
             .with_environment(&SHARED_PAIMON_INPUTS)
     }
-    fn name(&self) -> &'static str {"connector/paimon-catalog-discovery"}
-    fn is_explicit_stage(&self) -> bool {true}
-    fn launch_config(&self, root:&Path) -> Result<ScenarioLaunchConfig> {
-        paimon_launch_config(root,"paimon_catalog",&discovery_input()?.0,None)
+    fn name(&self) -> &'static str {
+        "connector/paimon-catalog-discovery"
     }
-    fn run(&self, context:&mut ScenarioContext) -> Result<()> {
+    fn is_explicit_stage(&self) -> bool {
+        true
+    }
+    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
+        paimon_launch_config(root, "paimon_catalog", &discovery_input()?.0, None)
+    }
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let (_, column) = discovery_input()?;
-        let mut session = connect(context,"open Paimon discovery session")?;
-        for (sql,expected) in [("SHOW SCHEMAS FROM paimon_catalog","fixture"),
-            ("SHOW TABLES FROM paimon_catalog.fixture","append_rename")] {
+        let mut session = connect(context, "open Paimon discovery session")?;
+        for (sql, expected) in [
+            ("SHOW SCHEMAS FROM paimon_catalog", "fixture"),
+            ("SHOW TABLES FROM paimon_catalog.fixture", "append_rename"),
+        ] {
             let rows = session.execute(sql)?.rows;
-            ensure!(rows.iter().any(|row| matches!(row.first(),Some(TrinoValue::Text(name)) if name == expected)),
-                "missing expected Paimon metadata in {sql}");
+            ensure!(
+                rows.iter().any(
+                    |row| matches!(row.first(),Some(TrinoValue::Text(name)) if name == expected)
+                ),
+                "missing expected Paimon metadata in {sql}"
+            );
         }
-        let rows = session.execute("DESCRIBE paimon_catalog.fixture.append_rename")?.rows;
-        let names = rows.iter().map(|row|match row.first() {
-            Some(TrinoValue::Text(name)) => Ok(name.as_str()),
-            _ => bail!("DESCRIBE has no column name"),
-        }).collect::<Result<Vec<_>>>()?;
-        ensure!(names == ["id",column], "wrong Paimon field order or rename");
-        expect_error_any(session.execute("SELECT id FROM paimon_catalog.fixture.append_rename"),
-            &["suspended","no distributed read capability","no active read binding"], "Paimon data scan before reader admission")
+        let rows = session
+            .execute("DESCRIBE paimon_catalog.fixture.append_rename")?
+            .rows;
+        let names = rows
+            .iter()
+            .map(|row| match row.first() {
+                Some(TrinoValue::Text(name)) => Ok(name.as_str()),
+                _ => bail!("DESCRIBE has no column name"),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            names == ["id", column],
+            "wrong Paimon field order or rename"
+        );
+        expect_error_any(
+            session.execute("SELECT id FROM paimon_catalog.fixture.append_rename"),
+            &[
+                "suspended",
+                "no distributed read capability",
+                "no active read binding",
+            ],
+            "Paimon data scan before reader admission",
+        )
     }
 }
 
@@ -1309,8 +1334,14 @@ pub(super) fn dormant_paimon_catalog(
             ("s3.region".into(), region.into()),
             ("fs.s3.enabled".into(), "true".into()),
             ("s3.path-style-access".into(), "true".into()),
-            ("s3.aws-access-key".into(), format!("${{ENV:{access_key_env}}}")),
-            ("s3.aws-secret-key".into(), format!("${{ENV:{secret_key_env}}}")),
+            (
+                "s3.aws-access-key".into(),
+                format!("${{ENV:{access_key_env}}}"),
+            ),
+            (
+                "s3.aws-secret-key".into(),
+                format!("${{ENV:{secret_key_env}}}"),
+            ),
         ]),
         extension: None,
         trino_compatible: false,
@@ -1384,7 +1415,7 @@ fn load_fixture(path: &Path, expected_stage: &str) -> Result<Fixture> {
         .with_context(|| format!("decode Paimon fixture manifest {}", path.display()))?;
     ensure!(
         value.get("fixture_kind").and_then(Value::as_str) == Some(FIXTURE_KIND)
-        && value.get("publication_version").and_then(Value::as_u64) == Some(2),
+            && value.get("publication_version").and_then(Value::as_u64) == Some(2),
         "{} is not a Paimon publication v2",
         path.display()
     );
