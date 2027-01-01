@@ -450,6 +450,11 @@
 | [`dynamic-filtering.wait-timeout`](connector-keys.md#dynamic-filteringwait-timeout) | coordinator, worker | supported |
 | [`experimental.join-pushdown.automatic.max-join-to-tables-ratio`](connector-keys.md#experimentaljoin-pushdownautomaticmax-join-to-tables-ratio) | coordinator, worker | supported |
 | [`experimental.join-pushdown.automatic.max-table-size`](connector-keys.md#experimentaljoin-pushdownautomaticmax-table-size) | coordinator, worker | supported |
+| [`fs.cache.enabled`](connector-keys.md#paimon-的-fscacheenabled) | coordinator, worker | supported |
+| [`fs.s3.enabled`](connector-keys.md#paimon-的-fss3enabled) | coordinator, worker | supported |
+| [`hive.metastore.thrift.catalog-name`](connector-keys.md#paimon-的-hivemetastorethriftcatalog-name) | coordinator, worker | supported |
+| [`hive.metastore.uri`](connector-keys.md#paimon-的-hivemetastoreuri) | coordinator, worker | supported |
+| [`hive.metastore.username`](connector-keys.md#paimon-的-hivemetastoreusername) | coordinator, worker | supported |
 | [`insert.non-transactional-insert.enabled`](connector-keys.md#insertnon-transactional-insertenabled) | coordinator, worker | supported |
 | [`jdbc-types-mapped-to-varchar`](connector-keys.md#jdbc-types-mapped-to-varchar) | coordinator, worker | supported |
 | [`join-pushdown.enabled`](connector-keys.md#join-pushdownenabled) | coordinator, worker | supported |
@@ -466,6 +471,11 @@
 | [`paimon.catalog.type`](connector-keys.md#paimoncatalogtype) | coordinator, worker | required |
 | [`password-credential-name`](connector-keys.md#password-credential-name) | coordinator, worker | supported |
 | [`query.comment-format`](connector-keys.md#querycomment-format) | coordinator, worker | supported |
+| [`s3.aws-access-key`](connector-keys.md#paimon-的-s3aws-access-key) | coordinator, worker | supported |
+| [`s3.aws-secret-key`](connector-keys.md#paimon-的-s3aws-secret-key) | coordinator, worker | supported |
+| [`s3.endpoint`](connector-keys.md#paimon-的-s3endpoint) | coordinator, worker | supported |
+| [`s3.path-style-access`](connector-keys.md#paimon-的-s3path-style-access) | coordinator, worker | supported |
+| [`s3.region`](connector-keys.md#paimon-的-s3region) | coordinator, worker | supported |
 | [`statistics.enabled`](connector-keys.md#statisticsenabled) | coordinator, worker | supported |
 | [`topn-pushdown.enabled`](connector-keys.md#topn-pushdownenabled) | coordinator, worker | supported |
 | [`unsupported-type-handling`](connector-keys.md#unsupported-type-handling) | coordinator, worker | supported |
