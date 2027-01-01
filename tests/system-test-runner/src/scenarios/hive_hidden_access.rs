@@ -68,8 +68,8 @@ impl Checks<'_> {
 
     fn files(&mut self, actor: &TrinoClient) -> Result<()> {
         let f = self.fixture;
-        f.put_amounts("files/first", &[5, 10])?;
-        f.put_amounts("files/second", &[20])?;
+        f.put_amounts_in("warehouse", "files/first", &[5, 10])?;
+        f.put_amounts_in("warehouse", "files/second", &[20])?;
         f.storage.set_last_modified_for_test(
             "warehouse",
             "files/first",
@@ -179,8 +179,8 @@ impl Checks<'_> {
         self.expect(actor,r#"SELECT "$path","$file_size",count(*),sum(amount) FROM shop.sales.items GROUP BY 1,2 ORDER BY 1"#,
             &[json!([FIRST,a,4,30]),json!([SECOND,b,1,20])])?;
 
-        f.put_amounts("padded/file", &[7])?;
-        f.put_amounts("plain/file", &[70])?;
+        f.put_amounts_in("warehouse", "padded/file", &[7])?;
+        f.put_amounts_in("warehouse", "plain/file", &[70])?;
         f.install(vec![
             table(DATA, KEYS, false),
             names(&["p=007", "p=7"]),
