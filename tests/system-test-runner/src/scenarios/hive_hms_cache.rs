@@ -4,7 +4,8 @@
 //! same endpoint and names, but the two partitions can expose different data.
 use super::{
     connector::require_three_backends,
-    hive_scan_fixture::{Fixture, Reply, declaration, details, field, header, names, part, table},
+    hive_iceberg_fixture::{Entry, database, declaration, lookup},
+    hive_scan_fixture::{Fixture, Reply, details, names, part, table},
     show_metadata_type_signatures::query,
 };
 use crate::{
@@ -25,17 +26,15 @@ const PARTITIONS: &[&str] = &["names", "details p=007,p=7"];
 fn definition() -> Reply {
     table(&[("amount", "bigint")], &[("p", "int")], false)
 }
-fn absent() -> Reply {
-    Reply {
-        answer: [
-            header("get_table_req", 2, 2),
-            vec![12, 0, 2],
-            field(1, "absent"),
-            vec![0, 0],
-        ]
-        .concat(),
-        ..definition()
-    }
+fn absent() -> Vec<Reply> {
+    let user = definition().user;
+    vec![
+        Reply {
+            tag: "table".into(),
+            ..lookup(user, "items", Entry::Absent)
+        },
+        database(user, "@east#sales"),
+    ]
 }
 fn available(first: &str) -> Vec<Reply> {
     let both = ["p=007", "p=7"];
@@ -206,9 +205,9 @@ impl Scenario for HiveHmsCache {
             read(
                 &reader,
                 "negative",
-                vec![absent()],
+                absent(),
                 json!("TABLE_NOT_FOUND"),
-                &["table"],
+                &["table", "database"],
             )?;
             read(
                 &reader,
@@ -220,9 +219,9 @@ impl Scenario for HiveHmsCache {
             read(
                 &reader,
                 "retry_missing",
-                vec![absent()],
+                absent(),
                 json!("TABLE_NOT_FOUND"),
-                &["table"],
+                &["table", "database"],
             )?;
             read(&reader, "retry_missing", available(after), json!(22), ALL)?;
             read(
@@ -232,7 +231,7 @@ impl Scenario for HiveHmsCache {
                     answer: vec![],
                     ..definition()
                 }],
-                json!("GENERIC_USER_ERROR"),
+                json!("REMOTE_TASK_ERROR"),
                 &["table"],
             )?;
             read(&reader, "retry_failure", available(after), json!(22), ALL)

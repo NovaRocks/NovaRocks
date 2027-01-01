@@ -413,3 +413,86 @@ async fn background_capacity_is_local_and_unloading_aborts_the_original_read() {
 }
 
 mod invalidation;
+
+#[tokio::test(start_paused = true)]
+async fn longer_refresh_intervals_never_schedule_hot_keys() {
+    let m = store(
+        1,
+        &[
+            ("hive.metastore-cache-ttl", "2s"),
+            ("hive.metastore-refresh-interval", "3s"),
+        ],
+    );
+    assert_eq!(databases(&m, &context(), "first").await, ["first"]);
+    advance(Duration::from_secs(1)).await;
+    assert_eq!(databases(&m, &context(), "unused").await, ["first"]);
+    advance(Duration::from_secs(2)).await;
+    assert_eq!(databases(&m, &context(), "next").await, ["next"]);
+    assert_eq!(finish_refreshes(&m).await, 0);
+}
+
+#[tokio::test]
+async fn partition_statistics_load_only_incomplete_names_and_respect_the_partition_switch() {
+    let names = ["p=1".to_owned(), "p=2".to_owned()];
+    let columns = ["amount".to_owned()];
+    for enabled in [true, false] {
+        let m = store(
+            1,
+            &[(
+                "hive.metastore-cache.cache-partitions",
+                if enabled { "true" } else { "false" },
+            )],
+        );
+        let first = context();
+        let initial = m
+            .read_partition_stats(
+                &first,
+                table(),
+                &columns,
+                &names[..1],
+                |wanted| async move {
+                    assert_eq!(wanted, ["p=1"]);
+                    Ok(Some(Statistics {
+                        data: BTreeMap::new(),
+                        compliant: None,
+                    }))
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(initial.data.is_empty());
+        let same = m
+            .partition_statistics(
+                &first,
+                "sales",
+                "items",
+                columns.to_vec(),
+                names[..1].to_vec(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(same, initial);
+        let next = m
+            .read_partition_stats(&context(), table(), &columns, &names, |wanted| async move {
+                if enabled {
+                    assert_eq!(wanted, ["p=2"])
+                } else {
+                    assert_eq!(wanted, ["p=1", "p=2"])
+                }
+                Ok(Some(Statistics {
+                    data: wanted
+                        .into_iter()
+                        .map(|n| (n, counts("amount", 3)))
+                        .collect(),
+                    compliant: Some(true),
+                }))
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.data.contains_key("p=1"), !enabled);
+        assert_eq!(next.data["p=2"], counts("amount", 3));
+    }
+}

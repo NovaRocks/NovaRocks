@@ -56,9 +56,38 @@ struct Filter {
 }
 impl Hash for Filter {
     fn hash<H: Hasher>(&self, h: &mut H) {
-        // A partial HMS specification may represent several compact domains.
-        // Equality above checks the full predicate even in that case.
-        (&self.table, &self.columns, &self.parts).hash(h)
+        use novarocks_connector_types::ConnectorValue as Value;
+        (&self.table, &self.columns, &self.parts).hash(h);
+        // Numeric and range filters often have exactly the same wildcard
+        // request. Mix their bounds into the hash without replacing exact
+        // TupleDomain equality with the HMS string representation.
+        for (column, domain) in self.domain.domains().into_iter().flatten() {
+            column.hash(h);
+            domain.null_allowed().hash(h);
+            for range in domain.values().ranges() {
+                for bound in [range.low(), range.high()] {
+                    std::mem::discriminant(bound).hash(h);
+                    if let Some(value) = bound.value() {
+                        value.value_type().hash(h);
+                        match value {
+                            Value::Boolean(v) => v.hash(h),
+                            Value::TinyInt(v) => v.hash(h),
+                            Value::SmallInt(v) => v.hash(h),
+                            Value::Integer(v) | Value::Date(v) => v.hash(h),
+                            Value::BigInt(v)
+                            | Value::TimestampMillis(v)
+                            | Value::TimestampMicros(v)
+                            | Value::TimestampNanos(v) => v.hash(h),
+                            Value::Real(v) => v.to_bits().hash(h),
+                            Value::Double(v) => v.to_bits().hash(h),
+                            Value::Decimal { unscaled, .. } => unscaled.hash(h),
+                            Value::Varchar(v) => v.hash(h),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
