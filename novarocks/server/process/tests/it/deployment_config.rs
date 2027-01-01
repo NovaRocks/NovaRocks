@@ -777,7 +777,12 @@ fn join_defaults_are_coordinator_settings_and_validate_at_the_source() {
 
 #[test]
 fn both_roles_validate_the_sort_planning_switches() {
-    for key in ["optimizer.skip-redundant-sort", "distributed-sort"] {
+    for key in [
+        "optimizer.skip-redundant-sort",
+        "distributed-sort",
+        "optimizer.optimize-top-n-ranking",
+        "optimizer.optimize-top-n-row-number",
+    ] {
         for role in ["fe", "be"] {
             let fixture = Directory::role(role);
             for settings in ["", "true", "FALSE"] {
@@ -794,6 +799,17 @@ fn both_roles_validate_the_sort_planning_switches() {
                 assert!(error.source.path.ends_with("config.properties"));
             }
         }
+    }
+}
+
+#[test]
+fn optimize_top_n_ranking_rejects_conflicting_spellings_on_both_roles() {
+    let canonical = "optimizer.optimize-top-n-ranking";
+    let alias = "optimizer.optimize-top-n-row-number";
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        fixture.config(role, &format!("{canonical}=true\n{alias}=false\n"));
+        fixture.refuses(role, DiagnosticKind::AliasConflict, Some(alias));
     }
 }
 

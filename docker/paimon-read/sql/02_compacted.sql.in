@@ -23,6 +23,8 @@ CALL {{CATALOG}}.sys.compact(table => '{{DATABASE}}.pk_no_stats', compact_strate
 CALL {{CATALOG}}.sys.compact(table => '{{DATABASE}}.pk_date_decimal', compact_strategy => 'full');
 CALL {{CATALOG}}.sys.compact(table => '{{DATABASE}}.pk_all_deleted', compact_strategy => 'full');
 
+CALL {{CATALOG}}.sys.compact(table => '{{DATABASE}}.orders_change', compact_strategy => 'full');
+
 SELECT concat('NR_ORACLE|compacted|pk_default|', to_json(named_struct('id', id, 'metric', metric, 'note', note)))
 FROM pk_default ORDER BY id;
 SELECT concat('NR_ORACLE|compacted|pk_sequence|', to_json(named_struct('id', id, 'seq', seq, 'value', value)))
@@ -90,3 +92,15 @@ SELECT concat('NR_ORACLE|compacted|append_rename|', to_json(named_struct('id', i
 FROM append_rename ORDER BY id;
 SELECT concat('NR_ORACLE|compacted|pk_sequence_late_lower|', to_json(named_struct('count', count(*))))
 FROM pk_sequence WHERE id = 5 AND value = 'late-lower';
+
+SELECT concat('NR_ORACLE|compacted|orders_change|', to_json(named_struct('id', id, 'amount', amount))) FROM orders_change ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|pk_first|', to_json(named_struct('id', id, 'value', value))) FROM pk_first ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|pk_partial|', to_json(named_struct('id', id, 'a', a, 'b', b))) FROM pk_partial ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|pk_history|', to_json(named_struct('id', id, 'seq', seq))) FROM pk_history ORDER BY id;
+SELECT concat('NR_ORACLE|compacted|mixed_append|', to_json(named_struct('n', count(*), 'total', sum(id), 'distinct', count(DISTINCT id)))) FROM mixed_append;
+SELECT concat('NR_ORACLE|compacted|negative_time|', to_json(named_struct('id', id,'t', coalesce(CAST(t AS STRING),'null')))) FROM negative_time ORDER BY id;
+
+SELECT concat('NR_ORACLE|compacted|orders_limit|', to_json(named_struct('order_id', order_id,
+  'amount', amount, 'dt', CAST(dt AS STRING)))) FROM orders_limit ORDER BY order_id;
+SELECT concat('NR_ORACLE|compacted|orders_wide|', to_json(named_struct('order_id', order_id,
+  'length', length(payload), 'dt', CAST(dt AS STRING)))) FROM orders_wide ORDER BY order_id;

@@ -24,7 +24,7 @@ writer 使用独立镜像与一次性容器，不向共享 Iceberg Spark 安装 
 
 按 [共享 fixture 的准备文档](../iceberg-rest/README.md) 启动 MinIO 和容器网络，再使用以下显式数据生成流程。已有服务可复用。
 
-生成器会直接检查 Parquet footer 与 Avro OCF header；运行它的 Python 环境必须安装 [requirements.txt](requirements.txt) 中固定版本的 `pyarrow` 和 `fastavro`。
+生成器会直接检查 Parquet 和 ORC footer 与 Avro OCF header；运行它的 Python 环境必须安装 [requirements.txt](requirements.txt) 中固定版本的 `pyarrow` 和 `fastavro`。
 
 ```bash
 source docker/iceberg-rest/runtime/local/env.sh
@@ -84,6 +84,9 @@ fixture 覆盖以下外部写入事实：
 - 未 compact 的多层输入与外部 full compaction 后的等价关系；
 - field ID 保持不变的 rename/reorder、nullable 增列、非键列删除，以及同一读取视图中的历史 schema 文件；
 - 首期支持的标量类型、边界值与 null 语义；
+- `orders_change` 的 S2 更新和删除应来自独立文件。压实前后只剩 (1,50)、(3,10)。`orders` 是保留重复行的独立追加表。
+- `mixed_append` 先写 Parquet，再写 ORC。检查当前文件集和实际条带数。只出现一个条带时，跨条带验证仍为 NOT_RUN。
+- `pk_first`、`pk_partial`、`pk_history` 和 `negative_time` 分别覆盖首行、部分更新、长序列与纪元前时间。开启删除向量的表还需核对 SDK Split 的实际删除关联。
 - ORC/Avro 数据文件、deletion vectors、aggregation merge、嵌套类型、TIMESTAMP_LTZ 等格式探测表，名称沿用历史配方，支持程度由读者独立验证。
 
 每个阶段都运行排序后的完整 relation SELECT，并把带 `NR_ORACLE` 前缀的 JSON 行与 `expected/*.json` 精确比较。COUNT 只用于空表和旧值零命中补充断言。Spark 同时输出 `NR_SNAPSHOT`、`NR_SCHEMA`、`NR_FILE` 和 `NR_MANIFEST` 记录；它们连同 MinIO 对象清单写入阶段产物。
@@ -93,7 +96,7 @@ fixture 覆盖以下外部写入事实：
 - `manifest.json`：版本、SHA、warehouse、最后阶段、对象规模和所有本地产物摘要；不含访问密钥；
 - `READY`：`manifest.json` 的精确 SHA-256；仅在 writer、oracle、自检和对象清单全部完成后原子发布；
 - `stages/*.json`、`logs/*.log`、`rendered/*.sql`、`objects.json`：原始阶段证据；日志和命令失败在输出到终端或写盘前按当前凭据值脱敏；
-- `formats.json`：直接从远端对象读取的 Parquet footer codec 与 Avro OCF header codec 证据；
+- `formats.json`：直接从远端对象读取的 Parquet footer codec、混合表的 ORC 条带数与行数、Avro OCF header codec 证据；
 - manifest 内的 catalog 字段保存静态仓库和角色绑定引用，不提供动态注册 SQL。
 - `base-server/` 和 `sql-runner.toml` 保存本次发布的 FE 角色输入和 SQL runner 配置。凭据值替换为 `${ENV:...}` 引用，发布 READY 前扫描产物并拒绝可见的凭据值。Paimon 读取仍处于暂停状态。
 
@@ -132,3 +135,36 @@ MinIO 端点和凭证、Compose 项目及网络。writer 容器只使用已供�
 
 `tests/test_runtime_binding.py` 验证端点校验、独立的前缀和按实际清单回收。
 Paimon SQL 和 System 产品用例的暂停状态由原生声明报告。
+
+The S1 writer retains the snapshot of `append_rename` under the main-branch
+tag `before_rename`. Every publication checks the tag against its snapshot and
+records the numeric ID, schema ID and UTC millisecond instant in
+`formats.json` under `history`. Use the schema-stage publication for
+historical queries. Rebuild older publications that lack this receipt.
+
+## Explicit Hive Metastore comparison
+
+Use the generated Hive and MinIO environment described in
+[the HMS protocol instructions](../iceberg-hive/README.md), including the
+4.0.1 service and offline build image. The helper starts an isolated service.
+Spark writes four disjoint tables. A fixture-only Hive administrator registers
+the locations using the standard Paimon class names and reads the descriptors
+back. This tests independent registration. Automatic registration by a
+production HMS writer needs separate coverage.
+
+```bash
+base=$(mktemp -d)
+args=(--env-file "$NOVA_ENV_REST_ENV_FILE" --run-dir "$base/service")
+python3 docker/paimon-read/hms_fixture.py prepare "${args[@]}"
+export NOVAROCKS_PAIMON_HMS_MANIFEST="$base/service/manifest.json"
+python3 docker/paimon-read/hms_fixture.py verify "${args[@]}"
+# Run connector/paimon-hms with the same access and secret key inputs.
+# For a separate live query, issue redirect only after capturing its input.
+# python3 docker/paimon-read/hms_fixture.py redirect "${args[@]}"
+python3 docker/paimon-read/hms_fixture.py cleanup "${args[@]}"
+```
+
+Retire the service even after failure. The owner is recorded before startup.
+Cleanup verifies the original environment, service owner and object inventory.
+The named catalog points at the Filesystem control table. Redirect installs a
+different table with matching field IDs and snapshot number without moving files.

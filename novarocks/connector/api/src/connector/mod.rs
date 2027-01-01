@@ -144,13 +144,13 @@ pub use io_admission::{
 pub use io_bytes::{ConnectorIoBytes, ConnectorIoBytesRecorder};
 pub use listing::{ConnectorListingCollector, ConnectorListingPageSize};
 pub use metadata::{
-    ConnectorDerivedView, ConnectorDropPreparation, ConnectorListNamespacesRequest,
-    ConnectorListTablesRequest, ConnectorMetadata, ConnectorMvSourceChoice,
-    ConnectorMvSourceEvidence, ConnectorMvSourceWindow, ConnectorNamespacePageRequest,
-    ConnectorNamespaceRequest, ConnectorProcedure, ConnectorReadReferenceFactsRequest,
-    ConnectorReplacementTarget, ConnectorSystemRoutine, ConnectorTableJobAdmissionRequest,
-    ConnectorTableJobKind, ConnectorTableMetadata, ConnectorTableMetadataHeader,
-    ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
+    ConnectorDerivedView, ConnectorDropPreparation, ConnectorHistorySelector,
+    ConnectorListNamespacesRequest, ConnectorListTablesRequest, ConnectorMetadata,
+    ConnectorMvSourceChoice, ConnectorMvSourceEvidence, ConnectorMvSourceWindow,
+    ConnectorNamespacePageRequest, ConnectorNamespaceRequest, ConnectorProcedure,
+    ConnectorReadReferenceFactsRequest, ConnectorReplacementTarget, ConnectorSystemRoutine,
+    ConnectorTableJobAdmissionRequest, ConnectorTableJobKind, ConnectorTableMetadata,
+    ConnectorTableMetadataHeader, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
     ConnectorTableObjectRebindRequest, ConnectorTableObjectSnapshotFuture,
     ConnectorTablePreparation, ConnectorTablePreparationFuture, ConnectorTableRequest,
     ConnectorTableResolution,

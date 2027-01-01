@@ -538,13 +538,17 @@ fn explain_json_path_edge(plan: &str) -> Result<JsonPathEdge> {
 /// The CONTRACT renderer exposes input values, expression definitions, roots and value origins.
 /// Follow these identities within each fragment before using any runtime route markers.
 #[derive(Default)]
-struct PathLineage<'a> {
+pub(super) struct PathLineage<'a> {
     references: BTreeMap<String, Vec<String>>,
     calls: BTreeMap<&'a str, &'a str>,
 }
 
 impl<'a> PathLineage<'a> {
-    fn read(body: &'a str) -> Self {
+    pub(super) fn declaration() -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+    }
+
+    pub(super) fn read(body: &'a str) -> Self {
         let mut lineage = Self::default();
         for line in body.lines().map(str::trim_start) {
             if let Some((id, definition)) = line.split_once(" = ")
@@ -565,9 +569,7 @@ impl<'a> PathLineage<'a> {
                     .map(str::to_owned)
                     .collect();
                 lineage.references.insert(id.to_owned(), references);
-                if operands.starts_with(JSON_PATH_QUERY_ID)
-                    || operands.starts_with(JSON_PATH_VALUE_ID)
-                {
+                if operands.starts_with("builtin.scalar/") {
                     lineage.calls.insert(id, operands);
                 }
             }
@@ -584,7 +586,7 @@ impl<'a> PathLineage<'a> {
         lineage
     }
 
-    fn value_originates_from_call(&self, value: &str, call: &str) -> bool {
+    pub(super) fn value_originates_from_call(&self, value: &str, call: &str) -> bool {
         self.reaches(value, |id| {
             self.calls
                 .get(id)
@@ -598,7 +600,7 @@ impl<'a> PathLineage<'a> {
             .any(|(id, line)| line.starts_with(call) && self.reaches(id, |id| id == value))
     }
 
-    fn reaches<'b>(&'b self, first: &'b str, matches: impl Fn(&str) -> bool) -> bool {
+    pub(super) fn reaches<'b>(&'b self, first: &'b str, matches: impl Fn(&str) -> bool) -> bool {
         let mut seen = BTreeSet::new();
         let mut pending = vec![first];
         while let Some(id) = pending.pop() {

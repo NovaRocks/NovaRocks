@@ -293,6 +293,7 @@ impl<'a> Reads<'a> {
                     condition,
                     using,
                     lateral,
+                    nearest,
                 } = &**join;
                 self.work
                     .extend([Step::Relation(left), Step::Relation(right)]);
@@ -307,6 +308,9 @@ impl<'a> Reads<'a> {
                     self.work.push(Step::Expression(&column.value));
                 }
                 self.expressions(lateral.iter().map(|lateral| &lateral.row_key));
+                if let Some(nearest) = nearest {
+                    self.expressions([&nearest.key, &nearest.bindings.row_key]);
+                }
             }
             Relation::Sampled(sampled) => {
                 let SampledRelation { input, filter } = &**sampled;

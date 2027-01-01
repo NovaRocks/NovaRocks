@@ -602,6 +602,30 @@ fn fold_scalar_uncached(
         fold_scalar_id(arena, child, ctx, memo, work)
     })?;
 
+    // FALSE preserves all three truth values of its sibling. Remove the
+    // identity before consumers split conjuncts, including (a AND b) OR FALSE.
+    if let ScalarNode::BooleanConnective {
+        op: crate::common::BooleanOp::Or,
+        left,
+        right,
+    } = &node
+    {
+        for (literal, other) in [(*left, *right), (*right, *left)] {
+            if matches!(
+                arena.node(literal),
+                ScalarNode::Literal(_) | ScalarNode::Constant(_)
+            ) && crate::optimizer::scalar_expr::boolean_literal_value(
+                arena,
+                literal,
+                work.control(),
+            )? == Some(false)
+                && arena.value_type(other) == &value_type
+            {
+                return Ok(other);
+            }
+        }
+    }
+
     // Re-intern with the rebuilt children, keeping this node's own type
     // metadata. `intern` may canonicalize commutative operand order, so the
     // fold step below reads the children back out of the arena.

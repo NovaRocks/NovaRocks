@@ -606,7 +606,7 @@ pub(crate) fn is_true_literal(
     Ok(boolean_literal_value(arena, expr, control)? == Some(true))
 }
 
-fn boolean_literal_value(
+pub(super) fn boolean_literal_value(
     arena: &ScalarArena,
     expr: ScalarId,
     control: &dyn novarocks_scalar_types::PureCompileControl,
