@@ -67,7 +67,7 @@ fn siblings() -> Result<(Vec<u8>, Vec<Range<usize>>)> {
     for values in [
         [ByteArray::from("Paris"), ByteArray::from("Seoul")],
         [
-            ByteArray::from(vec![42; 1024 * 1024]),
+            ByteArray::from(vec![42; 4 * 1024 * 1024]),
             ByteArray::from("old"),
         ],
     ] {
@@ -319,6 +319,25 @@ impl Scenario for HiveNestedProjection {
                     &[json!([null]), json!([null])],
                     None,
                 )?;
+            }
+            for ignore in [false, true] {
+                for (test, old, missing) in [("IS NULL", 1, 2), ("IS NOT NULL", 2, 0)] {
+                    let sql = format!(
+                        "WITH SESSION shop.parquet_ignore_statistics={ignore} SELECT count(*) FROM shop.sales.items WHERE customer {test}"
+                    );
+                    check(
+                        &sql,
+                        prior("struct<id:int>", ROW, "s3://warehouse/old"),
+                        &[json!([old])],
+                        None,
+                    )?;
+                    check(
+                        &sql,
+                        prior(city, city, "s3://warehouse/missing"),
+                        &[json!([missing])],
+                        None,
+                    )?;
+                }
             }
             cx.action("match physical leaf extents with output fields and a policy-only sibling");
             let wide = || {

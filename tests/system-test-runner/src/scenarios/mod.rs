@@ -45,6 +45,7 @@ mod hive_iceberg_hms_cutover;
 mod hive_incremental_splits;
 mod hive_metadata_queries;
 mod hive_nested_projection;
+mod hive_parquet_pruning;
 mod hive_parquet_scan;
 mod hive_partition_access;
 mod hive_partition_projection;
@@ -226,6 +227,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<hive_hms_cache::HiveHmsCache>::default());
     scenarios.push(Box::<hive_nested_projection::HiveNestedProjection>::default());
     scenarios.push(Box::<hive_temporal_files::HiveTemporalFiles>::default());
+    scenarios.push(Box::<hive_parquet_pruning::HiveParquetPruning>::default());
     scenarios.push(Box::<hive_parquet_scan::HiveParquetScan>::default());
     scenarios.push(Box::<hive_metadata_queries::MetadataQueries>::default());
     scenarios.push(Box::<hive_dynamic_open::DynamicOpen>::default());
