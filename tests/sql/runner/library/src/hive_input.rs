@@ -23,17 +23,49 @@ use novarocks_cluster_harness::hive_input::HiveInput;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug)]
 pub(crate) struct PreparedInput {
     pub receipt: HiveInput,
     pub env_file: Option<PathBuf>,
+    pub target: BTreeMap<String, String>,
 }
 
+impl std::fmt::Debug for PreparedInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedInput")
+            .field("run_id", &self.receipt.run_id)
+            .finish_non_exhaustive()
+    }
+}
 impl PreparedInput {
-    pub(crate) fn bind(config: &crate::types::RunnerConfig, launch: bool) -> Result<Self> {
+    pub(crate) fn bind(
+        config: &crate::types::RunnerConfig,
+        launch: bool,
+        target: bool,
+    ) -> Result<Self> {
         let file = std::env::var_os("NOVA_HIVE_PREPARED_INPUT")
             .context("set NOVA_HIVE_PREPARED_INPUT to the Hive producer's ready.json")?;
         let mut input = Self::load(Path::new(&file))?;
+        if target {
+            for (key, expected) in [
+                (
+                    "NOVAROCKS_ICEBERG_HMS_URI",
+                    &input.receipt.endpoints.hms_host,
+                ),
+                ("AWS_S3_ENDPOINT", &input.receipt.endpoints.s3_host),
+            ] {
+                ensure!(
+                    std::env::var(key).as_ref() == Ok(expected),
+                    "Hive input does not match {key}"
+                );
+            }
+            for key in ["AWS_S3_ACCESS_KEY_ID", "AWS_S3_SECRET_ACCESS_KEY"] {
+                let value = std::env::var(key)
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .with_context(|| format!("Missing Hive role input {key}"))?;
+                input.target.insert(key.into(), value);
+            }
+        }
         if launch {
             let env_file = config.hive_reference_env()?;
             let deployment = std::env::var_os("NOVA_ENV_REST_ENV_FILE")
@@ -70,6 +102,7 @@ impl PreparedInput {
         Ok(Self {
             receipt,
             env_file: None,
+            target: BTreeMap::new(),
         })
     }
 
@@ -87,34 +120,44 @@ impl PreparedInput {
             .insert("hive_schema".into(), self.receipt.schema.clone());
     }
 
+    pub(crate) fn properties(&self, alias: &str, side: Side) -> BTreeMap<String, String> {
+        let endpoints = &self.receipt.endpoints;
+        let (hms, s3, access, secret) = match side {
+            Side::Reference => (
+                &endpoints.hms,
+                &endpoints.s3,
+                "NOVA_TRINO_S3_ACCESS_KEY",
+                "NOVA_TRINO_S3_SECRET_KEY",
+            ),
+            Side::Target => (
+                &endpoints.hms_host,
+                &endpoints.s3_host,
+                "AWS_S3_ACCESS_KEY_ID",
+                "AWS_S3_SECRET_ACCESS_KEY",
+            ),
+        };
+        let mut properties = BTreeMap::from([
+            ("connector.name".into(), "hive".into()),
+            ("hive.metastore.uri".into(), hms.clone()),
+            ("hive.security".into(), "read-only".into()),
+            ("fs.s3.enabled".into(), "true".into()),
+            ("s3.endpoint".into(), s3.clone()),
+            ("s3.region".into(), "us-east-1".into()),
+            ("s3.path-style-access".into(), "true".into()),
+            ("s3.aws-access-key".into(), format!("${{ENV:{access}}}")),
+            ("s3.aws-secret-key".into(), format!("${{ENV:{secret}}}")),
+        ]);
+        if alias == "hive_named" {
+            properties.insert(
+                "hive.metastore.thrift.catalog-name".into(),
+                self.receipt.catalogs[alias].catalog.clone(),
+            );
+        }
+        properties
+    }
     pub(crate) fn install(&self, dir: &Path) -> Result<()> {
         for alias in CATALOGS {
-            let mut properties = BTreeMap::from([
-                ("connector.name".into(), "hive".into()),
-                (
-                    "hive.metastore.uri".into(),
-                    self.receipt.endpoints.hms.clone(),
-                ),
-                ("hive.security".into(), "read-only".into()),
-                ("fs.s3.enabled".into(), "true".into()),
-                ("s3.endpoint".into(), self.receipt.endpoints.s3.clone()),
-                ("s3.region".into(), "us-east-1".into()),
-                ("s3.path-style-access".into(), "true".into()),
-                (
-                    "s3.aws-access-key".into(),
-                    "${ENV:NOVA_TRINO_S3_ACCESS_KEY}".into(),
-                ),
-                (
-                    "s3.aws-secret-key".into(),
-                    "${ENV:NOVA_TRINO_S3_SECRET_KEY}".into(),
-                ),
-            ]);
-            if alias == "hive_named" {
-                properties.insert(
-                    "hive.metastore.thrift.catalog-name".into(),
-                    self.receipt.catalogs[alias].catalog.clone(),
-                );
-            }
+            let properties = self.properties(alias, Side::Reference);
             std::fs::write(
                 dir.join(format!("{alias}.properties")),
                 novarocks_cluster_harness::preconfigured_catalog::java_properties(&properties),
@@ -122,6 +165,11 @@ impl PreparedInput {
         }
         Ok(())
     }
+}
+
+pub(crate) enum Side {
+    Reference,
+    Target,
 }
 
 #[cfg(test)]

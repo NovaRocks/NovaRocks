@@ -11,7 +11,8 @@ use super::{
 use crate::{
     actors::trino_protocol::TrinoClient,
     scenario::{
-        Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
+        Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnv, ScenarioFeatures,
+        ScenarioLaunchConfig,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -21,6 +22,13 @@ use novarocks_cluster_harness::{
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path, sync::Mutex};
+
+const ENDPOINT: ScenarioEnv =
+    ScenarioEnv::required_value("AWS_S3_ENDPOINT", "prepared Hive MinIO endpoint");
+const ACCESS: ScenarioEnv =
+    ScenarioEnv::required_value("AWS_S3_ACCESS_KEY_ID", "prepared Hive MinIO access key");
+const SECRET: ScenarioEnv =
+    ScenarioEnv::required_value("AWS_S3_SECRET_ACCESS_KEY", "prepared Hive MinIO secret");
 
 #[derive(Default)]
 pub(super) struct Discovery(Mutex<Vec<Service>>);
@@ -36,13 +44,20 @@ impl Scenario for Discovery {
         true
     }
     fn declaration(&self) -> ScenarioDeclaration {
-        hive_hms::declaration(file!())
+        hive_hms::declaration(file!()).with_environment(&[ENDPOINT, ACCESS, SECRET])
     }
     fn bind_run_inputs(
         &self,
         inspect: &mut dyn FnMut(&str) -> Result<(String, String)>,
     ) -> Result<Value> {
         let (services, binding) = hive_hms::bind_matrix(inspect)?;
+        let endpoint = ENDPOINT.read()?;
+        ensure!(
+            services
+                .iter()
+                .all(|service| endpoint == service.prepared.endpoints.s3_host.as_str()),
+            "unexpected Hive MinIO endpoint"
+        );
         *self.0.lock().unwrap() = services;
         Ok(binding)
     }
@@ -50,6 +65,19 @@ impl Scenario for Discovery {
         let services = self.0.lock().unwrap();
         let mut launch = ScenarioLaunchConfig::default();
         let mut catalogs = vec![];
+        for (key, input) in [("HIVE_ACCESS", ACCESS), ("HIVE_SECRET", SECRET)] {
+            let value = input
+                .read()?
+                .into_string()
+                .ok()
+                .context("expected UTF-8 MinIO credentials")?;
+            for role in [
+                &mut launch.child_environment.fe,
+                &mut launch.child_environment.be,
+            ] {
+                role.insert(key.into(), value.clone());
+            }
+        }
         for (i, service) in services.iter().enumerate() {
             for named in [false, true] {
                 let input = &service.prepared;
@@ -60,6 +88,12 @@ impl Scenario for Discovery {
                         input.endpoints.hms_host.clone(),
                     ),
                     ("hive.metastore.username".into(), "hive".into()),
+                    ("fs.s3.enabled".into(), "true".into()),
+                    ("s3.region".into(), "us-east-1".into()),
+                    ("s3.endpoint".into(), input.endpoints.s3_host.clone()),
+                    ("s3.path-style-access".into(), "true".into()),
+                    ("s3.aws-access-key".into(), "${ENV:HIVE_ACCESS}".into()),
+                    ("s3.aws-secret-key".into(), "${ENV:HIVE_SECRET}".into()),
                     (
                         "hive.timestamp-precision".into(),
                         if named {
@@ -191,7 +225,15 @@ impl Scenario for Discovery {
                 ensure!(query(&override_user, &show)?.1[0][1] == default);
                 reject(&limited, &format!("SELECT * FROM {db}.refunds"))?;
                 reject(&full, &format!("DESCRIBE {db}.refunds"))?;
-                let scan = reject(&full, &format!("SELECT amount FROM {db}.flat_orders"))?;
+                let flat = format!("SELECT count(*),count(note),sum(amount) FROM {db}.flat_orders");
+                let expected = if named {
+                    json!([2, 1, 110])
+                } else {
+                    json!([3, 1, 14])
+                };
+                ensure!(query(&full, &flat)?.1 == [expected]);
+                reject(&limited, &flat)?;
+                let scan = reject(&full, &format!("SELECT amount FROM {db}.orders"))?;
                 ensure!(scan["errorName"] == "NOT_SUPPORTED", "{scan}");
                 reject(
                     &full,

@@ -24,27 +24,27 @@ use novarocks_storage_deployment::EcsStorageScopes;
 
 use super::references::{ReferenceShape, References};
 
-pub const ICEBERG_METADATA_SCOPE_FILE: &str = "s3.metadata.scope-prefixes-file";
-pub const ICEBERG_DATA_SCOPE_FILE: &str = "s3.data.scope-prefixes-file";
+pub const METADATA_SCOPE_FILE: &str = "s3.metadata.scope-prefixes-file";
+pub const DATA_SCOPE_FILE: &str = "s3.data.scope-prefixes-file";
 
 /// Freeze the two scope files for both the definition digest and local
 /// authorization. Paths are relative to the extension entry's directory.
-pub fn prepare_iceberg_ecs_scopes(
+pub fn prepare_ecs_scopes(
     extension: &Path,
     metadata_path: &str,
     data_path: &str,
 ) -> Result<EcsStorageScopes> {
-    let metadata = locate_scope(extension, ICEBERG_METADATA_SCOPE_FILE, metadata_path)?;
+    let metadata = locate_scope(extension, METADATA_SCOPE_FILE, metadata_path)?;
     let data = if metadata_path == data_path {
         metadata.clone()
     } else {
-        locate_scope(extension, ICEBERG_DATA_SCOPE_FILE, data_path)?
+        locate_scope(extension, DATA_SCOPE_FILE, data_path)?
     };
-    let metadata_scope = read_scope(extension, ICEBERG_METADATA_SCOPE_FILE, &metadata)?;
+    let metadata_scope = read_scope(extension, METADATA_SCOPE_FILE, &metadata)?;
     let data_scope = if metadata == data {
         metadata_scope.clone()
     } else {
-        read_scope(extension, ICEBERG_DATA_SCOPE_FILE, &data)?
+        read_scope(extension, DATA_SCOPE_FILE, &data)?
     };
     Ok(EcsStorageScopes {
         metadata: metadata_scope,
@@ -100,8 +100,7 @@ mod tests {
         symlink(&first_scope, &active).unwrap();
 
         let first =
-            prepare_iceberg_ecs_scopes(&extension, "scope.json", first_scope.to_str().unwrap())
-                .unwrap();
+            prepare_ecs_scopes(&extension, "scope.json", first_scope.to_str().unwrap()).unwrap();
         assert!(std::ptr::eq(
             first.metadata.prefixes(),
             first.data.prefixes()
@@ -118,7 +117,7 @@ mod tests {
 
         symlink(next_scope, &replacement).unwrap();
         fs::rename(replacement, active).unwrap();
-        let next = prepare_iceberg_ecs_scopes(&extension, "scope.json", "scope.json").unwrap();
+        let next = prepare_ecs_scopes(&extension, "scope.json", "scope.json").unwrap();
         assert_eq!(next.metadata.prefixes()[0].as_str(), "s3://lake/next/");
         assert_eq!(first.metadata.prefixes()[0].as_str(), "s3://lake/a/");
     }
@@ -131,22 +130,20 @@ mod tests {
         fs::write(&scope, br#"["private-prefix-canary"]"#).unwrap();
 
         let reference =
-            prepare_iceberg_ecs_scopes(&extension, "dir/${ENV:PRIVATE_PATH_CANARY}", "scope.json")
+            prepare_ecs_scopes(&extension, "dir/${ENV:PRIVATE_PATH_CANARY}", "scope.json")
                 .unwrap_err()
                 .to_string();
-        assert!(
-            reference.contains("literal path") && reference.contains(ICEBERG_METADATA_SCOPE_FILE)
-        );
+        assert!(reference.contains("literal path") && reference.contains(METADATA_SCOPE_FILE));
         assert!(!reference.contains("PRIVATE_PATH_CANARY"));
 
-        let invalid = prepare_iceberg_ecs_scopes(&extension, "scope.json", "scope.json")
+        let invalid = prepare_ecs_scopes(&extension, "scope.json", "scope.json")
             .unwrap_err()
             .to_string();
         assert!(invalid.contains("invalid S3 prefixes"));
         assert!(!invalid.contains("private-prefix-canary"));
 
         fs::write(&scope, b"true").unwrap();
-        let invalid = prepare_iceberg_ecs_scopes(&extension, "scope.json", "scope.json")
+        let invalid = prepare_ecs_scopes(&extension, "scope.json", "scope.json")
             .unwrap_err()
             .to_string();
         assert!(invalid.contains("UTF-8 JSON string array"));

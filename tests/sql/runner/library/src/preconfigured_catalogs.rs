@@ -157,20 +157,32 @@ pub(crate) struct FixtureCatalogs {
     coordinator: PreparedRoleCatalogDirectory,
     backend: PreparedRoleCatalogDirectory,
     environment: CrossProcessChildEnvironment,
-    catalogs: Vec<CatalogPurpose>,
+    catalogs: Vec<&'static str>,
     bindings: serde_json::Value,
 }
 
+#[derive(Default)]
+pub(crate) struct CatalogInputs<'a> {
+    pub endpoints: Option<&'a FixtureEndpoints>,
+    pub mysql: Option<&'a crate::mysql::Catalogs<'a>>,
+    pub hive: Option<&'a crate::hive_input::PreparedInput>,
+    pub paimon: Option<&'a Publication>,
+}
 impl FixtureCatalogs {
     pub fn prepare(
         purposes: BTreeSet<CatalogPurpose>,
-        endpoints: Option<&FixtureEndpoints>,
-        (mysql, paimon): (Option<&crate::mysql::Catalogs<'_>>, Option<&Publication>),
+        inputs: CatalogInputs<'_>,
         config: &RunnerConfig,
         facts: &CatalogFacts,
         datasets: &BTreeMap<String, crate::dataset_fixture::ReadyDatasetBinding>,
         launch_dir: Option<&Path>,
     ) -> Result<Self> {
+        let CatalogInputs {
+            endpoints,
+            mysql,
+            hive,
+            paimon,
+        } = inputs;
         let field = |key: &str| {
             config
                 .values
@@ -331,6 +343,24 @@ impl FixtureCatalogs {
                 }),
             );
         }
+        let mut names = purposes
+            .iter()
+            .copied()
+            .map(CatalogPurpose::name)
+            .collect::<Vec<_>>();
+        if let Some(input) = hive {
+            for name in crate::hive_input::CATALOGS {
+                entries.push(RoleCatalogFixture {
+                    name: name.into(),
+                    properties: input.properties(name, crate::hive_input::Side::Target),
+                    extension: None,
+                    trino_compatible: true,
+                });
+                facts.bind_preconfigured(name, Catalog::Other)?;
+                names.push(name);
+                bindings.insert(name.into(),serde_json::json!({"kind":"hive","run_id":input.receipt.run_id,"catalog":input.receipt.catalogs[name].catalog}));
+            }
+        }
         let source_dir = launch_dir.is_none().then(tempfile::tempdir).transpose()?;
         let directory = launch_dir
             .or_else(|| source_dir.as_ref().map(tempfile::TempDir::path))
@@ -347,6 +377,10 @@ impl FixtureCatalogs {
         let coordinator = write_role("fe-catalogs")?;
         let backend = write_role("be-catalogs")?;
         let mut environment = access.map(|access| access.environment).unwrap_or_default();
+        if let Some(input) = hive {
+            environment.fe.extend(input.target.clone());
+            environment.be.extend(input.target.clone());
+        }
         if purposes.contains(&CatalogPurpose::Paimon) {
             let publication = paimon.context("missing Paimon publication")?;
             for child in [&mut environment.fe, &mut environment.be] {
@@ -359,7 +393,7 @@ impl FixtureCatalogs {
             coordinator,
             backend,
             environment,
-            catalogs: purposes.into_iter().collect(),
+            catalogs: names,
             bindings: bindings.into(),
         })
     }
@@ -379,8 +413,7 @@ impl FixtureCatalogs {
 
     pub fn require_serving(&self, conn: &ConnectionConfig, deadline: Instant) -> Result<()> {
         let mut session = TrinoCaseSession::new_with_deadline(conn, Some(deadline))?;
-        for purpose in &self.catalogs {
-            let name = purpose.name();
+        for name in &self.catalogs {
             loop {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {

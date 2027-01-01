@@ -1,0 +1,521 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Freeze the original Hive observation once. The engine retains filters and policy
+//! expressions. Only their input columns cross this connector boundary.
+pub(crate) mod codec;
+pub(crate) mod pages;
+mod splits;
+#[cfg(test)]
+mod tests;
+use crate::{
+    columns::{Column, invalid as bad_metadata},
+    discovery::Binding,
+    role::Catalog,
+};
+use arrow_schema::{DataType, Field, Schema};
+use futures::future::BoxFuture;
+use novarocks_connector_api::connector::{
+    ConnectorAttemptContext, ConnectorMetadataMaintenanceIoGeometry, ConnectorPlanningContext,
+    ConnectorRequestContext,
+    read_stack::{adapter::*, *},
+};
+use novarocks_connector_types::{
+    ConnectorError as Error, ConnectorErrorKind as Kind, ConnectorPinnedFileSet,
+    ConnectorReadArtifactCoverage, ConnectorReadBinding, ConnectorReadChangeWindow,
+    ConnectorReadDistribution, ConnectorReadExecutionSchema, ConnectorReadInputVersion,
+    ConnectorReadProperties, ConnectorReadRelationVersion, ConnectorReadStaticFacts,
+    ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape, Constraint, PureConnectorCompileError,
+};
+use novarocks_scalar_types::ValueKind;
+use novarocks_storage_deployment::RoleStorage;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeSet, sync::Arc};
+
+type Id = [u8; 16];
+fn invalid() -> Error {
+    Error::new(Kind::InvalidRequest, "Invalid Hive read binding")
+}
+fn unsupported() -> Error {
+    Error::new(
+        Kind::Unsupported,
+        "Hive requires a current table observation",
+    )
+}
+
+pub(crate) struct Runtime {
+    pub(crate) binding: ConnectorReadBinding,
+    pub(crate) catalog: Option<Arc<Catalog>>,
+    pub(crate) listing: Option<Arc<Listing>>,
+    pub(crate) request: Option<ConnectorRequestContext>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct Key(Id, Option<usize>);
+impl ColumnHandle for Key {}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+enum PhysicalType {
+    Bigint,
+    String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FieldRead {
+    name: String,
+    ordinal: usize,
+    ty: PhysicalType,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Table {
+    id: Id,
+    directory: String,
+    columns: Vec<FieldRead>,
+    row_count: String,
+}
+impl std::fmt::Debug for Table {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HiveRead")
+            .field("id", &self.id)
+            .field("width", &self.columns.len())
+            .finish()
+    }
+}
+
+fn unavailable(reason: &'static str) -> Error {
+    Error::new(Kind::Unsupported, reason).with_public_failure_detail()
+}
+impl Table {
+    fn prepare(source: &Binding) -> Result<Self, Error> {
+        let original = &source.original;
+        if original
+            .partition_keys
+            .as_ref()
+            .is_some_and(|keys| !keys.is_empty())
+        {
+            return Err(unavailable("Partitioned Hive tables are not supported"));
+        }
+        if original
+            .parameters
+            .as_ref()
+            .and_then(|p| p.get("object_not_readable"))
+            .is_some_and(|s| !s.is_empty())
+        {
+            return Err(unavailable(
+                "HIVE_TABLE_NOT_READABLE: Hive table is not readable",
+            ));
+        }
+        let sd = original
+            .storage
+            .as_ref()
+            .ok_or_else(|| bad_metadata("Missing Hive storage descriptor"))?;
+        if sd.bucket_count.is_some_and(|n| n > 0)
+            || sd.bucket_columns.as_ref().is_some_and(|v| !v.is_empty())
+            || sd.stored_as_subdirectories == Some(true)
+        {
+            return Err(unavailable(
+                "Bucketed and skewed Hive layouts are not supported",
+            ));
+        }
+        let serde = sd.serde.as_ref().and_then(|s| s.library.as_deref());
+        if !matches!(
+            serde,
+            Some(
+                "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe"
+                    | "parquet.hive.serde.ParquetHiveSerDe"
+            )
+        ) || !matches!(
+            sd.input_format.as_deref(),
+            Some(
+                "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat"
+                    | "parquet.hive.DeprecatedParquetInputFormat"
+                    | "parquet.hive.MapredParquetInputFormat"
+            )
+        ) {
+            return Err(unavailable("Expected a Hive Parquet storage format"));
+        }
+        let directory = sd
+            .location
+            .as_ref()
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| bad_metadata("Missing Hive table location"))?
+            .clone();
+        let raw = sd
+            .columns
+            .as_deref()
+            .ok_or_else(|| bad_metadata("Missing Hive storage columns"))?;
+        let columns = raw
+            .iter()
+            .enumerate()
+            .map(|(ordinal, field)| {
+                let name = field
+                    .name
+                    .as_ref()
+                    .ok_or_else(|| bad_metadata("Missing Hive column name"))?
+                    .to_lowercase();
+                let ty = match field
+                    .hive_type
+                    .as_deref()
+                    .map(str::trim)
+                    .map(str::to_ascii_lowercase)
+                    .as_deref()
+                {
+                    Some("bigint") => PhysicalType::Bigint,
+                    Some("string") => PhysicalType::String,
+                    _ => return Err(unavailable("Unsupported Hive Parquet column type")),
+                };
+                Ok(FieldRead { name, ordinal, ty })
+            })
+            .collect::<Result<_, Error>>()?;
+        Ok(Table {
+            id: uuid::Uuid::now_v7().into_bytes(),
+            directory,
+            columns,
+            row_count: source.row_count.to_string(),
+        })
+    }
+    fn project(&self, keys: &[Assignment<Key>]) -> Result<Self, Error> {
+        let mut out = self.clone();
+        out.columns.clear();
+        if keys.len() == 1 && keys[0].column() == &Key(self.id, None) {
+            return Ok(out);
+        }
+        if keys.is_empty() {
+            return Err(invalid());
+        }
+        let by_ordinal = self
+            .columns
+            .iter()
+            .map(|c| (c.ordinal, c))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        for k in keys {
+            let Key(id, Some(ordinal)) = k.column() else {
+                return Err(invalid());
+            };
+            if id != &self.id {
+                return Err(invalid());
+            }
+            out.columns
+                .push((*by_ordinal.get(ordinal).ok_or_else(invalid)?).clone());
+        }
+        Ok(out)
+    }
+    fn keys(&self) -> Vec<Key> {
+        if self.columns.is_empty() {
+            vec![Key(self.id, None)]
+        } else {
+            self.columns
+                .iter()
+                .map(|c| Key(self.id, Some(c.ordinal)))
+                .collect()
+        }
+    }
+    fn facts(&self) -> Result<ConnectorReadStaticFacts<Key>, Error> {
+        let digest = Sha256::digest(serde_json::to_vec(self).map_err(|_| invalid())?).into();
+        ConnectorReadStaticFacts::try_new(
+            ConnectorReadInputVersion::try_new(self.id.to_vec())?,
+            digest,
+            ConnectorReadProperties::try_new(ConnectorReadDistribution::Unconstrained, vec![])?,
+            ConnectorReadArtifactCoverage::NoArtifactInputs,
+            Vec::new(),
+        )
+    }
+    fn schema(
+        &self,
+        creation: &mut ConnectorReadSchemaCreation<'_>,
+    ) -> Result<ConnectorReadPublicSchema, PureConnectorCompileError<Error>> {
+        let mut fields = creation.reserve(self.columns.len().max(1))?;
+        let mut types = creation.reserve(self.columns.len().max(1))?;
+        if self.columns.is_empty() {
+            fields.push(creation.arc(Field::new(&self.row_count, DataType::Int32, false))?);
+            types.push(novarocks_scalar_types::FunctionValueType::new(
+                DataType::Int32,
+                false,
+            ));
+        }
+
+        for c in &self.columns {
+            creation.work(1)?;
+            let kind = match c.ty {
+                PhysicalType::Bigint => ValueKind::Scalar(DataType::Int64),
+                PhysicalType::String => ValueKind::String,
+            };
+            let (ty, binding) = Column {
+                name: c.name.clone(),
+                kind,
+                comment: None,
+            }
+            .typed(creation)?;
+            fields.push(creation.arc(Field::new(&c.name, ty, true))?);
+            types.push(binding);
+        }
+        let schema = creation.arc(Schema::new(fields))?;
+        let execution = ConnectorReadExecutionSchema::try_new(
+            schema.clone(),
+            types.into_boxed_slice(),
+            creation.storage(),
+        )?;
+        let shape = ConnectorSourceSchemaShape::try_new(schema, creation.storage())?;
+        let source = ConnectorSourceSchemaFacts::try_new(
+            shape,
+            Default::default(),
+            Box::default(),
+            creation.storage(),
+        )?;
+        let storage = creation.storage();
+        let (request, work) = creation.observers();
+        ConnectorReadPublicSchema::try_new_typed_observed(
+            &execution,
+            &source,
+            storage,
+            |layout| request(layout).map_err(PureConnectorCompileError::Control),
+            |units| work(units).map_err(PureConnectorCompileError::Control),
+        )
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Split {
+    id: Id,
+    path: String,
+    size: u64,
+    start: u64,
+    length: u64,
+}
+impl std::fmt::Debug for Split {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HiveSplit")
+            .field("start", &self.start)
+            .field("length", &self.length)
+            .finish()
+    }
+}
+impl ConnectorSplit for Split {
+    fn retained_size_in_bytes(&self) -> u64 {
+        size_of::<Self>() as u64 + self.path.len() as u64
+    }
+}
+
+impl TypedConnectorReadRuntime for Runtime {
+    type Table = Table;
+    type Transaction = ();
+    type Column = Key;
+    type Execution = ();
+    type Split = Split;
+    fn binding(&self) -> &ConnectorReadBinding {
+        &self.binding
+    }
+    fn transaction(&self) {}
+}
+impl TypedConnectorReadMetadata for Runtime {
+    type PreparedSourceRead = UnsupportedPreparedSourceRead;
+    type PreparedRelation = Table;
+    fn prepare_relation<'a>(
+        &'a self,
+        _session: &'a ConnectorSession,
+        r: &'a ConnectorReadRelationPreparationRequest,
+    ) -> BoxFuture<'a, Result<Option<Table>, Error>> {
+        Box::pin(async move {
+            use ConnectorReadRelationPreparationKind as K;
+            let catalog = self.catalog.as_ref().ok_or_else(invalid)?;
+
+            if !matches!(
+                r.kind(),
+                K::Table {
+                    version: ConnectorReadRelationVersion::Current,
+                    reference: None
+                }
+            ) {
+                return Err(unsupported());
+            }
+            let original = r.original_table().ok_or_else(invalid)?;
+            original.source.validate_owner(&catalog.key)?;
+            let source = original
+                .source
+                .value::<Binding>(catalog.key.catalog_name.as_str())?;
+            if original.table.owner() != &catalog.key.catalog_name
+                || source.identity.namespace.as_ref() != r.name().schema_name()
+                || source.identity.table.as_ref() != r.name().table_name()
+            {
+                return Err(invalid());
+            }
+            Ok(Some(Table::prepare(source)?))
+        })
+    }
+    fn create_prepared_relation(
+        &self,
+        t: Table,
+    ) -> Result<Option<TypedConnectorReadOpenedRelation<Table>>, Error> {
+        Ok(Some(TypedConnectorReadOpenedRelation::new(t, None)))
+    }
+    fn get_table_handle(
+        &self,
+        _: &ConnectorSession,
+        _: &SchemaTableName,
+        _: ConnectorReadRelationVersion,
+        _: Option<&str>,
+    ) -> Result<Option<Table>, Error> {
+        Err(unsupported())
+    }
+    fn get_pinned_file_set_handle(
+        &self,
+        _: &ConnectorSession,
+        _: &SchemaTableName,
+        _: &ConnectorPinnedFileSet,
+    ) -> Result<Option<Table>, Error> {
+        Err(unsupported())
+    }
+    fn get_column_bindings(
+        &self,
+        _: &ConnectorSession,
+        t: &Table,
+    ) -> Result<Vec<TypedConnectorReadColumnBinding<Key>>, Error> {
+        let mut cols: Vec<_> = t
+            .columns
+            .iter()
+            .map(|c| {
+                TypedConnectorReadColumnBinding::new(&c.name, Key(t.id, Some(c.ordinal)), false)
+            })
+            .collect();
+        cols.push(TypedConnectorReadColumnBinding::new(
+            &t.row_count,
+            Key(t.id, None),
+            true,
+        ));
+        Ok(cols)
+    }
+    fn final_static_facts(
+        &self,
+        _: &ConnectorSession,
+        t: &Table,
+    ) -> Result<ConnectorReadStaticFacts<Key>, Error> {
+        t.facts()
+    }
+    fn read_public_schema(
+        &self,
+        _: &ConnectorSession,
+        t: &Table,
+        keys: &[&Key],
+        creation: &mut ConnectorReadSchemaCreation<'_>,
+    ) -> Result<ConnectorReadPublicSchema, PureConnectorCompileError<Error>> {
+        if t.keys().iter().ne(keys.iter().copied()) {
+            return Err(invalid().into());
+        }
+        t.schema(creation)
+    }
+    fn apply_filter(
+        &self,
+        _: &ConnectorSession,
+        _: &Table,
+        _: &Constraint<Key>,
+    ) -> TypedConnectorReadFilterResult<Table, Key> {
+        Ok(None)
+    }
+    fn apply_limit(
+        &self,
+        _: &ConnectorSession,
+        _: &Table,
+        _: u64,
+    ) -> Result<Option<TypedConnectorReadLimitApplication<Table>>, Error> {
+        Ok(None)
+    }
+    fn apply_projection(
+        &self,
+        _: &ConnectorSession,
+        t: &Table,
+        keys: &[Assignment<Key>],
+    ) -> Result<Option<Table>, Error> {
+        Ok(Some(t.project(keys)?))
+    }
+    fn get_system_table_plan(
+        &self,
+        _: &ConnectorSession,
+        _: &SchemaTableName,
+    ) -> Result<Option<TypedConnectorReadSystemTablePlan<Table>>, Error> {
+        Ok(None)
+    }
+    fn get_change_window_plan(
+        &self,
+        _: &ConnectorSession,
+        _: &SchemaTableName,
+        _: ConnectorReadChangeWindow,
+    ) -> Result<Option<Table>, Error> {
+        Err(unsupported())
+    }
+}
+
+pub(crate) struct Listing {
+    pub(crate) storage: Arc<RoleStorage>,
+    pub(crate) runtime: tokio::runtime::Handle,
+}
+
+#[derive(Clone)]
+pub(crate) struct Planning(
+    pub(crate) Arc<ReadRuntimeAdapter<Runtime>>,
+    pub(crate) Arc<Listing>,
+);
+impl ConnectorReadAttemptAccessSealer for Planning {
+    fn seal(
+        &self,
+        frozen: &ConnectorReadTableHandle,
+        mint: ConnectorReadAttemptAccessMint,
+    ) -> Result<ConnectorReadAttemptAccessSource, Error> {
+        self.0.table(frozen)?;
+        Ok(mint.seal(Arc::new(self.clone())))
+    }
+}
+impl ConnectorReadAttemptAccessReacquirer for Planning {
+    fn for_attempt<'a>(
+        &'a self,
+        attempt: &'a ConnectorAttemptContext,
+    ) -> BoxFuture<'a, Result<ConnectorReadAttemptRuntime, Error>> {
+        Box::pin(async move {
+            let runtime = Runtime {
+                binding: self.0.binding().clone(),
+                catalog: None,
+                listing: Some(self.1.clone()),
+                request: Some(attempt.request().clone()),
+            };
+            Ok(ConnectorReadAttemptRuntime::new(Arc::new(
+                ReadRuntimeAdapter::new(Arc::new(runtime)),
+            )))
+        })
+    }
+}
+impl ConnectorReadRequestControlFactory for Planning {
+    fn for_planning(
+        &self,
+        _: &ConnectorPlanningContext,
+    ) -> Result<ConnectorReadRequestControl, Error> {
+        Ok(
+            ConnectorReadRequestControl::connector_reacquire_attempt_access(
+                self.0.clone(),
+                self.0.clone(),
+                Arc::new(self.clone()),
+            ),
+        )
+    }
+    // Preparing the read references only the original local metadata. An attempt
+    // acquires its own request context before listing any files.
+    fn visit_planning_dependencies(
+        &self,
+        visit: &mut dyn FnMut(&novarocks_resource_api::SharedDependency) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        visit(&novarocks_resource_api::SharedDependency::LocalHost)
+    }
+    fn planning_io_geometry(&self) -> Result<ConnectorMetadataMaintenanceIoGeometry, Error> {
+        read_io_geometry()
+    }
+}
+pub fn read_io_geometry() -> Result<ConnectorMetadataMaintenanceIoGeometry, Error> {
+    let bytes = std::num::NonZeroU64::new(size_of::<Table>() as u64).ok_or_else(invalid)?;
+    Ok(ConnectorMetadataMaintenanceIoGeometry::new(
+        std::num::NonZeroUsize::MIN,
+        bytes,
+        bytes,
+    ))
+}

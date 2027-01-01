@@ -5172,7 +5172,10 @@ name = "novarocks-hive"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arrow-array",
  "arrow-schema",
+ "async-stream",
+ "bytes",
  "futures",
  "novarocks-access-control",
  "novarocks-access-control-rules",
@@ -5181,9 +5184,17 @@ dependencies = [
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-failure-types",
+ "novarocks-fs",
  "novarocks-hive-metastore",
  "novarocks-resource-api",
  "novarocks-scalar-types",
+ "novarocks-storage-deployment",
+ "parquet",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
  "uuid",
 ]
 

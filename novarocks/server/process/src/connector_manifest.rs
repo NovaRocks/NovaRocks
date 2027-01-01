@@ -155,10 +155,15 @@ const CONNECTOR_BUILDERS: &[ConnectorBuilderDefinition] = &[
         connector_name: novarocks_hive::CONNECTOR_NAME,
         control: Some(build_hive_control_factory),
         execution: Some(build_hive_execution_factory),
-        pure: None,
+        pure: Some(PureProgramEntry {
+            build: hive_pure_program,
+            read: true,
+            write: false,
+            write_layout: false,
+        }),
         metadata_io_geometry: None,
         write_io_geometry: None,
-        read_io_geometry: None,
+        read_io_geometry: Some(novarocks_hive::read_io_geometry),
         staged_create_source_bytes: None,
     },
     ConnectorBuilderDefinition {
@@ -569,11 +574,18 @@ fn build_iceberg_execution_factory(
 fn iceberg_execution_reader_options(
     config: &NovaRocksConfig,
 ) -> novarocks_iceberg::typed_read::page_source_provider::IcebergPageSourceProviderOptions {
-    let mut options = novarocks_iceberg::typed_read::page_source_provider::IcebergPageSourceProviderOptions::default();
-    options.reader_options.coalesce_reads = config.runtime.io_coalesce_read_enable;
-    options.reader_options.coalesce_max_bytes = config.runtime.io_coalesce_read_max_buffer_size;
-    options.reader_options.coalesce_max_gap = config.runtime.io_coalesce_read_max_distance_size;
-    options
+    novarocks_iceberg::typed_read::page_source_provider::IcebergPageSourceProviderOptions {
+        reader_options: file_reader_options(config),
+    }
+}
+
+fn file_reader_options(config: &NovaRocksConfig) -> novarocks_fs::FileReaderOptions {
+    novarocks_fs::FileReaderOptions {
+        coalesce_reads: config.runtime.io_coalesce_read_enable,
+        coalesce_max_bytes: config.runtime.io_coalesce_read_max_buffer_size,
+        coalesce_max_gap: config.runtime.io_coalesce_read_max_distance_size,
+        ..Default::default()
+    }
 }
 
 fn iceberg_pure_program(
@@ -607,16 +619,36 @@ fn mysql_pure_program(
     )
 }
 
+fn hive_pure_program(
+    connector: ConnectorName,
+) -> PureConnectorProgramDefinition<ConnectorCodecError> {
+    PureConnectorProgramDefinition::new(
+        connector,
+        Some(Arc::new(novarocks_hive::ReadCompiler)),
+        None,
+    )
+}
+
 fn hive_factory(
     input: &ConnectorFactoryInput<'_>,
-    coordinator: bool,
+    scan_io: Option<&ScanIoServices>,
 ) -> anyhow::Result<novarocks_hive::role::Factory> {
-    let mut factory = novarocks_hive::role::Factory::default();
+    let mut factory = novarocks_hive::role::Factory {
+        listing_runtime: scan_io.is_none().then(|| input.runtime.clone()),
+        reader_options: file_reader_options(input.config),
+        range_service: scan_io.map(ScanIoServices::range_service),
+        ..Default::default()
+    };
+    let mut filesystem = input.filesystem.clone();
+    if let Some(io) = scan_io {
+        filesystem = filesystem.with_file_io(io.file_runtime(), io.file_io_spawner());
+    }
     if let Some(PreparedCatalogDeployment::Static(entries)) = &input.config.prepared_catalogs {
         for entry in entries.values() {
             let PreparedRoleCatalog::Hive {
                 handle,
                 configuration,
+                storage,
             } = entry
             else {
                 continue;
@@ -624,7 +656,13 @@ fn hive_factory(
             factory
                 .catalogs
                 .insert(handle.clone(), configuration.clone());
-            if coordinator {
+            if let Some(storage) = storage {
+                factory.storage.insert(
+                    handle.clone(),
+                    Arc::new(storage.bind_reads(handle.clone(), filesystem.clone())?),
+                );
+            }
+            if scan_io.is_none() {
                 factory.policies.insert(
                     handle.clone(),
                     input
@@ -642,13 +680,13 @@ fn hive_factory(
 fn build_hive_control_factory(
     input: &ConnectorFactoryInput<'_>,
 ) -> anyhow::Result<Arc<dyn ConnectorControlRoleBindingFactory>> {
-    Ok(Arc::new(hive_factory(input, true)?))
+    Ok(Arc::new(hive_factory(input, None)?))
 }
 fn build_hive_execution_factory(
     input: &ConnectorFactoryInput<'_>,
-    _scan_io: &ScanIoServices,
+    scan_io: &ScanIoServices,
 ) -> anyhow::Result<Arc<dyn ConnectorExecutionRoleBindingFactory>> {
-    Ok(Arc::new(hive_factory(input, false)?))
+    Ok(Arc::new(hive_factory(input, Some(scan_io))?))
 }
 
 pub(crate) fn mysql_factory(config: &NovaRocksConfig) -> novarocks_mysql::role::Factory {

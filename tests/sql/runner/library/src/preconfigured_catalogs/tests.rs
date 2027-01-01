@@ -44,8 +44,10 @@ fn hms_preconfiguration_writes_the_trino_catalog_type_for_both_roles() {
     let endpoints = FixtureEndpoints::from_runner_config(&config).unwrap();
     let catalogs = FixtureCatalogs::prepare(
         BTreeSet::from([CatalogPurpose::Hms]),
-        Some(&endpoints),
-        (None, None),
+        CatalogInputs {
+            endpoints: Some(&endpoints),
+            ..Default::default()
+        },
         &config,
         &CatalogFacts::default(),
         &BTreeMap::new(),
@@ -136,8 +138,10 @@ fn mysql_only_batch_installs_the_host_endpoint_in_both_roles_without_storage() {
     };
     let catalogs = FixtureCatalogs::prepare(
         BTreeSet::from([CatalogPurpose::MySql]),
-        None,
-        (Some(&mysql), None),
+        CatalogInputs {
+            mysql: Some(&mysql),
+            ..Default::default()
+        },
         &RunnerConfig::default(),
         &CatalogFacts::default(),
         &BTreeMap::new(),
@@ -189,8 +193,10 @@ catalogs=["paimon","ice_rest"]
     };
     let catalogs = FixtureCatalogs::prepare(
         BTreeSet::from([CatalogPurpose::Paimon]),
-        None,
-        (None, Some(&p)),
+        CatalogInputs {
+            paimon: Some(&p),
+            ..Default::default()
+        },
         &RunnerConfig::default(),
         &CatalogFacts::default(),
         &BTreeMap::new(),
@@ -201,4 +207,45 @@ catalogs=["paimon","ice_rest"]
     assert_eq!(roles.catalogs.len(), 2);
     assert_eq!(env.fe["PAIMON_ACCESS"], env.be["PAIMON_ACCESS"]);
     assert!(!catalogs.evidence().to_string().contains("example-secret"));
+}
+
+#[test]
+fn hive_roles_bind_host_endpoints_and_keep_credentials_out_of_catalogs() {
+    let mut hive = crate::hive_input::tests::prepared();
+    hive.target
+        .insert("AWS_S3_SECRET_ACCESS_KEY".into(), "private-canary".into());
+    let catalogs = FixtureCatalogs::prepare(
+        BTreeSet::new(),
+        CatalogInputs {
+            hive: Some(&hive),
+            ..Default::default()
+        },
+        &RunnerConfig::default(),
+        &CatalogFacts::default(),
+        &BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    let (overlay, env) = catalogs.launch_inputs();
+    assert!(!format!("{hive:?}{env:?}").contains("private-canary"));
+    assert!(!catalogs.evidence().to_string().contains("private-canary"));
+    assert_eq!(env.fe, hive.target);
+    assert_eq!(env.be, hive.target);
+    let [(RoleTarget::Fe, fe), (RoleTarget::AllBe, be)] = overlay.catalogs.as_slice() else {
+        panic!("expected both Hive roles")
+    };
+    for root in [fe, be] {
+        for alias in crate::hive_input::CATALOGS {
+            let contents =
+                fs::read_to_string(root.join(format!("catalog/{alias}.properties"))).unwrap();
+            assert!(contents.contains(r"hive.metastore.uri=thrift\://localhost\:28005"));
+            assert!(contents.contains(r"s3.endpoint=http\://localhost\:28004"));
+            assert_eq!(
+                contents.contains("hive.metastore.thrift.catalog-name"),
+                alias == "hive_named"
+            );
+            assert!(contents.contains("AWS_S3_SECRET_ACCESS_KEY"));
+            assert!(!contents.contains("private-canary"));
+        }
+    }
 }

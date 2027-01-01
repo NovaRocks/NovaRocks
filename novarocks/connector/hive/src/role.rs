@@ -2,22 +2,32 @@
 
 //! Exact local installation. Only a coordinator owns HMS clients and policies.
 // Design: ADR-0484 (docs/adr/ADR-0484-bind-hive-discovery-to-the-installed-catalog.md)
-use crate::{CONNECTOR_NAME, properties::Config};
+use crate::{
+    CONNECTOR_NAME,
+    properties::Config,
+    read::{Listing, Planning, Runtime, codec::Codec, pages},
+};
 use futures::future::BoxFuture;
 use novarocks_access_control::ConnectorAccessControl;
+use novarocks_connector_api::connector::read_stack::adapter::{
+    PageSourceProviderFactoryAdapter, ReadRuntimeAdapter,
+};
 use novarocks_connector_api::connector::*;
+use novarocks_connector_types::ConnectorReadBinding;
 use novarocks_connector_types::{
     CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogProperties,
     ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorName,
     ConnectorScanHandle, ConnectorTableHandle, LocalConnectorBinding, LocalConnectorBindingEpoch,
     LocalConnectorBindingKey,
 };
+use novarocks_fs::FileRangeService;
 use novarocks_hive_metastore::Client;
+use novarocks_storage_deployment::RoleStorage;
 use std::{collections::BTreeMap, sync::Arc};
 fn unsupported() -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::Unsupported,
-        "Hive table scans are not supported",
+        "Hive requires typed connector reads",
     )
 }
 impl ConnectorScanPlanning for Catalog {
@@ -64,6 +74,10 @@ pub(crate) struct Catalog {
 
 #[derive(Clone, Default)]
 pub struct Factory {
+    pub storage: BTreeMap<CatalogHandle, Arc<RoleStorage>>,
+    pub listing_runtime: Option<tokio::runtime::Handle>,
+    pub reader_options: novarocks_fs::FileReaderOptions,
+    pub range_service: Option<Arc<FileRangeService>>,
     pub catalogs: BTreeMap<CatalogHandle, Arc<Config>>,
     pub policies: BTreeMap<CatalogHandle, Arc<dyn ConnectorAccessControl>>,
 }
@@ -90,7 +104,33 @@ impl ConnectorExecutionRoleBindingFactory for Factory {
         p: &NormalizedCatalogProperties,
     ) -> Result<ConnectorExecutionRoleBinding, ConnectorMaterializationError> {
         self.config(p.as_catalog_properties())?;
-        ConnectorExecutionRoleBinding::try_new(p.clone(), None, None).map_err(Into::into)
+        let handle = p.as_catalog_properties().handle();
+        let read = if let Some(storage) = self.storage.get(handle) {
+            let adapter = ReadRuntimeAdapter::new(Arc::new(Runtime {
+                binding: ConnectorReadBinding::new(handle.clone(), connector_name()),
+                catalog: None,
+                listing: None,
+                request: None,
+            }));
+            let service = self
+                .range_service
+                .clone()
+                .ok_or_else(|| invalid_definition("Missing Hive scan I/O service"))?;
+            Some(ConnectorExecutionReadBinding::new(
+                Arc::new(PageSourceProviderFactoryAdapter::new(
+                    adapter.clone(),
+                    Arc::new(pages::Factory {
+                        options: self.reader_options,
+                        storage: storage.clone(),
+                        service,
+                    }),
+                )),
+                Arc::new(Codec(adapter)),
+            ))
+        } else {
+            None
+        };
+        ConnectorExecutionRoleBinding::try_new(p.clone(), read, None).map_err(Into::into)
     }
 }
 impl ConnectorControlRoleBindingFactory for Factory {
@@ -144,6 +184,32 @@ impl ConnectorCatalogControlFactory for Factory {
                     .clone()
                     .ok_or_else(|| invalid_definition("Missing Hive metastore client"))?,
             });
+            let read = if let Some(storage) = this.storage.get(properties_ref.handle()) {
+                let listing = Arc::new(Listing {
+                    storage: storage.clone(),
+                    runtime: this
+                        .listing_runtime
+                        .clone()
+                        .ok_or_else(|| invalid_definition("Missing Hive listing runtime"))?,
+                });
+                let adapter = Arc::new(ReadRuntimeAdapter::new(Arc::new(Runtime {
+                    binding: ConnectorReadBinding::new(
+                        properties_ref.handle().clone(),
+                        connector_name(),
+                    ),
+                    catalog: Some(catalog.clone()),
+                    listing: None,
+                    request: None,
+                })));
+                Some(ConnectorControlReadBinding::new(
+                    adapter.clone(),
+                    adapter.clone(),
+                    Some(Arc::new(Planning(adapter.clone(), listing))),
+                    Arc::new(Codec((*adapter).clone())),
+                ))
+            } else {
+                None
+            };
             let control = ConnectorControlBinding::try_new(
                 descriptor,
                 incarnation,
@@ -155,7 +221,7 @@ impl ConnectorCatalogControlFactory for Factory {
             )?
             .with_session_defaults(config.session_defaults())
             .with_catalog_properties(properties_ref.clone())?;
-            ConnectorControlRoleBinding::try_new(policy, properties, Arc::new(control), None, None)
+            ConnectorControlRoleBinding::try_new(policy, properties, Arc::new(control), read, None)
                 .map_err(Into::into)
         })
     }

@@ -1,0 +1,37 @@
+-- query 1
+-- types	bigint	bigint	bigint
+rows_seen	notes	total
+3	1	14
+
+-- query 2
+-- types	bigint
+amount
+3
+3
+
+-- query 3
+-- types	bigint
+total
+3
+
+-- query 4
+-- types	varchar	bigint	bigint
+note	amount	again
+NULL	3	3
+NULL	3	3
+"NULL"	8	8
+
+-- query 5
+-- types	bigint	bigint	bigint
+rows_seen	notes	total
+2	1	110
+
+-- query 6
+-- types	varchar
+note
+named
+
+-- query 7
+-- types	bigint
+total
+0

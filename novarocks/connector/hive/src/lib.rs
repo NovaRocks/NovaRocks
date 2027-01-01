@@ -4,6 +4,8 @@
 mod columns;
 mod discovery;
 pub mod properties;
+mod read;
 pub mod role;
+pub use read::{codec::ReadCompiler, read_io_geometry};
 
 pub const CONNECTOR_NAME: &str = "hive";

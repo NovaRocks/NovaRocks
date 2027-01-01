@@ -44,7 +44,7 @@ use arrow::datatypes::{Field, Schema as ArrowSchema};
 use novarocks_connector_api::connector::read_stack::DynamicFilter;
 use novarocks_connector_api::connector::read_stack::{
     BoundsMatch, ColumnValueBounds, ConnectorPreparationControl, ConnectorPreparationProgress,
-    ConnectorSplit, ConnectorTurn, PageSourceFileMetrics, PageSourceMetrics, SourcePage,
+    ConnectorSplit, ConnectorTurn, PageSourceMetrics, SourcePage,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageAccessDomainId};
 use novarocks_connector_types::{ConnectorValue, ConnectorValueType, Domain, TupleDomain};
@@ -2411,7 +2411,7 @@ impl IcebergDataPageSource {
                 .load(std::sync::atomic::Ordering::Relaxed),
             // File reads are timed where their bytes are accepted.
             read_time_nanos: 0,
-            file: page_source_file_metrics(self.file_metrics),
+            file: self.file_metrics.into(),
         }
     }
 }
@@ -2837,27 +2837,6 @@ fn file_metrics_saturating_add(
         partial_prefetch_copy_bytes: left
             .partial_prefetch_copy_bytes
             .saturating_add(right.partial_prefetch_copy_bytes),
-    }
-}
-
-fn page_source_file_metrics(metrics: novarocks_fs::FileMetricsSnapshot) -> PageSourceFileMetrics {
-    PageSourceFileMetrics {
-        bytes_read: metrics.bytes_read,
-        read_requests: metrics.read_requests,
-        rows_decoded: metrics.rows_decoded,
-        batches_delivered: metrics.batches_delivered,
-        io_time_ns: metrics.io_time_ns,
-        decode_time_ns: metrics.decode_time_ns,
-        row_groups_read: metrics.row_groups_read,
-        row_groups_pruned: metrics.row_groups_pruned,
-        orc_stripes_considered: metrics.orc_stripes_considered,
-        orc_stripes_pruned: metrics.orc_stripes_pruned,
-        orc_stripes_opened: metrics.orc_stripes_opened,
-        delayed_materialization_ranges: metrics.delayed_materialization_ranges,
-        page_index_attempts: metrics.page_index_attempts,
-        page_index_fallbacks: metrics.page_index_fallbacks,
-        page_index_rows_considered: metrics.page_index_rows_considered,
-        page_index_rows_pruned: metrics.page_index_rows_pruned,
     }
 }
 

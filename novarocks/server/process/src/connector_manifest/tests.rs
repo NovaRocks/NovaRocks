@@ -639,14 +639,23 @@ fn iceberg_execution_uses_composed_coalesce_policy() {
     assert_eq!(options.reader_options.coalesce_max_gap, 16 * 1024);
 }
 
-/// Paimon only contributes the pure read program.
+/// Hive and Paimon each contribute only a pure read program.
 #[test]
 fn the_server_manifest_composes_its_pure_program_catalogue() {
     let manifest = ConnectorManifest::seal().expect("server connector manifest");
     let catalog = manifest
         .compose_pure_program_catalog()
         .expect("pure connector program catalogue");
-    assert_eq!(catalog.connector_count(), 3);
+    assert_eq!(catalog.connector_count(), 4);
+    let hive = manifest
+        .builders
+        .iter()
+        .find(|builder| builder.connector_name.as_str() == "hive")
+        .unwrap();
+    let ports = hive.pure.expect("Hive pure ports");
+    assert!(ports.read && !ports.write && !ports.write_layout);
+    assert!(hive.read_io_geometry.is_some());
+    assert!(hive.write_io_geometry.is_none());
     let mysql = manifest
         .builders
         .iter()

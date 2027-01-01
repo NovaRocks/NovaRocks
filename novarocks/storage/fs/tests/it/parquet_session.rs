@@ -381,3 +381,110 @@ fn push_decoder_preserves_values_and_absolute_positions_across_disjoint_groups()
     assert_eq!(values, vec![2, 3, 10, 11]);
     assert!(batches.iter().all(|batch| batch.batch.num_rows() == 1));
 }
+
+#[test]
+fn bounded_decoding_with_unusable_dictionary_offsets_keeps_zero_column_cardinality() {
+    use arrow::{
+        array::RecordBatch,
+        datatypes::{DataType, Field, Schema},
+    };
+    use parquet::{
+        arrow::ArrowWriter,
+        file::{metadata::ParquetMetaDataWriter, properties::WriterProperties},
+    };
+    use std::sync::Arc;
+    // Write real plain pages. Replace only the optional offsets, with a
+    // dictionary sentinel on the first physical column and on the projected one.
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("a", DataType::Int32, false),
+        Field::new("b", DataType::Int32, false),
+    ]));
+    let mut data = Vec::new();
+    let props = WriterProperties::builder()
+        .set_dictionary_enabled(false)
+        .build();
+    let mut writer = ArrowWriter::try_new(&mut data, schema.clone(), Some(props)).unwrap();
+    for (a, b) in [(1, 10), (2, 20)] {
+        writer
+            .write(
+                &RecordBatch::try_new(
+                    schema.clone(),
+                    vec![
+                        Arc::new(Int32Array::from(vec![a, a])),
+                        Arc::new(Int32Array::from(vec![b, b])),
+                    ],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        writer.flush().unwrap();
+    }
+    let metadata = writer.close().unwrap();
+    let boundary = metadata.row_group(1).column(0).data_page_offset() as u64;
+    let mut metadata = metadata.into_builder();
+    let groups = metadata
+        .take_row_groups()
+        .into_iter()
+        .map(|group| {
+            let mut builder = group.into_builder();
+            let columns = builder
+                .take_columns()
+                .into_iter()
+                .enumerate()
+                .map(|(i, col)| {
+                    col.into_builder()
+                        .set_dictionary_page_offset(Some(i as i64 - 1))
+                        .build()
+                        .unwrap()
+                })
+                .collect();
+            builder.set_column_metadata(columns).build().unwrap()
+        })
+        .collect();
+    let replaced = metadata.set_row_groups(groups).build();
+    let tail = data.len() - 8;
+    data.truncate(tail - u32::from_le_bytes(data[tail..tail + 4].try_into().unwrap()) as usize);
+    ParquetMetaDataWriter::new(&mut data, &replaced)
+        .finish()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orders");
+    std::fs::write(&path, &data).unwrap();
+    let fixture = Fixture::from_path(dir, path);
+    let policy = novarocks_fs::ParquetInterpretationPolicy::SkipArrowHint;
+    for projection in [vec![1], vec![1, 0], vec![]] {
+        for (offset, length, expected) in [
+            (0, boundary, 10),
+            (boundary, data.len() as u64 - boundary, 20),
+        ] {
+            let mut request = fixture.request(
+                FileFormat::Parquet(policy),
+                FileProjection::RootIndices(projection.clone()),
+                8,
+                1024,
+            );
+            request.range = FileReadRange::bounded(offset, length).unwrap();
+            let inspection =
+                inspect_parquet_metadata(fixture.file.clone(), request.context.clone(), policy)
+                    .unwrap();
+            let planned = plan_parquet_input_ranges(&request, &inspection).unwrap();
+            assert_eq!(planned.is_empty(), projection.is_empty());
+            let mut reader =
+                open_file_reader_with_parquet_inspection(request, Some(&inspection)).unwrap();
+            let batches = collect(reader.as_mut()).unwrap();
+            assert_eq!(batches.iter().map(|b| b.batch.num_rows()).sum::<usize>(), 2);
+            for batch in batches {
+                assert_eq!(batch.batch.num_columns(), projection.len());
+                if let Some(i) = projection.len().checked_sub(1) {
+                    let column = batch
+                        .batch
+                        .column(i)
+                        .as_any()
+                        .downcast_ref::<Int32Array>()
+                        .unwrap();
+                    assert!(column.values().iter().all(|&v| v == expected));
+                }
+            }
+        }
+    }
+}

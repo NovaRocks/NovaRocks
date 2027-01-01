@@ -19,7 +19,7 @@ under the License.
 
 # 普通 Hive 双目录输入
 
-这个显式场景让 Trino 484 在同一台 Hive Metastore 中读取两个同名库。需要
+显式用例让 NovaRocks 和 Trino 484 通过同一台 Hive Metastore 读取两个同名库。需要
 [共享 MinIO、Spark](../../../../docker/iceberg-rest/README.md) 和
 [独立 HMS 项目](../../../../docker/iceberg-hive/README.md)。先在同一个 Docker
 环境中完成供给和启动，再从仓库根目录执行。准备者写入数据并负责回收，
@@ -44,6 +44,11 @@ export NOVA_HIVE_PREPARED_INPUT="$attempt/input/ready.json"
 primary=0
 python3 "$producer" prepare --run-dir "$attempt/input" || primary=$?
 if [ "$primary" -eq 0 ]; then
+    "$sql_runner" --config "$NOVAROCKS_SQL_TEST_CONFIG" --mode diff \
+      --cluster-mode cross-process --cluster-size 3 --member sql-case:hive/hive_flat_orders \
+      --results-file "$attempt/flat.jsonl" || primary=$?
+fi
+if [ "$primary" -eq 0 ]; then
     "$sql_runner" --config "$NOVAROCKS_SQL_TEST_CONFIG" --mode verify --engine trino \
       --member sql-case:hive/hive_reference_orders \
       --results-file "$attempt/results.jsonl" || primary=$?
@@ -56,7 +61,7 @@ printf 'attempt=%s primary=%s cleanup=%s\n' "$attempt" "$primary" "$cleanup"
 test "$primary" -eq 0 && test "$cleanup" -eq 0
 ```
 
-纯 Hive 读者只取网络、HMS 和 S3 参数，准备工作仍使用原有共享服务。
+[非分区用例](../../correctness/hive/result/hive_flat_orders.result)在两个引擎上分别核对 3 行与 2 行输入，区分空值和文本 `NULL`，覆盖仅用于过滤的列、重复输出和计数。NovaRocks 进程使用回执中的宿主机地址，环境文件提供 `AWS_S3_ACCESS_KEY_ID` 和 `AWS_S3_SECRET_ACCESS_KEY`。容器内的 Trino 使用同一服务的容器地址。包含分区与 ORC 的宽查询只发往 Trino。
 改用 `--reference-url` 时由服务所有者配置相同的两个目录并负责停机。
 实际版本和两个目录中外表的位置都必须与本次准备相符。独立的 10 条预期
 保存在 [hive_reference_orders.result](../../correctness/hive/result/hive_reference_orders.result)，

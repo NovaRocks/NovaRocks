@@ -33,9 +33,7 @@ use novarocks_iceberg::catalog_config::{
 };
 
 use super::catalog_files::CatalogFiles;
-use super::catalog_scope_files::{
-    ICEBERG_DATA_SCOPE_FILE, ICEBERG_METADATA_SCOPE_FILE, prepare_iceberg_ecs_scopes,
-};
+use super::catalog_scope_files::{DATA_SCOPE_FILE, METADATA_SCOPE_FILE, prepare_ecs_scopes};
 use super::declarations::{DeclarationRegistry, Domain, KeyKind};
 use super::properties;
 use super::references::{ReferenceSegment, ReferenceShape, References};
@@ -152,10 +150,10 @@ pub(super) fn prepare_iceberg_catalog_file(
     }
 
     let scopes = match (
-        declared.get(ICEBERG_METADATA_SCOPE_FILE),
-        declared.get(ICEBERG_DATA_SCOPE_FILE),
+        declared.get(METADATA_SCOPE_FILE),
+        declared.get(DATA_SCOPE_FILE),
     ) {
-        (Some(metadata), Some(data)) => Some(prepare_iceberg_ecs_scopes(
+        (Some(metadata), Some(data)) => Some(prepare_ecs_scopes(
             &metadata.source,
             &metadata.text,
             &data.text,
@@ -306,9 +304,7 @@ fn freeze_version(
     for (key, property) in properties {
         if matches!(
             key.as_str(),
-            ICEBERG_METADATA_SCOPE_FILE
-                | ICEBERG_DATA_SCOPE_FILE
-                | REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY
+            METADATA_SCOPE_FILE | DATA_SCOPE_FILE | REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY
         ) {
             continue;
         }

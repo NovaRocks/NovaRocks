@@ -128,10 +128,12 @@ fn ordinary(table: &Table) -> Result<()> {
     }
 }
 
-struct Binding {
+pub(crate) struct Binding {
     key: LocalConnectorBindingKey,
-    identity: ConnectorTableIdentity,
-    columns: Vec<Column>,
+    pub(crate) identity: ConnectorTableIdentity,
+    pub(crate) columns: Vec<Column>,
+    pub(crate) original: Table,
+    pub(crate) row_count: Arc<str>,
 }
 impl Binding {
     fn discover(
@@ -194,14 +196,23 @@ impl Binding {
             name.finish().into(),
         )?;
         let header = ConnectorTableMetadataHeader {
-            identity: self.identity,
-            planning_facts: ConnectorTablePlanningFacts::empty(),
+            identity: self.identity.clone(),
+            planning_facts: ConnectorTablePlanningFacts::empty()
+                .with_row_count_column(self.row_count.clone()),
             definition_facts: ConnectorTableDefinitionFacts::empty(),
             version: None,
             statistics_data_version: None,
             table,
         };
-        ConnectorTableMetadata::try_new_typed(header, schema, execution, creation)
+        let original = ConnectorProcessLocalPayload::try_new_with_creation(
+            self.key.clone(),
+            creation.arc(self)?,
+            creation,
+        )?;
+        Ok(
+            ConnectorTableMetadata::try_new_typed(header, schema, execution, creation)?
+                .with_source_read_facts(original),
+        )
     }
 }
 
@@ -222,8 +233,8 @@ impl Catalog {
             .map_err(service)?
             .ok_or_else(|| Error::new(Kind::NotFound, "Hive table not found"))
     }
-    fn bind(&self, r: &ConnectorTableRequest, table: &Table) -> Result<Binding> {
-        ordinary(table)?;
+    fn bind(&self, r: &ConnectorTableRequest, table: Table) -> Result<Binding> {
+        ordinary(&table)?;
         let session = r.context.metadata_session(&self.key, self.runtime)?;
         let selected = match session.as_ref().and_then(|s| s.property(SESSION_PRECISION)) {
             None => self.precision,
@@ -237,10 +248,17 @@ impl Catalog {
                 ));
             }
         };
+        let columns = columns(&table, selected)?;
+        let mut name = String::from("$rows");
+        while columns.iter().any(|c| c.name == name) {
+            name.push('_');
+        }
         Ok(Binding {
             key: self.key.clone(),
             identity: r.table.clone(),
-            columns: columns(table, selected)?,
+            columns,
+            original: table,
+            row_count: name.into(),
         })
     }
 }
@@ -408,7 +426,7 @@ impl ConnectorMetadata for Catalog {
     ) -> BoxFuture<'_, Result<DiscoveredRelation>> {
         Box::pin(async move {
             let table = self.observe(&r).await?;
-            let binding = self.bind(&r, &table).map_err(|error| match error.kind() {
+            let binding = self.bind(&r, table).map_err(|error| match error.kind() {
                 Kind::CorruptData | Kind::Unsupported => DiscoveryTableColumnsUnavailable::report(
                     DiscoveryTableColumnsStage::Columns,
                     error,
@@ -437,7 +455,7 @@ impl ConnectorMetadata for Catalog {
             let table = self.observe(&r).await?;
             Ok(ConnectorTablePreparation::new(
                 self.key.catalog_name.clone(),
-                self.bind(&r, &table)?,
+                self.bind(&r, table)?,
             ))
         })
     }

@@ -1076,8 +1076,9 @@ fn orc_stripe_counters_merge_across_readers_without_counting_parquet_groups() {
         orc_stripes_opened: opened,
         ..Default::default()
     };
-    let metrics =
-        page_source_file_metrics(file_metrics_saturating_add(read(4, 1, 3), read(5, 3, 2)));
+    let metrics = novarocks_connector_api::connector::read_stack::PageSourceFileMetrics::from(
+        file_metrics_saturating_add(read(4, 1, 3), read(5, 3, 2)),
+    );
     assert_eq!(metrics.orc_stripes_considered, 9);
     assert_eq!(metrics.orc_stripes_pruned, 4);
     assert_eq!(metrics.orc_stripes_opened, 5);

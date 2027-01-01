@@ -58,6 +58,18 @@ s3.storage-protocol=oss
 
 `fs.s3.enabled=true`。布尔，默认 false。S3、MinIO 和原生 OSS 都需要显式启用。关闭时保留从属配置可能收到 requires fs.s3.enabled=true。检查后用实际列查询验证。
 
+### `fs.native-s3.enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+Hive 目录也接受这个 `fs.s3.enabled` 的别名。两者只写一个。
+
+### `s3.cross-region-access`
+
+<!-- doc:config catalog/*.properties -->
+
+Hive 目录的布尔配置，默认关闭。使用 S3 协议访问其他区域的桶时可以启用，协调器与 Worker 需要设置相同的值。原生 OSS 不支持开启此项。
+
 ### `s3.endpoint`
 
 <!-- doc:config catalog/*.properties -->

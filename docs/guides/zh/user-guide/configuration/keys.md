@@ -14,6 +14,8 @@
 | [`fs.gcs.enabled`](../storage/properties.md#fsgcsenabled) | coordinator, worker | supported |
 | [`fs.hadoop.enabled`](../storage/properties.md#fshadoopenabled) | coordinator, worker | supported |
 | [`fs.local.enabled`](../storage/properties.md#fslocalenabled) | coordinator, worker | supported |
+| [`fs.native-s3.enabled`](../storage/properties.md#fsnative-s3enabled) | coordinator, worker | mapped |
+| [`fs.s3.enabled`](../storage/properties.md#fss3enabled) | coordinator, worker | supported |
 | [`fs.s3.enabled`](../storage/properties.md#fss3enabled) | coordinator, worker | supported |
 | [`hive.metastore`](connector-keys.md#hivemetastore) | coordinator, worker | supported |
 | [`hive.metastore-timeout`](connector-keys.md#hivemetastore-timeout) | coordinator, worker | mapped |
@@ -111,16 +113,28 @@
 | [`parquet.max-read-block-size`](connector-keys.md#parquetmax-read-block-size) | coordinator | supported |
 | [`parquet.use-column-index`](connector-keys.md#parquetuse-column-index) | worker | supported |
 | [`s3.auth-type`](../storage/properties.md#s3auth-type) | coordinator, worker | supported |
+| [`s3.auth-type`](../storage/properties.md#s3auth-type) | coordinator, worker | supported |
+| [`s3.aws-access-key`](../storage/properties.md#s3aws-access-key) | coordinator, worker | supported |
 | [`s3.aws-access-key`](../storage/properties.md#s3aws-access-key) | coordinator, worker | supported |
 | [`s3.aws-secret-key`](../storage/properties.md#s3aws-secret-key) | coordinator, worker | supported |
+| [`s3.aws-secret-key`](../storage/properties.md#s3aws-secret-key) | coordinator, worker | supported |
+| [`s3.cross-region-access`](../storage/properties.md#s3cross-region-access) | coordinator, worker | supported |
+| [`s3.endpoint`](../storage/properties.md#s3endpoint) | coordinator, worker | supported |
 | [`s3.endpoint`](../storage/properties.md#s3endpoint) | coordinator, worker | supported |
 | [`s3.external-id`](../storage/properties.md#s3external-id) | coordinator, worker | supported |
+| [`s3.external-id`](../storage/properties.md#s3external-id) | coordinator, worker | supported |
+| [`s3.iam-role`](../storage/properties.md#s3iam-role) | coordinator, worker | supported |
 | [`s3.iam-role`](../storage/properties.md#s3iam-role) | coordinator, worker | supported |
 | [`s3.path-style-access`](../storage/properties.md#s3path-style-access) | coordinator, worker | supported |
+| [`s3.path-style-access`](../storage/properties.md#s3path-style-access) | coordinator, worker | supported |
 | [`s3.region`](../storage/properties.md#s3region) | coordinator, worker | supported |
+| [`s3.region`](../storage/properties.md#s3region) | coordinator, worker | supported |
+| [`s3.role-session-name`](../storage/properties.md#s3role-session-name) | coordinator, worker | supported |
 | [`s3.role-session-name`](../storage/properties.md#s3role-session-name) | coordinator, worker | supported |
 | [`s3.security-mapping.enabled`](../storage/properties.md#s3security-mappingenabled) | coordinator, worker | supported |
 | [`s3.sts.endpoint`](../storage/properties.md#s3stsendpoint) | coordinator, worker | supported |
+| [`s3.sts.endpoint`](../storage/properties.md#s3stsendpoint) | coordinator, worker | supported |
+| [`s3.sts.region`](../storage/properties.md#s3stsregion) | coordinator, worker | supported |
 | [`s3.sts.region`](../storage/properties.md#s3stsregion) | coordinator, worker | supported |
 | [`security.config-file`](connector-keys.md#securityconfig-file) | coordinator | required |
 | [`security.json-pointer`](connector-keys.md#securityjson-pointer) | coordinator | supported |
@@ -362,10 +376,15 @@
 | [`iceberg.rest.view-storage-table.enabled`](connector-keys.md#icebergrestview-storage-tableenabled) | coordinator, worker | supported |
 | [`novarocks.publication.evidence-timeout-ms`](connector-keys.md#novarockspublicationevidence-timeout-ms) | coordinator | supported |
 | [`s3.credential-source`](../storage/properties.md#s3credential-source) | coordinator, worker | supported |
+| [`s3.credential-source`](../storage/properties.md#s3credential-source) | coordinator, worker | supported |
+| [`s3.data.scope-prefixes-file`](../storage/properties.md#s3datascope-prefixes-file) | coordinator, worker | supported |
 | [`s3.data.scope-prefixes-file`](../storage/properties.md#s3datascope-prefixes-file) | coordinator, worker | supported |
 | [`s3.metadata.scope-prefixes-file`](../storage/properties.md#s3metadatascope-prefixes-file) | coordinator, worker | supported |
+| [`s3.metadata.scope-prefixes-file`](../storage/properties.md#s3metadatascope-prefixes-file) | coordinator, worker | supported |
+| [`s3.role-name`](../storage/properties.md#s3role-name) | coordinator, worker | supported |
 | [`s3.role-name`](../storage/properties.md#s3role-name) | coordinator, worker | supported |
 | [`s3.session-token`](../storage/properties.md#s3session-token) | coordinator, worker | supported |
+| [`s3.storage-protocol`](../storage/properties.md#s3storage-protocol) | coordinator, worker | supported |
 | [`s3.storage-protocol`](../storage/properties.md#s3storage-protocol) | coordinator, worker | supported |
 
 ## `novarocks/catalog/*.properties`
