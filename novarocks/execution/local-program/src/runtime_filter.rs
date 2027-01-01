@@ -183,25 +183,6 @@ pub enum FilterProducerKind {
     OrderedBound,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FilterLateApplyGranularity {
-    Row,
-    Batch,
-    RowGroup,
-    Split,
-    File,
-}
-
-/// A live membership consumer applies its sole complete snapshot from the next
-/// batch boundary. A live ordered consumer applies successive tighter bounds.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FilterConsumerActivation {
-    BlockingSnapshot,
-    NonBlockingLive {
-        late_apply: FilterLateApplyGranularity,
-    },
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StaticFilterProducer {
     binding_id: u32,
@@ -210,11 +191,13 @@ pub struct StaticFilterProducer {
     exact_true_build_input: bool,
 }
 
+/// One filter applied from the next batch boundary. A membership consumer
+/// applies its sole complete snapshot, an ordered one successive tighter
+/// bounds. Neither holds its input back.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StaticFilterConsumer {
     binding_id: u32,
     channel_id: u32,
-    activation: FilterConsumerActivation,
     contract: StaticFilterContract,
 }
 
@@ -222,7 +205,6 @@ pub struct StaticFilterConsumer {
 pub enum StaticFilterError {
     EmptyOrderedKeys,
     KindContractMismatch,
-    BlockingOrderedConsumer,
 }
 
 impl fmt::Display for StaticFilterError {
@@ -859,19 +841,12 @@ impl StaticFilterConsumer {
     pub fn try_new(
         binding_id: u32,
         channel_id: u32,
-        activation: FilterConsumerActivation,
         contract: StaticFilterContract,
     ) -> Result<Self, StaticFilterError> {
         contract.validate()?;
-        if matches!(activation, FilterConsumerActivation::BlockingSnapshot)
-            && matches!(contract, StaticFilterContract::Ordered { .. })
-        {
-            return Err(StaticFilterError::BlockingOrderedConsumer);
-        }
         Ok(Self {
             binding_id,
             channel_id,
-            activation,
             contract,
         })
     }
@@ -882,10 +857,6 @@ impl StaticFilterConsumer {
 
     pub const fn channel_id(&self) -> u32 {
         self.channel_id
-    }
-
-    pub const fn activation(&self) -> FilterConsumerActivation {
-        self.activation
     }
 
     pub const fn contract(&self) -> &StaticFilterContract {

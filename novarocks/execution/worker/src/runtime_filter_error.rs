@@ -137,7 +137,7 @@ mod projection_tests {
     use super::*;
     use novarocks_execution_types::failure::{FailureClass, FailureProjection, domain};
     #[test]
-    fn real_rf_codes_survive_scan_resolution_and_host_rejection_without_text_classification() {
+    fn real_rf_codes_survive_host_rejection_without_text_classification() {
         use std::error::Error;
         for (code, reason) in [
             (RuntimeFilterContractErrorCode::InvalidContract, 12),
@@ -152,9 +152,6 @@ mod projection_tests {
             assert_eq!(expected.reason().domain(), domain::WORKER.get());
             assert_eq!(expected.reason().code(), reason);
             assert!(original.detail().len() <= 512);
-            let resolver: crate::RuntimeFilterSessionResolver =
-                std::sync::Arc::new(move || Err(original.clone()));
-            let original = resolver().err().unwrap();
             let rejection = crate::HostRejection::from_domain(
                 novarocks_execution_types::TaskFailureCategory::Protocol,
                 original,

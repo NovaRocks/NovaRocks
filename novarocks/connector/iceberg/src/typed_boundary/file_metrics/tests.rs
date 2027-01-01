@@ -220,6 +220,58 @@ fn epoch_bounds_require_the_original_unit_and_zone() {
     }
 }
 
+/// Iceberg Java merges row-group bounds as signed numbers. The first file holds
+/// [00, 7f] and [80, ff], the second [00, 8f] and [90, ff]. Read in byte order,
+/// one pair looks inverted and the other excludes values that are present.
+#[test]
+fn uuid_bounds_are_ignored_while_partition_and_null_facts_still_prune() {
+    let uuid = |first: u8| u128::from(first) << 120;
+    let datum = |first| Datum::uuid(uuid::Uuid::from_u128(uuid(first)));
+    let wanted =
+        |first| Domain::single_value(ConnectorValue::Uuid(uuid(first).to_be_bytes())).unwrap();
+    let (schema, identity) = single_field(PrimitiveType::Uuid);
+    let unpartitioned = PartitionSpec::unpartition_spec();
+    let column = IcebergColumnHandle::base_column_of(&schema, 1).unwrap();
+    let selects = |spec: &PartitionSpec, partition: Struct, metrics, query: &Domain| {
+        let handle = table(&schema, spec);
+        let binding = ColumnBinding::bind(&schema, &handle, &column)
+            .unwrap()
+            .unwrap();
+        let data = file(&schema, spec, partition, 10, metrics);
+        let facts = dynamic_domain(std::slice::from_ref(&binding), &data, Some(spec)).unwrap();
+        facts
+            .domain_for(&column)
+            .is_none_or(|domain| !domain.intersect(query).unwrap().is_none())
+    };
+    for (lower, upper) in [(0x80, 0x7f), (0x90, 0xff)] {
+        let metrics = || {
+            let mut metrics = facts_for_int_bounds(0, 0);
+            metrics.lower_bounds = HashMap::from([(1, datum(lower))]);
+            metrics.upper_bounds = HashMap::from([(1, datum(upper))]);
+            metrics
+        };
+        assert!(selects(
+            &unpartitioned,
+            Struct::empty(),
+            metrics(),
+            &wanted(0x10)
+        ));
+        let partition = || {
+            Struct::from_iter([Some(Literal::Primitive(PrimitiveLiteral::UInt128(uuid(
+                0x10,
+            ))))])
+        };
+        assert!(selects(&identity, partition(), metrics(), &wanted(0x10)));
+        assert!(!selects(&identity, partition(), metrics(), &wanted(0x20)));
+        assert!(!selects(
+            &unpartitioned,
+            Struct::empty(),
+            metrics(),
+            &Domain::only_null(ConnectorValueType::Uuid)
+        ));
+    }
+}
+
 #[test]
 fn only_restrictive_boolean_sides_form_singletons() {
     let mut metrics = facts_for_int_bounds(10, 20);

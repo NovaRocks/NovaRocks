@@ -184,7 +184,7 @@ fn freeze_rewrite_cohort_recipe(
     static_plan_carrier: &novarocks_query::preparation::package_freeze::CompiledPackageCarrier,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &novarocks_sql::compiler::SqlCompileControl,
-    capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+    statement: &novarocks_query::preparation::physical_encoding::StatementEncoding,
 ) -> Result<RewriteCohortPlanParts, novarocks_sql::compiler::SqlCompileError> {
     let session = &recipe.session;
     let execution = &recipe.execution;
@@ -250,7 +250,7 @@ fn freeze_rewrite_cohort_recipe(
             static_plan_carrier,
             &write_target_facts,
             control,
-            capacity,
+            statement,
         )
         .map_err(encode_compile_error)?;
     // Every fallible pairing/description check still borrows the unique access

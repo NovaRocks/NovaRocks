@@ -528,9 +528,66 @@ pub struct SqlCompletedExplainProfile {
     plan_version: PlanVersionId,
     operators: BTreeMap<SqlExplainNodeKey, SqlExplainObservation<SqlExplainOperatorMetrics>>,
     fragments: BTreeMap<FragmentId, SqlExplainObservation<SqlExplainFragmentMetrics>>,
+    scans: BTreeMap<SqlExplainNodeKey, SqlExplainScanSupply>,
+}
+
+/// How long the coordinator held the first splits of one scan back, whatever
+/// the Workers reported.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SqlExplainScanSupply {
+    pub build_wait: SqlExplainScanWait,
+    pub filter_wait: SqlExplainScanWait,
+    pub filters: Vec<SqlExplainScanFilter>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SqlExplainScanWait {
+    pub state: &'static str,
+    pub duration: Option<std::time::Duration>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SqlExplainScanFilter {
+    pub id: u32,
+    pub usage: &'static str,
+    pub wait: SqlExplainScanWait,
+    pub at_first_wait: &'static str,
+    pub latest: &'static str,
+    /// What the Tasks of the scan did with it. Missing unless every Worker
+    /// that ran them reported.
+    pub applied: Option<SqlExplainFilterApplication>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SqlExplainFilterApplication {
+    pub tasks: u64,
+    pub applied_tasks: u64,
+    pub input_rows: u64,
+    pub output_rows: u64,
+}
+
+impl fmt::Display for SqlExplainScanWait {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.duration {
+            Some(duration) => {
+                let millis = duration.as_secs_f64() * 1000.0;
+                write!(output, "{millis:.3}ms ({})", self.state)
+            }
+            None => output.write_str(self.state),
+        }
+    }
 }
 
 impl SqlCompletedExplainProfile {
+    /// Every scan appears once, however many Tasks read it.
+    pub fn with_scan_supply(
+        mut self,
+        scans: impl IntoIterator<Item = (SqlExplainNodeKey, SqlExplainScanSupply)>,
+    ) -> Self {
+        self.scans = scans.into_iter().collect();
+        self
+    }
+
     pub fn try_new(
         plan_version: PlanVersionId,
         operator_facts: Vec<(
@@ -559,6 +616,7 @@ impl SqlCompletedExplainProfile {
             plan_version,
             operators,
             fragments,
+            scans: BTreeMap::new(),
         })
     }
 }
@@ -2250,9 +2308,8 @@ fn render_runtime_filter(
             )
         ))?;
         lines.push(format_args!(
-            "      target = {}, activation = {}, capabilities=[{}]",
+            "      target = {}, capabilities=[{}]",
             runtime_filter_consumer_target(&consumer.target),
-            runtime_filter_activation(consumer.activation),
             joined(
                 &consumer.capabilities,
                 ",",
@@ -2349,9 +2406,6 @@ struct RuntimeFilterConsumerTargetDisplay<'a>(
 impl fmt::Display for RuntimeFilterConsumerTargetDisplay<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey => {
-                formatter.write_str("JoinProbeKey")
-            }
             novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan => {
                 formatter.write_str("RequiredScopeScan")
             }
@@ -2374,25 +2428,6 @@ fn runtime_filter_consumer_target(
     RuntimeFilterConsumerTargetDisplay(target)
 }
 
-fn runtime_filter_activation(
-    activation: novarocks_physical_plan::RuntimeFilterConsumerActivation,
-) -> String {
-    match activation {
-        novarocks_physical_plan::RuntimeFilterConsumerActivation::BlockingSnapshot => {
-            "BlockingSnapshot".to_string()
-        }
-        novarocks_physical_plan::RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-            late_apply,
-        } => format!(
-            "StartUnfilteredThenApplyComplete({})",
-            late_apply_granularity(late_apply)
-        ),
-        novarocks_physical_plan::RuntimeFilterConsumerActivation::NonBlockingLive {
-            late_apply,
-        } => format!("NonBlockingLive({})", late_apply_granularity(late_apply)),
-    }
-}
-
 fn runtime_filter_apply_point(point: novarocks_physical_plan::RuntimeFilterApplyPoint) -> String {
     match point {
         novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput { input_ordinal } => {
@@ -2410,18 +2445,6 @@ fn runtime_filter_capability(
         novarocks_physical_plan::RuntimeFilterArtifactCapability::Membership => "membership",
         novarocks_physical_plan::RuntimeFilterArtifactCapability::OrderedRange => "ordered-range",
         novarocks_physical_plan::RuntimeFilterArtifactCapability::EmptyDomain => "empty-domain",
-    }
-}
-
-fn late_apply_granularity(
-    granularity: novarocks_physical_plan::LateApplyGranularity,
-) -> &'static str {
-    match granularity {
-        novarocks_physical_plan::LateApplyGranularity::Row => "row",
-        novarocks_physical_plan::LateApplyGranularity::Batch => "batch",
-        novarocks_physical_plan::LateApplyGranularity::RowGroup => "row-group",
-        novarocks_physical_plan::LateApplyGranularity::Split => "split",
-        novarocks_physical_plan::LateApplyGranularity::File => "file",
     }
 }
 
@@ -2693,12 +2716,50 @@ fn render_nodes_iterative(
                 ))?;
             }
         }
+        if let Some(supply) = context.profile.and_then(|profile| {
+            profile
+                .scans
+                .get(&SqlExplainNodeKey::new(fragment_id, node.id))
+        }) {
+            render_scan_supply(supply, &pad, lines)?;
+        }
         pending.extend(
             node.inputs
                 .iter()
                 .rev()
                 .map(|input| (*input, depth.saturating_add(1))),
         );
+    }
+    Ok(())
+}
+
+fn render_scan_supply(
+    supply: &SqlExplainScanSupply,
+    pad: &str,
+    lines: &mut ExplainRenderOutput,
+) -> Result<(), SqlCompileError> {
+    lines.push(format_args!(
+        "{pad}  splitWait={{builds={}, dynamicFilters={}}}",
+        supply.build_wait, supply.filter_wait
+    ))?;
+    for filter in &supply.filters {
+        let SqlExplainScanFilter {
+            id,
+            usage,
+            wait,
+            at_first_wait,
+            latest,
+            applied,
+        } = filter;
+        match applied {
+            Some(applied) => lines.push(format_args!(
+                "{pad}  dynamicFilter {id}: {usage}, wait={wait}, atFirstWait={at_first_wait}, final={latest}, appliedTasks={}/{}, rows={}->{}",
+                applied.applied_tasks, applied.tasks, applied.input_rows, applied.output_rows
+            ))?,
+            None => lines.push(format_args!(
+                "{pad}  dynamicFilter {id}: {usage}, wait={wait}, atFirstWait={at_first_wait}, final={latest}, applied=unavailable"
+            ))?,
+        }
     }
     Ok(())
 }

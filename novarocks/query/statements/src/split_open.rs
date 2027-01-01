@@ -15,9 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Hold one exact FE split opening under an independently granted test action.
+//! Hold one exact FE split source, before it opens or before its first batch,
+//! under an independently granted test action.
 
-use novarocks_connector_api::connector::read_stack::SchemaTableName;
+use futures::future::BoxFuture;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadColumnHandle, ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit,
+    ConnectorSplitBatch, ConnectorSplitSource, DynamicFilterTargets, SchemaTableName,
+    SplitSourceProfile,
+};
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_dev_controls::scope::{GrantHandle, ProcessBinding};
@@ -28,6 +34,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 pub struct SplitOpenControl(BTreeMap<String, Arc<SplitOpenGrant>>);
@@ -39,10 +46,20 @@ pub struct SplitOpenGrant {
     claimed: AtomicBool,
 }
 
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
+enum Hold {
+    /// An attempt opens its sources before it starts, so no scan gets splits.
+    #[serde(rename = "hold-split-open")]
+    Open,
+    /// The execution runs, and only this scan has no splits.
+    #[serde(rename = "hold-first-split-batch")]
+    FirstBatch,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Parameters {
-    action: String,
+    action: Hold,
     token: String,
     catalog: String,
     namespace: String,
@@ -63,7 +80,6 @@ impl SplitOpenControl {
             let target: Parameters = serde_json::from_value(permission.parameters().clone())
                 .map_err(|_| "Invalid Iceberg split-open grant parameters".to_owned())?;
             if permission.domain() != Self::DOMAIN
-                || target.action != "hold-split-open"
                 || target.token.is_empty()
                 || target.catalog.is_empty()
                 || !target.barrier_directory.is_absolute()
@@ -116,7 +132,31 @@ impl SplitOpenGrant {
         self.target.catalog == catalog && &self.table == table
     }
 
-    pub async fn before_open(
+    pub fn holds_open(&self) -> bool {
+        self.target.action == Hold::Open
+    }
+
+    /// Withholds the first batch of an opened source. The scan stays open and
+    /// can be closed at any time.
+    pub fn hold_first_batch(
+        self: Arc<Self>,
+        source: Box<dyn ConnectorSplitSource>,
+        runtime: tokio::runtime::Handle,
+        context: ConnectorRequestContext,
+        execution: QueryExecutionId,
+        fragment_id: impl std::fmt::Display + Send + 'static,
+        plan_node_id: i32,
+    ) -> Box<dyn ConnectorSplitSource> {
+        let hold = self.wait(context, execution, fragment_id, plan_node_id);
+        Box::new(HeldSplitSource {
+            source,
+            runtime,
+            hold: Some(Box::pin(hold)),
+        })
+    }
+
+    /// Waits until the test removes the trigger.
+    pub async fn wait(
         self: Arc<Self>,
         context: ConnectorRequestContext,
         execution: QueryExecutionId,
@@ -154,7 +194,10 @@ impl SplitOpenGrant {
             .map_err(|error| invalid(error.to_string()))?;
         eprintln!(
             "{} token={} execution={}:{}:{} fragment_id={} plan_node_id={}",
-            novarocks_observation_markers::ICEBERG_MANIFEST_SPLIT_OPEN,
+            match self.target.action {
+                Hold::Open => novarocks_observation_markers::ICEBERG_MANIFEST_SPLIT_OPEN,
+                Hold::FirstBatch => novarocks_observation_markers::FIRST_SPLIT_BATCH_HELD,
+            },
             self.target.token.escape_default(),
             execution.query_id().high(),
             execution.query_id().low(),
@@ -181,5 +224,61 @@ impl SplitOpenGrant {
                 _ = tokio::time::sleep(Duration::from_millis(20)) => {},
             }
         }
+    }
+}
+
+struct HeldSplitSource {
+    source: Box<dyn ConnectorSplitSource>,
+    runtime: tokio::runtime::Handle,
+    hold: Option<BoxFuture<'static, Result<(), ConnectorError>>>,
+}
+
+impl ConnectorSplitSource for HeldSplitSource {
+    fn profile_snapshot(&self) -> SplitSourceProfile {
+        self.source.profile_snapshot()
+    }
+
+    fn dynamic_filter_targets(&self) -> DynamicFilterTargets<ConnectorReadColumnHandle> {
+        self.source.dynamic_filter_targets()
+    }
+
+    fn next_batch(
+        &mut self,
+        _: usize,
+        _: &ConnectorReadDynamicFilterSnapshot,
+    ) -> Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError> {
+        Err(ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "a held split source can only be polled",
+        ))
+    }
+
+    fn poll_next_batch(
+        &mut self,
+        context: &mut Context<'_>,
+        max_size: usize,
+        dynamic_filter: &ConnectorReadDynamicFilterSnapshot,
+    ) -> Poll<Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError>> {
+        if let Some(hold) = &mut self.hold {
+            // The caller polls outside a runtime, and the hold uses its timer.
+            let _runtime = self.runtime.enter();
+            let held = std::task::ready!(hold.as_mut().poll(context));
+            self.hold = None;
+            held?;
+        }
+        self.source
+            .poll_next_batch(context, max_size, dynamic_filter)
+    }
+
+    fn is_finished(&self) -> bool {
+        self.source.is_finished()
+    }
+
+    fn close(&mut self) -> Result<(), ConnectorError> {
+        self.source.close()
+    }
+
+    fn poll_close(&mut self, context: &mut Context<'_>) -> Poll<Result<(), ConnectorError>> {
+        self.source.poll_close(context)
     }
 }

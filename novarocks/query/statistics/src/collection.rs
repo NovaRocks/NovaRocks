@@ -36,6 +36,7 @@ use std::sync::Arc;
 use arrow::datatypes::Schema;
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorPayloadRetentionGuard, StatisticsArtifactDraft,
+    StatisticsReadVersion,
 };
 use novarocks_connector_api::connector::{
     StatisticsArtifactIdentity, StatisticsRequiredAggregation,
@@ -107,14 +108,14 @@ impl std::error::Error for StatisticsDecodeFailure {
 /// and every required execution terminal have both been observed.
 pub struct StatisticsCollectionProgram {
     table: novarocks_connector_types::ConnectorTableHandle,
-    read_version_ordinal: i64,
+    read_version: StatisticsReadVersion,
     required: Vec<StatisticsRequiredAggregation>,
 }
 
 impl StatisticsCollectionProgram {
     pub fn try_new(
         table: novarocks_connector_types::ConnectorTableHandle,
-        read_version_ordinal: Option<i64>,
+        read_version: Option<StatisticsReadVersion>,
         required: Vec<StatisticsRequiredAggregation>,
     ) -> Result<Self, DistributedQueryError> {
         if required.is_empty() {
@@ -122,9 +123,8 @@ impl StatisticsCollectionProgram {
                 "empty statistics requirements must bypass distributed execution",
             ));
         }
-        let read_version_ordinal = read_version_ordinal.ok_or_else(|| {
-            contract_violation("statistics execution has no exact read version ordinal")
-        })?;
+        let read_version = read_version
+            .ok_or_else(|| contract_violation("statistics execution has no exact read version"))?;
         let identities = required
             .iter()
             .map(StatisticsRequiredAggregation::artifact)
@@ -149,7 +149,7 @@ impl StatisticsCollectionProgram {
         }
         Ok(Self {
             table,
-            read_version_ordinal,
+            read_version,
             required,
         })
     }
@@ -158,8 +158,8 @@ impl StatisticsCollectionProgram {
         &self.table
     }
 
-    pub const fn read_version_ordinal(&self) -> i64 {
-        self.read_version_ordinal
+    pub const fn read_version(&self) -> StatisticsReadVersion {
+        self.read_version
     }
 
     pub fn required_aggregations(&self) -> &[StatisticsRequiredAggregation] {
@@ -270,7 +270,7 @@ fn admit_statistics_scan_binding(
             identity.table.as_str(),
         )
         .map_err(contract_violation)?;
-    let version_ordinal = program.read_version_ordinal();
+    let version_ordinal = program.read_version().version_ordinal;
     let key = novarocks_query::preparation::bindings::QueryTableBindingKey::snapshot(
         &identity.catalog,
         &identity.namespace,
@@ -635,7 +635,10 @@ mod tests {
                 Bytes::from_static(b"table"),
             )
             .expect("checked table handle"),
-            Some(7),
+            Some(super::StatisticsReadVersion {
+                version_ordinal: 7,
+                schema_id: 3,
+            }),
             required,
         )
     }
@@ -659,7 +662,7 @@ mod tests {
             ])
             .expect("same ordinal and exact type can serve distinct artifacts");
             assert_eq!(program.required_aggregations().len(), 2);
-            assert_eq!(program.read_version_ordinal(), 7);
+            assert_eq!(program.read_version().version_ordinal, 7);
             let columns = program.scan_columns();
             assert_eq!(columns.len(), 1);
             assert_eq!(columns[0].ordinal(), 0);

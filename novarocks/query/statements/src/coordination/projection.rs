@@ -126,7 +126,6 @@ pub struct Projection<D: ProjectionTransport> {
     data_runtime: D,
     dispatcher: DispatchExecutor,
     task_update_retry_policy: TaskUpdateRetryPolicy,
-    split_initial_wait_cap: Option<Duration>,
     split_affinity: novarocks_coordination::split::SplitAffinityPolicy,
     lifecycle_diagnostics: Arc<crate::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
     #[cfg(novarocks_dev_controls)]
@@ -173,7 +172,6 @@ impl<D: ProjectionTransport> Projection<D> {
         data_runtime: D,
         dispatcher: DispatchExecutor,
         task_update_retry_policy: TaskUpdateRetryPolicy,
-        split_initial_wait_cap: Option<Duration>,
         split_affinity: novarocks_coordination::split::SplitAffinityPolicy,
         lifecycle_diagnostics: Arc<crate::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
         #[cfg(novarocks_dev_controls)] split_open_control: Option<
@@ -186,7 +184,6 @@ impl<D: ProjectionTransport> Projection<D> {
             data_runtime,
             dispatcher,
             task_update_retry_policy,
-            split_initial_wait_cap,
             split_affinity,
             lifecycle_diagnostics,
             #[cfg(novarocks_dev_controls)]
@@ -271,10 +268,6 @@ impl<D: ProjectionTransport> std::fmt::Debug for ManifestProjection<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ManifestProjection")
-            .field(
-                "split_initial_wait_cap",
-                &self.runtime.split_initial_wait_cap,
-            )
             .finish_non_exhaustive()
     }
 }
@@ -858,7 +851,6 @@ impl<D: ProjectionTransport> ManifestProjection<D> {
             prepared,
             schedule,
             Arc::clone(&feedback),
-            self.runtime.split_initial_wait_cap,
             connector_context,
             cancellation.clone(),
             self.runtime.data_runtime.handle(),

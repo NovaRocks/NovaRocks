@@ -24,7 +24,9 @@ use super::iceberg_delete_applicability::{
     delete_catalogs, produce_delete_receipt, source_read_properties, table_name, with_cleanup,
 };
 use super::paimon::scan_statement_actor::ScanActor;
-use super::sql_execution_controls::{ManifestSplitOpenTarget, SqlIntentOwner, StatementSpec};
+use super::sql_execution_controls::{
+    ManifestSplitOpenTarget, SPLIT_OPEN_TRIGGER, SplitHold, SqlIntentOwner, StatementSpec,
+};
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
@@ -49,7 +51,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const MODE: &str = "manifest-pruning";
-pub(super) const SPLIT_OPEN_TRIGGER: &str = "iceberg-manifest-split-open.trigger";
 /// Hours from the epoch to 2026-05-03 09:00:00, the bound of the hour controls.
 const BOUND_HOUR: i32 = 493_833;
 
@@ -201,6 +202,7 @@ fn split_open_target(
     let barrier_directory = root.join(label);
     fs::create_dir(&barrier_directory)?;
     let target = ManifestSplitOpenTarget {
+        hold: SplitHold::Open,
         catalog: catalog.into(),
         namespace: namespace.into(),
         table: name.into(),

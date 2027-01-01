@@ -677,7 +677,7 @@ pub fn create_like_column(
     })
 }
 
-fn like_default(
+pub(crate) fn like_default(
     value: &novarocks_catalog_types::schema::ColumnDefault,
 ) -> Result<novarocks_sql::semantic::DefaultLiteral, String> {
     use novarocks_catalog_types::schema::ColumnDefault as Source;

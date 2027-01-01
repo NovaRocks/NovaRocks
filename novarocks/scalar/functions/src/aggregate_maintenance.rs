@@ -984,6 +984,20 @@ pub enum AggregateSemantics {
     MergeTDigest,
     MakeSetDigest,
     MergeSetDigest,
+    AnyValue,
+    ListAgg,
+}
+
+/// Who removes repeated rows for a grouped DISTINCT call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AggregateDistinctMode {
+    /// The state of the implementation keeps the rows it has seen.
+    HasOwnState,
+    /// A repeated row leaves the result unchanged, so nobody has to.
+    IgnoresDuplicates,
+    /// The engine admits each row once before the ordinary update. The call
+    /// then runs in one phase.
+    Wrap,
 }
 
 // Design: ADR-0364 (docs/adr/ADR-0364-preserve-grouping-before-pruning-aggregate-order.md)
@@ -1027,6 +1041,61 @@ impl AggregateSemantics {
                 | Self::MakeSetDigest
                 | Self::MergeSetDigest
         )
+    }
+
+    /// How a grouped DISTINCT call of this overload removes repeated rows.
+    ///
+    /// Design: ADR-0479 (docs/adr/ADR-0479-wrap-grouped-aggregates-for-distinct-input.md)
+    pub fn distinct_mode(self) -> AggregateDistinctMode {
+        match self {
+            Self::Count
+            | Self::DistinctCount
+            | Self::VariantDistinctCount
+            | Self::Sum
+            | Self::DistinctSum
+            | Self::Average
+            | Self::DistinctAverage
+            | Self::Array
+            | Self::ListAgg
+            | Self::BitwiseAnd
+            | Self::BitwiseOr
+            | Self::BitwiseXor
+            | Self::Checksum
+            | Self::GeometricMean
+            | Self::Skewness
+            | Self::Kurtosis
+            | Self::RegressionSlope
+            | Self::RegressionIntercept
+            | Self::Histogram
+            | Self::Multimap
+            | Self::NumericHistogram
+            | Self::ApproxSet
+            | Self::QDigestAgg
+            | Self::TDigestAgg
+            | Self::MakeSetDigest => AggregateDistinctMode::HasOwnState,
+            Self::Min
+            | Self::Max
+            | Self::MinBy
+            | Self::MaxBy
+            | Self::And
+            | Self::Or
+            | Self::ApproximateDistinct { .. }
+            | Self::Map
+            | Self::MapUnion
+            | Self::AnyValue
+            | Self::JsonGroupRepresentative => AggregateDistinctMode::IgnoresDuplicates,
+            Self::MinTopN
+            | Self::MaxTopN
+            | Self::CountIf
+            | Self::UnivariateMoment
+            | Self::BivariateMoment
+            // SQL analysis refuses DISTINCT over functions and digests.
+            | Self::Reduce
+            | Self::MergeHyperLogLog
+            | Self::MergeQDigest
+            | Self::MergeTDigest
+            | Self::MergeSetDigest => AggregateDistinctMode::Wrap,
+        }
     }
 }
 

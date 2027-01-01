@@ -120,7 +120,7 @@ ALTER TABLE lake.sales.orders_layout EXECUTE optimize(
 
 ### `add_files`
 
-必填 `location` 和 `format => 'PARQUET'`。`recursive_directory` 是文本，默认 `'fail'`，发现可见子目录文件即失败，`'true'` 递归纳入，`'false'` 跳过子目录。需启用过程，目标为非分区 V1 或 V2 的 main。按[文件登记条件](dml.md#登记已有-parquet-文件)核对字段 ID、路径、权限和当前快照中的存活记录。
+必填 `location` 和 `format => 'PARQUET'`。`recursive_directory` 是文本，默认 `'fail'`，发现可见子目录文件即失败，`'true'` 递归纳入，`'false'` 跳过子目录。需启用过程，目标为非分区 V1 或 V2 的 main。按[文件登记条件](dml.md#登记已有-parquet-文件)核对字段 ID 或名称映射、路径、权限和当前快照中的存活记录。表缺少映射时，成功的登记会同时安装映射，即使追加的文件数为零。
 
 登记把现有文件纳入表管理，调用前确认生产方已封存文件，且不与其他表共用清理路径。对照 `$files` 和数据行，失败后查每条候选路径再决定是否重新登记。不要直接删除已登记的对象。
 

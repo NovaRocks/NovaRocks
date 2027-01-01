@@ -17,7 +17,7 @@
 
 //! Trino 484 VariantHashing folds semantic tags and canonical values, not
 //! the serialized dictionary or offsets. Reuse the iterative key traversal.
-use super::{Item, KeyCursor};
+use super::{EXACT_DOUBLE_BOUND, Item, KeyCursor};
 use crate::{
     KernelFailure,
     trino_hash::{HashOperation, hash_bytes},
@@ -110,7 +110,7 @@ fn exact_decimal(v: f64) -> Option<(i128, u8)> {
     if v == 0.0 {
         return Some((0, 0));
     }
-    if !v.is_finite() || v.abs() >= 1e38 {
+    if !v.is_finite() || v.abs() >= EXACT_DOUBLE_BOUND {
         return None;
     }
     let bits = v.to_bits();

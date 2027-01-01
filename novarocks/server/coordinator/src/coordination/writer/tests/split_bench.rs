@@ -27,6 +27,7 @@ use novarocks_attempt::{
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 use novarocks_coordination::send::FrozenSendRequests;
+use novarocks_coordination::split::observation::{ScanObservation, ScanSnapshot};
 use novarocks_coordination::split::{AssignmentTarget, ScanNodeKey};
 use novarocks_execution_types::{
     ExchangeDeliveryRequirement, ExchangeEdgeId, NodeExecutionRef, OperationOutcome, PlanNodeId,
@@ -153,7 +154,6 @@ impl Layout {
     pub(crate) fn plan(
         &self,
         sources: Vec<OwnedSource>,
-        wait_cap: Duration,
         data: &CoordinatorDataRuntime,
     ) -> RoundSplitAssignmentPlan {
         let mut worker_index = 0;
@@ -173,12 +173,7 @@ impl Layout {
                 targets.insert(self.scan(stage, *node), stage_targets.clone());
             }
         }
-        RoundSplitAssignmentPlan::new(
-            targets,
-            sources,
-            wait_cap,
-            data.connector_blocking_io().clone(),
-        )
+        RoundSplitAssignmentPlan::new(targets, sources, data.connector_blocking_io().clone())
     }
 }
 
@@ -228,6 +223,7 @@ pub(crate) struct Bench {
     seen: usize,
     versions: BTreeMap<TaskIdentity, u64>,
     profile: RefCell<PublishedProfile>,
+    pub(super) observation: Arc<ScanObservation>,
 }
 
 impl Bench {
@@ -237,23 +233,13 @@ impl Bench {
         splits: &Splits,
         sources: Vec<(usize, i32, ScriptedSource)>,
     ) -> Self {
-        Self::open_capped(stages, splits, sources, Duration::MAX)
-    }
-
-    pub(super) fn open_capped(
-        stages: &[StageLayout<'_>],
-        splits: &Splits,
-        sources: Vec<(usize, i32, ScriptedSource)>,
-        wait_cap: Duration,
-    ) -> Self {
-        Self::open_layout(Layout::new(stages), splits, sources, wait_cap)
+        Self::open_layout(Layout::new(stages), splits, sources)
     }
 
     pub(super) fn open_layout(
         layout: Layout,
         splits: &Splits,
         sources: Vec<(usize, i32, ScriptedSource)>,
-        wait_cap: Duration,
     ) -> Self {
         let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let sources = sources
@@ -267,7 +253,7 @@ impl Bench {
                 )
             })
             .collect();
-        let plan = layout.plan(sources, wait_cap, &data);
+        let plan = layout.plan(sources, &data);
         Self::new(layout, data, plan)
     }
 
@@ -290,6 +276,8 @@ impl Bench {
             })
             .collect();
         let (publish, profile) = oneshot::channel();
+        let clock = Arc::new(crate::task_execution::clock::ManualClock::new());
+        let observation = Arc::new(ScanObservation::new(clock));
         let splits = crate::coordination::writer::splits::prepare(
             layout.execution(),
             plan,
@@ -297,6 +285,7 @@ impl Bench {
             Default::default(),
             &data,
             Some(publish),
+            Some(observation.clone()),
         );
         let mut script = Script::with_silent_worker(
             layout.start,
@@ -331,7 +320,15 @@ impl Bench {
                 reader: profile,
                 seen: None,
             }),
+            observation,
         }
+    }
+
+    /// What a reader of the statement's details sees of this scan now.
+    pub(super) fn observed(&self, scan: ScanNodeKey) -> ScanSnapshot {
+        let scans = self.observation.snapshot_at(self.script.now);
+        let found = scans.into_iter().find(|observed| observed.scan == scan);
+        found.expect("an observed scan")
     }
 
     pub(super) fn turn<T>(&mut self, act: impl FnOnce(&mut split_turn::SplitTurn<'_>) -> T) -> T {
@@ -664,15 +661,9 @@ impl Bench {
     }
 
     /// The job that admitted a feedback reports what it resolved.
-    pub(crate) fn answer(
-        &mut self,
-        feedback: &novarocks_query::filter::feedback::RuntimeFilterFeedbackState,
-    ) {
+    pub(crate) fn answer(&mut self) {
         let inquiries = self.splits.open_inquiries();
-        let answers = inquiries
-            .iter()
-            .map(|asked| asked.answer(feedback))
-            .collect();
+        let answers = inquiries.iter().map(|asked| asked.answer()).collect();
         self.turn(|turn| turn.answer(answers)).unwrap();
     }
 

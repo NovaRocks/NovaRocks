@@ -57,7 +57,6 @@ pub enum RuntimeFilterBindingRoleFacts {
     Producer,
     Consumer {
         capabilities: Vec<RuntimeFilterArtifactCapability>,
-        activation: RuntimeFilterConsumerActivation,
         feedback_scan_type: Option<novarocks_physical_plan::ValueType>,
     },
 }
@@ -67,20 +66,6 @@ pub enum RuntimeFilterArtifactCapability {
     OrderedRange,
     EmptyDomain,
 }
-#[derive(Clone, Copy, Debug)]
-pub enum RuntimeFilterConsumerActivation {
-    BlockingSnapshot,
-    NonBlockingLive(RuntimeFilterLateApplyGranularity),
-}
-#[derive(Clone, Copy, Debug)]
-pub enum RuntimeFilterLateApplyGranularity {
-    Row,
-    Batch,
-    RowGroup,
-    Split,
-    File,
-}
-
 #[derive(Clone, Debug)]
 pub struct RuntimeFilterChannelFacts {
     pub channel_id: u32,
@@ -130,10 +115,12 @@ pub fn feedback_connector_type(
 
     if !matches!(
         ty.logical_type(),
-        ValueLogicalType::Physical | ValueLogicalType::LargeInt
-    ) || ty.value_type().temporal().is_some()
-    {
+        ValueLogicalType::Physical | ValueLogicalType::LargeInt | ValueLogicalType::Uuid
+    ) {
         return None;
+    }
+    if ty.value_type().temporal().is_some() {
+        return novarocks_connector_types::connector_type_for_value_type(ty);
     }
     match ty.data_type() {
         DataType::Boolean
@@ -156,8 +143,9 @@ pub fn feedback_connector_type(
 }
 
 /// A signed largeint key preserves equality through its big-endian bytes,
-/// but the connector orders Fixed lexicographically. Floats have no RF bounds.
+/// but the connector orders Fixed and Uuid lexicographically. Floats have no
+/// RF bounds.
 pub fn feedback_supports_bounds(ty: novarocks_connector_types::ConnectorValueType) -> bool {
-    use novarocks_connector_types::ConnectorValueType::{Double, Fixed, Real};
-    ty.is_orderable() && !matches!(ty, Real | Double | Fixed { .. })
+    use novarocks_connector_types::ConnectorValueType::{Double, Fixed, Real, Uuid};
+    ty.is_orderable() && !matches!(ty, Real | Double | Fixed { .. } | Uuid)
 }

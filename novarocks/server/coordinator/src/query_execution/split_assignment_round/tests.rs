@@ -130,7 +130,6 @@ async fn borrowed_plan_close_returns_the_original_connector_error() {
     let mut plan = RoundSplitAssignmentPlan::new(
         BTreeMap::new(),
         vec![round_source(source, None)],
-        Duration::ZERO,
         supervisor,
     );
     let mut closing = SourceClosing::default();

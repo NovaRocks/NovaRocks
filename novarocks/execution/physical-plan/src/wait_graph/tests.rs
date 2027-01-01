@@ -29,9 +29,10 @@ use crate::{
     EdgePartitioning, EdgeSource, FragmentBuilder, FragmentOutputPort, FragmentSink,
     HashJoinCondition, JoinDistribution, JoinKey, JoinKind, JoinSide, NestLoopJoinDistribution,
     OutputRole, PhysicalProperties, PipelineDopDomain, RequiredInputs, RowMultiplicity,
-    RuntimeFilterArtifactCapability, RuntimeFilterConsumer, RuntimeFilterDomain,
-    RuntimeFilterEndpoint, RuntimeFilterNullSemantics, RuntimeFilterPolicy, RuntimeFilterProducer,
-    StagePlacementPolicy, ValueType,
+    RuntimeFilterApplyPoint, RuntimeFilterArtifactCapability, RuntimeFilterConsumer,
+    RuntimeFilterConsumerTarget, RuntimeFilterDomain, RuntimeFilterEndpoint,
+    RuntimeFilterNullSemantics, RuntimeFilterPolicy, RuntimeFilterProducer, StagePlacementPolicy,
+    ValueType,
 };
 use arrow_schema::DataType;
 
@@ -304,7 +305,14 @@ fn operator(fragment: u32, node: u32) -> OperatorRef {
     }
 }
 
-fn membership_filter(id: u32, producer: OperatorRef, consumer: OperatorRef) -> RuntimeFilter {
+/// One build-side filter whose only scan consumer has the given target. The graph
+/// reads the target alone; required and optional consumers differ in nothing else.
+fn scan_filter(
+    id: u32,
+    producer: OperatorRef,
+    consumer: OperatorRef,
+    target: RuntimeFilterConsumerTarget,
+) -> RuntimeFilter {
     RuntimeFilter {
         id: RuntimeFilterId::new(id),
         domain: RuntimeFilterDomain::Membership {
@@ -328,8 +336,7 @@ fn membership_filter(id: u32, producer: OperatorRef, consumer: OperatorRef) -> R
             },
             apply_point: RuntimeFilterApplyPoint::NodeOutput,
             capabilities: Box::from([RuntimeFilterArtifactCapability::Membership]),
-            activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: RuntimeFilterConsumerTarget::ScanField,
+            target,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 4096,
@@ -360,7 +367,6 @@ fn shared_producer_cannot_feed_both_ordered_hash_join_inputs() {
         fixture.hash_join(1, 2, 0, 1, build_side);
         let mut graph = fixture.finish(&[]);
         let result = graph.resolve().unwrap();
-        assert!(result.filter_downgrades.is_empty());
         assert_real_cycles(&graph, &result);
     }
 }
@@ -402,7 +408,7 @@ fn complete_aggregate_on_low_priority_branch_absorbs_the_shared_output() {
 }
 
 #[test]
-fn split_feedback_group_rolls_back_without_changing_a_safe_frozen_activation() {
+fn split_feedback_group_rolls_back_without_changing_the_required_wait() {
     let mut fixture = Fixture::default();
     fixture.values(0, 0);
     fixture.exchange(1, 0, 0);
@@ -410,7 +416,12 @@ fn split_feedback_group_rolls_back_without_changing_a_safe_frozen_activation() {
     fixture.exchange(2, 0, 1);
     fixture.exchange(2, 1, 0);
     fixture.hash_join(2, 2, 0, 1, JoinSide::Right);
-    let filter = membership_filter(1, operator(2, 2), operator(2, 0));
+    let filter = scan_filter(
+        1,
+        operator(2, 2),
+        operator(2, 0),
+        RuntimeFilterConsumerTarget::RequiredScopeScan,
+    );
     let id = filter.id;
     let mut graph = fixture.finish(&[filter]);
     let control = TestCompileControl;
@@ -526,33 +537,7 @@ fn pipeline_backpressure_crosses_fragment_boundaries() {
 }
 
 #[test]
-fn rf_downgrade_removes_an_optional_edge_from_a_mixed_wait_cycle() {
-    let mut fixture = Fixture::default();
-    fixture.values(0, 0); // shared A
-    fixture.values(1, 0);
-    fixture.exchange(2, 0, 1); // B is blocked by its RF gate
-    fixture.exchange(3, 0, 0); // join probe A
-    fixture.exchange(3, 1, 2); // join build B
-    fixture.hash_join(3, 2, 0, 1, JoinSide::Right);
-    fixture.values(4, 0);
-    fixture.exchange(4, 1, 0); // independent producer builds filter from A
-    fixture.hash_join(4, 2, 0, 1, JoinSide::Right);
-    let filters = [membership_filter(1, operator(4, 2), operator(2, 0))];
-    let mut graph = fixture.finish(&filters);
-    let result = graph.resolve().unwrap();
-    assert_eq!(
-        result.filter_downgrades.as_ref(),
-        &[FilterConsumerRef {
-            filter: RuntimeFilterId::new(1),
-            ordinal: 0
-        }]
-    );
-    assert!(result.is_acyclic());
-    assert!(graph.resolve().unwrap().filter_downgrades.is_empty());
-}
-
-#[test]
-fn independent_filter_builds_do_not_require_the_old_multicast_over_downgrade() {
+fn required_filters_with_independent_builds_do_not_wait_on_each_other() {
     let mut fixture = Fixture::default();
     fixture.values(0, 0);
     for fragment in [1, 2] {
@@ -560,28 +545,13 @@ fn independent_filter_builds_do_not_require_the_old_multicast_over_downgrade() {
         fixture.values(fragment, 1); // build can finish without the shared output
         fixture.hash_join(fragment, 2, 0, 1, JoinSide::Right);
     }
+    let required = RuntimeFilterConsumerTarget::RequiredScopeScan;
     let filters = [
-        membership_filter(1, operator(1, 2), operator(2, 0)),
-        membership_filter(2, operator(2, 2), operator(1, 0)),
+        scan_filter(1, operator(1, 2), operator(2, 0), required.clone()),
+        scan_filter(2, operator(2, 2), operator(1, 0), required),
     ];
     let mut graph = fixture.finish(&filters);
-    let result = graph.resolve().unwrap();
-    assert!(result.filter_downgrades.is_empty());
-    assert!(result.is_acyclic());
-}
-
-#[test]
-fn rf_can_be_downgraded_without_erasing_a_required_data_cycle() {
-    let mut fixture = Fixture::default();
-    fixture.values(0, 0);
-    fixture.exchange(1, 0, 0);
-    fixture.exchange(1, 1, 0);
-    fixture.hash_join(1, 2, 0, 1, JoinSide::Right);
-    let filters = [membership_filter(1, operator(1, 2), operator(1, 0))];
-    let mut graph = fixture.finish(&filters);
-    let result = graph.resolve().unwrap();
-    assert_eq!(result.filter_downgrades.len(), 1);
-    assert_real_cycles(&graph, &result);
+    assert!(graph.resolve().unwrap().is_acyclic());
 }
 
 #[test]
@@ -605,33 +575,41 @@ fn shared_local_input_and_nested_loop_build_keep_the_same_wait_identity() {
     assert_real_cycles(&graph, &result);
 }
 
-#[test]
-fn nested_nonshared_rf_wait_downgrades_only_its_cyclic_consumer() {
-    // Same dependency shape as the pre-existing RF-cycle test: an outer
-    // build is an inner join whose probe waits for that outer filter.
+/// The outer build is an inner join whose probe reads the outer filter.
+fn nested_probe_filter_graph(target: RuntimeFilterConsumerTarget) -> WaitGraph {
     let mut fixture = Fixture::default();
     fixture.values(0, 0);
     fixture.values(0, 1);
     fixture.hash_join(0, 2, 0, 1, JoinSide::Right);
     fixture.values(0, 3);
     fixture.hash_join(0, 4, 2, 3, JoinSide::Left);
-    let mut filter = membership_filter(44, operator(0, 4), operator(0, 2));
+    let mut filter = scan_filter(44, operator(0, 4), operator(0, 0), target);
     filter.producer.apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 };
-    filter.consumers[0].apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 };
-    let mut independent_consumer = filter.consumers[0].clone();
-    independent_consumer.endpoint.node = NodeId::new(4);
-    independent_consumer.apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 };
-    filter.consumers = Box::from([filter.consumers[0].clone(), independent_consumer]);
-    let mut graph = fixture.finish(&[filter]);
-    let result = graph.resolve().unwrap();
-    assert_eq!(
-        result.filter_downgrades.as_ref(),
-        &[FilterConsumerRef {
-            filter: RuntimeFilterId::new(44),
-            ordinal: 0
-        }]
+    filter.consumers[0].apply_point = RuntimeFilterApplyPoint::ScanSource;
+    fixture.finish(&[filter])
+}
+
+#[test]
+fn only_a_required_consumer_makes_its_scan_wait_for_the_filter() {
+    let mut optional = nested_probe_filter_graph(RuntimeFilterConsumerTarget::ScanField);
+    assert!(
+        !optional
+            .dependencies
+            .contains_key(&WaitNode::FilterConsumer(FilterConsumerRef {
+                filter: RuntimeFilterId::new(44),
+                ordinal: 0,
+            }))
     );
-    assert!(result.is_acyclic());
+    assert!(optional.resolve().unwrap().is_acyclic());
+
+    let mut required = nested_probe_filter_graph(RuntimeFilterConsumerTarget::RequiredScopeScan);
+    assert_eq!(
+        required.resolve(),
+        Err(WaitGraphError::CyclicFilterConsumer(FilterConsumerRef {
+            filter: RuntimeFilterId::new(44),
+            ordinal: 0,
+        }))
+    );
 }
 
 #[test]
@@ -699,48 +677,6 @@ fn wide_set_op_graph_has_one_gate_per_probe() {
 }
 
 #[test]
-fn optional_rf_wait_is_removed_before_judging_required_rf_cycles() {
-    let required = FilterConsumerRef {
-        filter: RuntimeFilterId::new(1),
-        ordinal: 0,
-    };
-    let optional = FilterConsumerRef {
-        filter: RuntimeFilterId::new(2),
-        ordinal: 0,
-    };
-    let required_gate = WaitNode::FilterConsumer(required);
-    let optional_gate = WaitNode::FilterConsumer(optional);
-    let required_build = WaitNode::Filter(required.filter);
-    let optional_build = WaitNode::Filter(optional.filter);
-    // Required TopN build -> ordinary blocking consumer -> ordinary build ->
-    // TopN consumer -> TopN build. Only the ordinary wait may be removed.
-    let mut graph = WaitGraph::default();
-    graph.non_downgradable.insert(required);
-    graph.add_edge(
-        required_gate,
-        required_build,
-        WaitEdgeKind::FilterWait(required),
-    );
-    graph.add_edge(required_build, optional_gate, WaitEdgeKind::DataWait);
-    graph.add_edge(
-        optional_gate,
-        optional_build,
-        WaitEdgeKind::FilterWait(optional),
-    );
-    graph.add_edge(optional_build, required_gate, WaitEdgeKind::DataWait);
-    let resolved = resolve_retained(&mut graph, |_, _| {
-        panic!("optional RF must be fixed before CTE selection")
-    });
-    assert_eq!(resolved.filter_downgrades.as_ref(), &[optional]);
-    assert!(resolved.remaining_cycle.is_none());
-    assert!(resolved.retained.is_empty());
-    assert!(
-        graph.dependencies[&required_gate][&required_build]
-            .contains(&WaitEdgeKind::FilterWait(required))
-    );
-}
-
-#[test]
 fn required_rf_wait_is_rejected_when_its_own_cycle_remains() {
     let required = FilterConsumerRef {
         filter: RuntimeFilterId::new(1),
@@ -749,12 +685,11 @@ fn required_rf_wait_is_rejected_when_its_own_cycle_remains() {
     let gate = WaitNode::FilterConsumer(required);
     let build = WaitNode::Filter(required.filter);
     let mut graph = WaitGraph::default();
-    graph.non_downgradable.insert(required);
     graph.add_edge(gate, build, WaitEdgeKind::FilterWait(required));
     graph.add_edge(build, gate, WaitEdgeKind::DataWait);
     assert_eq!(
         graph.resolve(),
-        Err(WaitGraphError::UnresolvableFilterConsumer(required))
+        Err(WaitGraphError::CyclicFilterConsumer(required))
     );
 }
 
@@ -856,17 +791,8 @@ fn graph_resolution_observes_the_original_control_and_latches_its_first_refusal(
 }
 
 #[test]
-fn frozen_wait_inspection_keeps_every_optional_rf_edge_until_planning_resolves_it() {
-    let mut fixture = Fixture::default();
-    fixture.values(0, 0);
-    fixture.values(0, 1);
-    fixture.hash_join(0, 2, 0, 1, JoinSide::Right);
-    fixture.values(0, 3);
-    fixture.hash_join(0, 4, 2, 3, JoinSide::Left);
-    let mut filter = membership_filter(44, operator(0, 4), operator(0, 2));
-    filter.producer.apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 };
-    filter.consumers[0].apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 };
-    let mut graph = fixture.finish(&[filter]);
+fn frozen_wait_inspection_reports_a_required_filter_cycle_without_changing_the_graph() {
+    let graph = nested_probe_filter_graph(RuntimeFilterConsumerTarget::RequiredScopeScan);
     let before = graph.dependencies.clone();
     let mut work = CompileCheckpoints::try_new(
         &TestCompileControl,
@@ -877,15 +803,6 @@ fn frozen_wait_inspection_keeps_every_optional_rf_edge_until_planning_resolves_i
     work.finish().unwrap();
     assert!(cycles.filter);
     assert_eq!(graph.dependencies, before);
-    let resolution = graph.resolve().unwrap();
-    assert_eq!(
-        resolution.filter_downgrades.as_ref(),
-        &[FilterConsumerRef {
-            filter: RuntimeFilterId::new(44),
-            ordinal: 0,
-        }]
-    );
-    assert!(resolution.is_acyclic());
 }
 
 #[test]
@@ -922,7 +839,6 @@ fn a_second_required_scan_can_close_a_cross_scope_wait_cycle() {
             for (ordinal, scan) in scans.into_iter().enumerate() {
                 let consumer = FilterConsumerRef { filter, ordinal };
                 let gate = WaitNode::FilterConsumer(consumer);
-                graph.non_downgradable.insert(consumer);
                 graph.add_edge(
                     WaitNode::Backpressure(scan),
                     gate,
@@ -938,7 +854,7 @@ fn a_second_required_scan_can_close_a_cross_scope_wait_cycle() {
         if active.len() == 2 {
             assert!(matches!(
                 graph.resolve(),
-                Err(WaitGraphError::UnresolvableFilterConsumer(consumer)) if consumer.ordinal == 1
+                Err(WaitGraphError::CyclicFilterConsumer(consumer)) if consumer.ordinal == 1
             ));
         } else {
             assert!(graph.resolve().unwrap().is_acyclic());

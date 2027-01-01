@@ -149,8 +149,22 @@ impl AnalyzerContext<'_> {
         origin: Span,
     ) -> Result<TypedExpr, AnalyzeError> {
         let child = self.nested_context(Some(std::rc::Rc::new(scope.clone())));
+        let reads_before = child.cte_registry.borrow().correlated_reads.len();
         let mut inner = child.analyze_query(query)?;
         let mut outer_columns = child.enclosing_reads(&inner);
+        {
+            // A WITH query is planned where this subquery reads it, so its
+            // outer columns are reads of the subquery as well. Queries further
+            // out only need the ones that they cannot provide themselves.
+            let mut registry = child.cte_registry.borrow_mut();
+            let reads = registry.correlated_reads.split_off(reads_before);
+            outer_columns.extend_from_slice(&reads);
+            registry.correlated_reads.extend(
+                reads
+                    .into_iter()
+                    .filter(|column| self.is_enclosing_column(*column)),
+            );
+        }
         outer_columns.sort_unstable();
         outer_columns.dedup();
         self.absorb_semantic_scope(&child);

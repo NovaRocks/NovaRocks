@@ -32,10 +32,7 @@ use novarocks_query::{
     preparation::activation::{attempt_runtime_failure, projection_message},
 };
 use novarocks_rpc_codec::TransportBudget;
-use std::{
-    sync::{Arc, Weak},
-    time::Duration,
-};
+use std::sync::{Arc, Weak};
 
 #[cfg(test)]
 pub(crate) mod child_tests;
@@ -121,7 +118,6 @@ pub(crate) struct CoordinatorBackendLogicalExecutionRuntime {
     dispatcher: DispatchExecutor,
     transport_budget: TransportBudget,
     task_update_retry_policy: TaskUpdateRetryPolicy,
-    split_initial_wait_cap: Option<Duration>,
     split_affinity: novarocks_coordination::split::SplitAffinityPolicy,
     lifecycle_diagnostics:
         Arc<novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
@@ -178,7 +174,6 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         attempt_runtime: Arc<crate::coordination::install::Process>,
         dispatcher: DispatchExecutor,
         task_update_retry_policy: TaskUpdateRetryPolicy,
-        split_initial_wait_cap: Option<Duration>,
         split_affinity: novarocks_coordination::split::SplitAffinityPolicy,
         lifecycle_diagnostics: Arc<
             novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics,
@@ -205,7 +200,6 @@ impl CoordinatorBackendLogicalExecutionRuntime {
             dispatcher,
             transport_budget,
             task_update_retry_policy,
-            split_initial_wait_cap,
             split_affinity,
             lifecycle_diagnostics,
         }
@@ -264,7 +258,6 @@ impl AttemptRuntime for CoordinatorBackendLogicalExecutionRuntime {
             self.data_runtime.clone(),
             self.dispatcher.clone(),
             self.task_update_retry_policy,
-            self.split_initial_wait_cap,
             self.split_affinity,
             self.lifecycle_diagnostics.clone(),
             #[cfg(novarocks_dev_controls)]

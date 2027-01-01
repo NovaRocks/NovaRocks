@@ -350,7 +350,8 @@ has a new process identity and can serve future placements.
 `query-concurrency/subscription-liveness` 分开检查同一目标满流扩连接、同连接单流重置及
 双向暂停 Data 代理。保活超时、当前流退出和 BE 放弃各有独立观测。
 `query-concurrency/success-before-release-ack` 在正常关闭确认受阻时检查成功页、
-许可归还与原进程替换。`runtime-filter/final-node-execution-diagnostics` 核对每个参与的
+许可归还与原进程替换。`runtime-filter/late-filter` 停住两个 Join Task 的构建，让探测扫描先放过几批，
+再核对过滤晚到后只作用于余下的批。`runtime-filter/final-node-execution-diagnostics` 核对每个参与的
 关闭确认、最终计数、RF 封存及同一份按需短读，保留无需求、超时和失败分支。
 
 ### 内存归属观测

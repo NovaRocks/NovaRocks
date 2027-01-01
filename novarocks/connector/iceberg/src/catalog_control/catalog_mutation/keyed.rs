@@ -151,7 +151,12 @@ fn prepare_storage_prefix(
             CatalogTableName::new(target.namespace.clone(), target.table.clone()),
         ))
         .map_err(connector_unsupported)?;
-    let prefix = prepare_set_table_property_entries(metadata, properties.iter(), &request.context)?;
+    let prefix = prepare_set_table_property_entries(
+        metadata,
+        properties.iter(),
+        ExtraPropertyWrite::AlterMaterializedView,
+        &request.context,
+    )?;
     let encoded = serde_json::to_value(&prefix.updates)
         .map(crate::commit::model::canonical_json)
         .and_then(|value| serde_json::to_vec(&value))

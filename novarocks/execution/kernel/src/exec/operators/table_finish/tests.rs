@@ -580,8 +580,6 @@ fn composite_runtime_state(
                 partitioning_buffer_bytes:
                     crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                 local_exchange_buffer_bytes: 1024,
-                runtime_filter_scan_wait_time_ms_override: None,
-                runtime_filter_wait_timeout_ms_override: None,
                 sink_io_worker_threads: 1,
                 sink_io_max_blocking_threads: 1,
             },
@@ -2903,7 +2901,7 @@ mod compiled_fixture {
                         "builtin.aggregate/any_value/selected-v1",
                     )
                     .unwrap(),
-                    abi: PureKernelAbi::AggregateV1,
+                    abi: PureKernelAbi::AggregateWindowV1,
                 },
                 aggregate_state_format: Some(
                     AggregateStateFormatIdentity::try_new("novarocks/any_value/state-v1").unwrap(),

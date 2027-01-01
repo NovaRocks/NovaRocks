@@ -1,0 +1,53 @@
+-- query 3
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+v	NULL	5.0	0.0	NULL	10	100000
+NULL	NULL	NULL	NULL	5.0	NULL	NULL
+
+-- query 5
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+v	NULL	3.0	0.0	NULL	10	100000
+NULL	NULL	NULL	NULL	6.0	NULL	NULL
+
+-- query 7
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+v	NULL	5.0	0.0	NULL	10	100000
+NULL	NULL	NULL	NULL	5.0	NULL	NULL
+
+-- query 9
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+v	NULL	6.0	0.0	NULL	10	100000
+NULL	NULL	NULL	NULL	6.0	NULL	NULL
+
+-- query 11
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+v	NULL	3.0	0.0	NULL	10	100000
+NULL	NULL	NULL	NULL	6.0	NULL	NULL
+
+-- query 13
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+v	NULL	5.0	0.0	NULL	10.5	100000.5
+NULL	NULL	NULL	NULL	5.0	NULL	NULL
+
+-- query 15
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+v	NULL	6.0	0.0	NULL	10.5	100000.5
+NULL	NULL	NULL	NULL	6.0	NULL	NULL
+
+-- query 17
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+v	NULL	5.0	0.0	NULL	10.25	100000.25
+NULL	NULL	NULL	NULL	5.0	NULL	NULL
+
+-- query 19
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+v	NULL	3.0	0.0	NULL	10.25	100000.25
+NULL	NULL	NULL	NULL	6.0	NULL	NULL

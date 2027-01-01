@@ -506,13 +506,10 @@ impl TypedConnectorReadMetadata for Runtime {
 use push::dynamic::{Restriction, Targets};
 struct Single(Option<Split>, Option<Targets>);
 impl TypedConnectorSplitSource<Runtime> for Single {
-    fn default_initial_wait_cap(&self) -> Option<std::time::Duration> {
-        None
-    }
-    fn initial_dynamic_filter_wait_request(&self) -> std::time::Duration {
+    fn dynamic_filter_targets(&self) -> DynamicFilterTargets<Key> {
         self.1
             .as_ref()
-            .map_or(std::time::Duration::ZERO, |t| t.wait)
+            .map_or_else(DynamicFilterTargets::none, Targets::filters)
     }
     fn next_batch(
         &mut self,

@@ -197,7 +197,8 @@ fn trino_query_set_precedence_and_parentheses_survive_flattening() {
     };
     assert_eq!(union.inputs.len(), 2);
     assert!(matches!(union.inputs[0], SetExpr::Query(_)));
-    let parsed = query("SELECT 1 UNION ALL CORRESPONDING BY (x) SELECT 2 UNION ALL SELECT 3");
+    let source = "SELECT 1 UNION ALL CORRESPONDING BY (x) SELECT 2 UNION ALL SELECT 3";
+    let parsed = query(source);
     let SetExpr::SetOperation(union) = parsed.body.as_ref() else {
         panic!()
     };
@@ -205,7 +206,12 @@ fn trino_query_set_precedence_and_parentheses_survive_flattening() {
     let SetExpr::SetOperation(left) = &union.inputs[0] else {
         panic!()
     };
-    assert_eq!(left.corresponding.as_ref().unwrap().columns[0].value, "x");
+    let corresponding = left.corresponding.as_ref().unwrap();
+    assert_eq!(corresponding.columns[0].value, "x");
+    assert_eq!(
+        &source[corresponding.span.start()..corresponding.span.end()],
+        "UNION ALL CORRESPONDING BY (x)"
+    );
 }
 
 #[test]

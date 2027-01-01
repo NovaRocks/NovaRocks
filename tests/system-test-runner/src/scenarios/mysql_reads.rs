@@ -230,6 +230,13 @@ impl Fixture {
             CREATE TABLE seq (id INT PRIMARY KEY);
             INSERT INTO seq WITH RECURSIVE n AS (SELECT 1 AS i UNION ALL SELECT i+1 FROM n WHERE i<512) SELECT i FROM n;
             CREATE VIEW gate_keys AS SELECT id FROM seq WHERE id = 7 AND GET_LOCK('{db}',120) = 1;
+            CREATE VIEW seven AS SELECT id FROM seq WHERE id = 7;
+            CREATE TABLE many (id INT PRIMARY KEY);
+            INSERT INTO many SELECT (a.id-1)*512+b.id FROM seq a CROSS JOIN seq b;
+            CREATE VIEW unfinished_keys AS SELECT IF(id<262144,id,IF(GET_LOCK('{db}',120),id,NULL)) AS id FROM many;
+            CREATE TABLE shifts (id INT PRIMARY KEY, started DATETIME(6) NOT NULL);
+            INSERT INTO shifts SELECT id, TIMESTAMP'2024-01-01 00:00:00' + INTERVAL id SECOND FROM seq;
+            CREATE VIEW gate_shift AS SELECT started FROM shifts WHERE id = 7 AND GET_LOCK('{db}',120) = 1;
             CREATE VIEW chunks AS SELECT id, REPEAT('a',131072) AS body FROM seq;
             CREATE VIEW blocked AS SELECT id, IF(id=1,IF(GET_LOCK('{db}',120), 'end','timeout'),'next') AS body FROM seq;
             CREATE VIEW partial_rows AS SELECT id, IF(id<=16,REPEAT('a',131072),IF(GET_LOCK('{db}',120),REPEAT('b',131072),'timeout')) AS body FROM seq;"))?;
@@ -588,20 +595,76 @@ impl Fixture {
         }
         let before = self.data("seq")?.len();
         let delayed = sql("live.dynamic_filtering_wait_timeout='0s'");
-        // Release the build only after observing the probe on MySQL.
+        self.probe_before_build_ends(actor, deadline, "seq", &delayed)?;
+        self.verify_probe(before, false)?;
+        self.unfinished_builds(actor, deadline)
+    }
+    /// The probe has to reach MySQL while the lock still keeps a build open.
+    /// Returns the remote statement of the probe.
+    fn probe_before_build_ends(
+        &self,
+        actor: &TrinoClient,
+        deadline: Instant,
+        table: &str,
+        sql: &str,
+    ) -> Result<String> {
+        let before = self.data(table)?.len();
         std::thread::scope(|scope| -> Result<()> {
             let read = self.with_lock(|| {
-                let handle = scope.spawn(|| query(actor, &delayed));
-                wait(deadline, || Ok(self.data("seq")?.len() > before))?;
+                let handle = scope.spawn(|| query(actor, sql));
+                wait(deadline, || Ok(self.data(table)?.len() > before))?;
                 Ok(handle)
             })?;
             let (_, rows) = read
                 .join()
                 .map_err(|_| anyhow::anyhow!("Delayed join panicked"))??;
-            ensure!(rows == [json!([7])]);
+            ensure!(rows == [json!([7])], "{rows:?}");
             Ok(())
         })?;
-        self.verify_probe(before, false)
+        let log = self.data(table)?;
+        ensure!(log.len() == before + 1, "{log:?}");
+        Ok(log[before][1].clone())
+    }
+    /// The wait limit exceeds the scenario, so only the filters can end a wait.
+    fn unfinished_builds(&self, actor: &TrinoClient, deadline: Instant) -> Result<()> {
+        let db = &self.db;
+        let small = format!("JOIN east.{db}.seven a ON l.id=a.id");
+        let gate = format!("JOIN east.{db}.gate_shift b ON l.started=b.started");
+        for (table, joins, bindings, filtered) in [
+            // One driver sees more keys than a range filter accepts and gives
+            // up. The rest of its input stays behind the lock.
+            (
+                "seq",
+                format!("{small} JOIN east.{db}.unfinished_keys b ON l.id=b.id"),
+                2,
+                true,
+            ),
+            // MySQL cannot take a DATETIME filter, so the scan ignores it.
+            ("shifts", format!("{small} {gate}"), 2, true),
+            ("shifts", gate.clone(), 1, false),
+        ] {
+            let options = "join_distribution_type='BROADCAST', join_reordering_strategy='NONE', enable_dynamic_filtering=true, task_concurrency=1, live.dynamic_filtering_wait_timeout='1h'";
+            let select = format!("SELECT l.id FROM live.{db}.{table} l {joins}");
+            let (_, plan) = query(
+                actor,
+                &format!(
+                    "EXPLAIN WITH SESSION novarocks_explain_detail='VERBOSE', {options} {select}"
+                ),
+            )?;
+            let plan = serde_json::to_string(&plan)?;
+            ensure!(
+                plan.matches("consumer binding").count() == bindings,
+                "{plan}"
+            );
+            let sent = self.probe_before_build_ends(
+                actor,
+                deadline,
+                table,
+                &format!("WITH SESSION {options} {select}"),
+            )?;
+            ensure!(sent.contains(" WHERE ") == filtered, "{sent}");
+        }
+        Ok(())
     }
     fn verify_probe(&self, before: usize, filtered: bool) -> Result<()> {
         let log = self.data("seq")?;

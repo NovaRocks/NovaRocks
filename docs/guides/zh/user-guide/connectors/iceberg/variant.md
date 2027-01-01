@@ -51,6 +51,8 @@ WHERE id < 1000;
 
 `CAST(json_value AS VARIANT)` 从 SQL JSON 构造相应的对象、数组或原语。`CAST(text AS VARIANT)` 构造 Variant 字符串。需要解析 JSON 文本时，先把文本解析成 JSON，再转为 VARIANT。`CAST(v AS JSON)` 保留 JSON 可见的结构与数字呈现。Variant 的 SQL 转换与关系键规则见 [ADR-0287](../../../../../adr/ADR-0287-native-variant-value-and-relation-contract.md)。
 
+JSON 整数转成 VARIANT 时保留精确值，范围为 −2¹²⁷ 到 2¹²⁷−1，超出时报 `INVALID_CAST_ARGUMENT`。39 位整数可以转回 VARCHAR、JSON 和 DOUBLE，转 DECIMAL 时因最多 38 位而报错。VARIANT 中绝对值不小于 1E38 的 DOUBLE 不与整数或 DECIMAL 相等，分组时也各成一组。
+
 ## Manifest 统计限制
 
 当前 SDK 不能读取其他引擎写入的 Variant 列 bounds。Connector 的本地错误链保留加载失败的原始错误；表的任一历史 schema 出现过 Variant，就追加以下本地诊断：

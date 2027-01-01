@@ -434,9 +434,6 @@ fn filter() -> p::FragmentRuntimeFilter {
                     p::RuntimeFilterArtifactCapability::OrderedRange,
                     p::RuntimeFilterArtifactCapability::EmptyDomain,
                 ]),
-                activation: p::RuntimeFilterConsumerActivation::NonBlockingLive {
-                    late_apply: p::LateApplyGranularity::File,
-                },
                 target: p::RuntimeFilterConsumerTarget::AggregateTopNScan,
             },
         }]),
@@ -477,7 +474,7 @@ fn runtime_filter_endpoints_preserve_sparse_unsigned_binding_ids_and_targets() {
     assert_eq!(decode(&raw, &c, limits()).unwrap().0, consumed);
 }
 #[test]
-fn remaining_closed_options_preserve_authored_phase_and_activation() {
+fn remaining_closed_options_preserve_authored_phase_and_target() {
     let c = Control::default();
     let mut f = filter();
     f.domain = p::RuntimeFilterDomain::Membership {
@@ -490,35 +487,10 @@ fn remaining_closed_options_preserve_authored_phase_and_activation() {
     let base = f.consumers[0].consumer.clone();
     f.consumers = [
         p::RuntimeFilterConsumer {
-            activation: p::RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: p::RuntimeFilterConsumerTarget::JoinProbeKey,
-            ..base.clone()
-        },
-        p::RuntimeFilterConsumer {
-            activation: p::RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-                late_apply: p::LateApplyGranularity::Row,
-            },
             target: p::RuntimeFilterConsumerTarget::ScanField,
             ..base.clone()
         },
-        p::RuntimeFilterConsumer {
-            activation: p::RuntimeFilterConsumerActivation::NonBlockingLive {
-                late_apply: p::LateApplyGranularity::Batch,
-            },
-            ..base.clone()
-        },
-        p::RuntimeFilterConsumer {
-            activation: p::RuntimeFilterConsumerActivation::NonBlockingLive {
-                late_apply: p::LateApplyGranularity::RowGroup,
-            },
-            ..base.clone()
-        },
-        p::RuntimeFilterConsumer {
-            activation: p::RuntimeFilterConsumerActivation::NonBlockingLive {
-                late_apply: p::LateApplyGranularity::Split,
-            },
-            ..base
-        },
+        base,
     ]
     .into_iter()
     .enumerate()
@@ -534,11 +506,7 @@ fn remaining_closed_options_preserve_authored_phase_and_activation() {
     let (raw, _) = encode(&source, &c, limits()).unwrap();
     let f = &raw.runtime_filters[0];
     assert!(matches!(
-        f.consumers[0].activation.as_ref().unwrap().kind,
-        Some(wire::runtime_filter_consumer_activation::Kind::BlockingSnapshot(_))
-    ));
-    assert!(matches!(
-        f.consumers[1].target.as_ref().unwrap().kind,
+        f.consumers[0].target.as_ref().unwrap().kind,
         Some(wire::runtime_filter_consumer_target::Kind::JoinKeyScan(_))
     ));
     assert_eq!(decode(&raw, &c, limits()).unwrap().0, source);
@@ -607,7 +575,7 @@ fn missing_closed_headers_and_remote_reference_presence_refuse_without_local_loo
             13 => x.runtime_filters[0].consumers[0].binding_id = None,
             14 => {
                 x.runtime_filters[0].consumers[0]
-                    .activation
+                    .target
                     .as_mut()
                     .unwrap()
                     .kind = None

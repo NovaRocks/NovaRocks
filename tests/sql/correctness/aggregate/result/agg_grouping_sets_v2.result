@@ -326,3 +326,34 @@ a	n
 1	2
 2	2
 NULL	4
+
+-- query 46
+-- types	integer	varchar	bigint	varchar	bigint	varchar	bigint	varchar
+g31	t31	g32	t32	g62	t62	g63	t63
+2147483647	integer	4294967295	bigint	4611686018427387903	bigint	9223372036854775807	bigint
+0	integer	0	bigint	0	bigint	0	bigint
+
+-- query 47
+-- types	integer	varchar	bigint	varchar	bigint	varchar	bigint	varchar
+g31	t31	g32	t32	g62	t62	g63	t63
+2147483647	integer	4294967295	bigint	4611686018427387903	bigint	9223372036854775807	bigint
+
+-- query 48
+-- types	integer	bigint
+a	g
+NULL	9223372036854775807
+1	0
+2	0
+
+-- query 49
+-- types	integer	bigint
+a	g
+1	0
+NULL	9223372036854775807
+2	0
+
+-- query 50
+-- types	integer	bigint
+a	n
+NULL	1
+1	1

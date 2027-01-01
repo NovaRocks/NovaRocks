@@ -102,6 +102,7 @@ fn sql_authored_statistics_program(label: &str, artifact_count: i32) -> Arc<Loca
         namespace: "test".into(),
         table: "statistics".into(),
         version_ordinal: 42,
+        schema_id: 3,
         columns: vec![column],
     };
     let need = statistics_connector_read_need(&scan).unwrap();

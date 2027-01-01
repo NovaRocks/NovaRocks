@@ -18,8 +18,8 @@
 //! Exchange encodings of one COUNT DISTINCT state. The keys themselves live in
 //! the shared set. Numeric DISTINCT sum and avg use another, fixed-width codec.
 
-use super::aggregate_distinct_key::{Bytes, DistinctKeys};
 use novarocks_functions::KernelFailure;
+use novarocks_functions::aggregate_distinct_key::{Bytes, DistinctKeys};
 use novarocks_functions::aggregate_scalar::ScalarStateAllocator;
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
 

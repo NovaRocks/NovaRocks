@@ -17,18 +17,14 @@
 
 //! RPC wire fixtures and focused tests for Worker connector scan execution.
 
-/// Wire fixtures shared by this module's tests and the connector scan decoder's.
-///
-/// They live here because the carrier they build is this module's input; the
-/// decoder tests assert what the decoder does with exactly that carrier.
+/// Connector and wire fixtures shared by the Worker's scan tests.
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod test_support {
     use crate::read_attempt::TaskReadBindingRegistry;
     use novarocks_connector_api::connector::ConnectorExecutionReadBinding;
-    use novarocks_connector_types::ConnectorValueType;
     use novarocks_proto::connector_read as dto;
     use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
-    use novarocks_rpc_codec::connector_read::{ConnectorReadDecoder, encode_value_type};
+    use novarocks_rpc_codec::connector_read::ConnectorReadDecoder;
 
     pub(super) struct FixtureControl;
 
@@ -68,45 +64,6 @@ pub mod test_support {
             ),
             value.into(),
         ))
-    }
-
-    pub fn unconstrained() -> dto::TupleDomain {
-        dto::TupleDomain {
-            none: false,
-            column_domains: Vec::new(),
-        }
-    }
-
-    pub fn column_handle(field_id: i32) -> dto::ColumnHandle {
-        dto::ColumnHandle {
-            connector_payload: Some(encoded_payload(
-                novarocks_connector_types::ConnectorCodecCategory::ReadColumn,
-                bytes::Bytes::from(format!("column-{field_id}")),
-            )),
-        }
-    }
-
-    pub fn catalog_table_handle() -> dto::CatalogTableHandle {
-        dto::CatalogTableHandle {
-            catalog_handle: Some(novarocks_proto::catalog::CatalogHandle {
-                catalog_name: "test.typed".to_owned(),
-                version: vec![1; 32],
-            }),
-            transaction: Some(dto::ConnectorTransactionHandle {
-                connector_payload: Some(encoded_payload(
-                    novarocks_connector_types::ConnectorCodecCategory::ReadView,
-                    bytes::Bytes::from_static(b"transaction"),
-                )),
-            }),
-            relation: Some(dto::catalog_table_handle::Relation::Table(
-                dto::ConnectorTableHandle {
-                    connector_payload: Some(encoded_payload(
-                        novarocks_connector_types::ConnectorCodecCategory::ReadTable,
-                        bytes::Bytes::from_static(b"table"),
-                    )),
-                },
-            )),
-        }
     }
 
     #[derive(Clone, Debug)]
@@ -416,18 +373,25 @@ pub mod test_support {
         )
     }
 
-    pub fn decoded_scan() -> novarocks_rpc_codec::connector_read::DecodedConnectorReadScan {
-        let raw = novarocks_rpc_codec::connector_read::ConnectorTableScanSource::parse(
-            scan_source_proto(),
-            novarocks_rpc_codec::FieldPath::root("scan"),
+    /// The relation of a fixture scan and its one BIGINT assignment `v0`.
+    pub fn fixture_read() -> (
+        novarocks_connector_api::connector::read_stack::ConnectorReadRelation,
+        Vec<novarocks_connector_api::connector::read_stack::runtime::ConnectorReadAssignment>,
+    ) {
+        use novarocks_connector_api::connector::read_stack::{Assignment, ConnectorReadRelation};
+        let adapter = fixture_codec().adapter;
+        let relation = ConnectorReadRelation::new(
+            novarocks_connector_types::ConnectorReadRelationKind::Table,
+            adapter.wrap_table(FixtureTable),
+            adapter.wrap_transaction(()),
+        );
+        let assignment = Assignment::try_new(
+            "v0",
+            adapter.wrap_column(FixtureColumn(1)),
+            novarocks_connector_types::ConnectorValueType::BigInt,
         )
-        .expect("scan");
-        novarocks_rpc_codec::connector_read::DecodedConnectorReadScan::decode(
-            &fixture_codec(),
-            &raw,
-            &FixtureControl,
-        )
-        .expect("decoded scan")
+        .expect("fixture assignment");
+        (relation, vec![assignment])
     }
 
     pub fn decoded_scheduled_split(
@@ -444,8 +408,8 @@ pub mod test_support {
             .expect("decoded split")
     }
 
-    /// The runtime bundle a connector scan decode needs, wired to the same binding
-    /// generation `catalog_table_handle` names.
+    /// The runtime bundle a connector scan binding needs, wired to the binding
+    /// generation of the installed fixture connector.
     pub fn connector_scan_runtime() -> crate::ConnectorScanRuntime {
         struct NoVendedStorageResolver;
 
@@ -510,26 +474,10 @@ pub mod test_support {
             }),
             queues,
             session,
-            std::sync::Arc::new(|| Ok(None)),
             std::sync::Arc::new(TaskReadBindingRegistry::new()),
             std::sync::Arc::new(NoVendedStorageResolver),
             crate::execution_test_support::test_scan_stream_host(),
         )
-    }
-
-    pub fn scan_source_proto() -> dto::ConnectorTableScanSource {
-        dto::ConnectorTableScanSource {
-            table: Some(catalog_table_handle()),
-            assignments: vec![dto::ScanAssignment {
-                variable: "v0".to_owned(),
-                column: Some(column_handle(1)),
-                value_type: Some(encode_value_type(ConnectorValueType::BigInt)),
-            }],
-            enforced_predicate: Some(unconstrained()),
-            unenforced_predicate: Some(unconstrained()),
-            remaining_expression: None,
-            dynamic_filters: Vec::new(),
-        }
     }
 
     pub fn split_proto(plan_node_id: i32, sequence_id: u64) -> dto::ScheduledSplit {
@@ -571,8 +519,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::ConnectorReadDescriptor;
-    use crate::RuntimeFilterSessionResolver;
-    use crate::connector_scan_filter::ConnectorScanLiveDynamicFilterFactory;
     use crate::connector_scan_source::{ConnectorScanSource, TaskScanCapacity};
     use crate::read_attempt::ReceivedReadSplit;
     use arrow::array::{ArrayRef, Int64Array};
@@ -588,21 +534,10 @@ mod tests {
     use novarocks_execution::exec::pipeline::driver_step::ConnectorTurnControl;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_local_program::SlotId;
-    use novarocks_proto::connector_read as dto;
     use novarocks_resource_api::stop::{StopSource, StopToken};
-    use novarocks_rpc_codec::FieldPath;
     use novarocks_rpc_codec::connector_read::ConnectorReadDecoder;
-    use novarocks_rpc_codec::connector_read::ConnectorTableScanSource;
 
     use super::*;
-
-    fn scan_source() -> ConnectorTableScanSource {
-        ConnectorTableScanSource::parse(
-            test_support::scan_source_proto(),
-            FieldPath::root("connector_read"),
-        )
-        .expect("valid connector scan source")
-    }
 
     const NODE: i32 = 7;
 
@@ -815,28 +750,14 @@ mod tests {
         }
     }
 
-    /// A scan whose attempt installed no runtime filter.
-    fn no_runtime_filter() -> RuntimeFilterSessionResolver {
-        Arc::new(|| Ok(None))
-    }
-
+    /// The fixture read with a complete dynamic filter over its one column.
     fn descriptor() -> ConnectorReadDescriptor {
-        let wire_scan = scan_source();
-        let decoded_scan = test_support::decoded_scan();
+        let (relation, assignments) = test_support::fixture_read();
+        let covered = BTreeSet::from([assignments[0].column().clone()]);
         ConnectorReadDescriptor::new(
-            decoded_scan.relation().clone(),
-            decoded_scan.assignments().to_vec(),
-            crate::runtime_filter_connector_scan::complete_all_scan_dynamic_filter(
-                &wire_scan,
-                &decoded_scan,
-            ),
-        )
-    }
-
-    fn live_dynamic_filter_factory() -> Arc<dyn ConnectorScanLiveDynamicFilterFactory> {
-        crate::runtime_filter_connector_scan::connector_scan_live_dynamic_filter_factory(
-            scan_source(),
-            test_support::decoded_scan(),
+            relation,
+            assignments,
+            Arc::new(CompleteAllDynamicFilter::new(covered)),
         )
     }
 
@@ -898,37 +819,6 @@ mod tests {
             .expect("integer fixture column")
             .values()
             .to_vec()
-    }
-
-    #[test]
-    fn connector_scan_dynamic_filter_covers_only_the_scans_bound_columns() {
-        let mut proto = test_support::scan_source_proto();
-        proto.dynamic_filters = vec![dto::DynamicFilterBinding {
-            filter_id: 3,
-            variable: "v0".to_owned(),
-        }];
-        let scan = ConnectorTableScanSource::parse(proto, FieldPath::root("scan"))
-            .expect("valid connector scan source");
-        let filter = crate::runtime_filter_connector_scan::complete_all_scan_dynamic_filter(
-            &scan,
-            &test_support::decoded_scan(),
-        );
-        assert_eq!(filter.columns_covered().len(), 1);
-        // Truthful and unconstrained: never blocked, never awaitable.
-        assert!(filter.current_predicate().is_all());
-        assert!(filter.is_complete());
-        assert!(!filter.is_awaitable());
-        assert!(!filter.is_blocked());
-
-        // A scan with no binding covers nothing at all.
-        assert!(
-            crate::runtime_filter_connector_scan::complete_all_scan_dynamic_filter(
-                &scan_source(),
-                &test_support::decoded_scan(),
-            )
-            .columns_covered()
-            .is_empty()
-        );
     }
 
     // ---------------------------------------------------- the driver's stream
@@ -1209,8 +1099,6 @@ mod tests {
                 novarocks_execution::exec::chunk::ChunkSchema::try_new_typed(vec![slot], storage)
                     .expect("complete test output schema")
             }),
-            no_runtime_filter(),
-            live_dynamic_filter_factory(),
             #[cfg(novarocks_dev_controls)]
             None,
             crate::execution_test_support::test_scan_stream_host(),
@@ -1627,18 +1515,14 @@ mod tests {
     }
 
     #[test]
-    fn the_scan_stream_hands_the_substituted_dynamic_filter_to_the_connector() {
+    fn the_scan_stream_hands_the_frozen_dynamic_filter_to_the_connector() {
         let queues = attempt_queues();
         let provider = ScriptedStreamProvider::new(vec![Vec::new()]);
-        let covered = BTreeSet::from([test_support::decoded_scan().assignments()[0]
-            .column()
-            .clone()]);
         let source = stream_source_with(
             Arc::clone(&provider) as Arc<dyn ConnectorPageSourceProvider>,
             Arc::clone(&queues),
             request(StopSource::new().view()),
-        )
-        .with_backend_dynamic_filter(Arc::new(CompleteAllDynamicFilter::new(covered)));
+        );
         let op = bind(&source);
         queues
             .queue(NODE)

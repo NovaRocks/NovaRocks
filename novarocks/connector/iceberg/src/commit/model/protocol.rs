@@ -27,6 +27,7 @@ use std::{collections::BTreeMap, sync::Arc};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CommitOperation {
     Legacy,
+    RegisterFiles,
     Write,
     Insert,
     CreateTable,
@@ -54,6 +55,7 @@ impl CommitOperation {
             Self::Legacy => CommitStyle::Legacy,
             Self::Write
             | Self::Insert
+            | Self::RegisterFiles
             | Self::CreateTable
             | Self::DropExtendedStats
             | Self::Optimize
@@ -149,6 +151,7 @@ impl WriteSessionCommitProtocol {
 #[cfg_attr(test, derive(Clone))]
 pub(crate) enum CommitProtocol {
     Legacy,
+    RegisterFiles,
     CreateTable,
     ReplaceTable,
     Truncate,
@@ -183,6 +186,7 @@ impl CommitProtocol {
     pub(crate) const fn operation(&self) -> CommitOperation {
         match self {
             Self::Legacy => CommitOperation::Legacy,
+            Self::RegisterFiles => CommitOperation::RegisterFiles,
             Self::CreateTable | Self::ReplaceTable => CommitOperation::CreateTable,
             Self::Append { .. } => CommitOperation::Insert,
             Self::Truncate => CommitOperation::Truncate,
@@ -199,6 +203,7 @@ impl CommitProtocol {
     pub(crate) fn window(&self) -> WindowValidation<'_> {
         match self {
             Self::Legacy
+            | Self::RegisterFiles
             | Self::CreateTable
             | Self::ReplaceTable
             | Self::Append { .. }
@@ -223,6 +228,7 @@ impl CommitProtocol {
     pub(crate) const fn writer_schema_spec(&self) -> Option<WriterSchemaSpec> {
         match self {
             Self::Legacy
+            | Self::RegisterFiles
             | Self::CreateTable
             | Self::ReplaceTable
             | Self::Append { .. }
@@ -243,6 +249,7 @@ impl CommitProtocol {
                 })
             }
             Self::Legacy
+            | Self::RegisterFiles
             | Self::CreateTable
             | Self::ReplaceTable
             | Self::Truncate

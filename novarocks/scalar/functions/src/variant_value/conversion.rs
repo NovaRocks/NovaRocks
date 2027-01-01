@@ -68,8 +68,11 @@ impl From<crate::json_value::ObservedError<KernelFailure>> for RowFailure {
 pub(crate) fn primitive(root: VariantRef<'_>) -> Result<Primitive<'_>, RowFailure> {
     match root.value().kind() {
         novarocks_value_arrays::variant::ValueKind::Primitive(value) => {
+            // Wide integers use every value of the 16-byte coefficient.
             if let Some((coefficient, scale, precision)) = decimal(value)
-                && (scale > 38 || coefficient.unsigned_abs() >= 10_u128.pow(u32::from(precision)))
+                && (scale > 38
+                    || precision < 38
+                        && coefficient.unsigned_abs() >= 10_u128.pow(u32::from(precision)))
             {
                 return Err(
                     VariantError::Invalid("invalid Variant decimal scale or precision").into(),

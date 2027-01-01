@@ -28,8 +28,6 @@ pub fn encode_query_options(src: &QueryOptions) -> wire::QueryOptions {
         task_concurrency: src.task_concurrency,
         max_drivers_per_task: src.max_drivers_per_task,
         query_memory_limit_per_node_bytes: src.query_memory_limit_per_node_bytes,
-        runtime_filter_scan_wait_time_ms: src.runtime_filter_scan_wait_time_ms,
-        runtime_filter_wait_timeout_ms: src.runtime_filter_wait_timeout_ms,
 
         runtime_profile_report_interval: src.runtime_profile_report_interval.unwrap_or_default(),
         enable_join_runtime_bitset_filter: src.enable_join_runtime_bitset_filter,
@@ -53,8 +51,6 @@ mod tests {
             runtime_profile_report_interval: Some(7),
             task_concurrency: Some(8),
             query_memory_limit_per_node_bytes: Some(1 << 20),
-            runtime_filter_scan_wait_time_ms: Some(250),
-            runtime_filter_wait_timeout_ms: Some(5_000),
 
             enable_join_runtime_bitset_filter: Some(false),
             global_runtime_filter_build_max_size: Some(1 << 19),
@@ -65,7 +61,6 @@ mod tests {
         assert_eq!(opts.runtime_profile_report_interval, 7);
         assert_eq!(opts.task_concurrency, Some(8));
         assert_eq!(opts.query_memory_limit_per_node_bytes, Some(1 << 20));
-        assert_eq!(opts.runtime_filter_wait_timeout_ms, Some(5_000));
         assert_eq!(opts.enable_join_runtime_bitset_filter, Some(false));
         assert_eq!(opts.global_runtime_filter_build_max_size, 1 << 19);
     }

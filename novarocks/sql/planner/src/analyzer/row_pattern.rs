@@ -33,6 +33,7 @@ use novarocks_scalar_types::{
 use novarocks_sql_parser::printer::print_object_name;
 use novarocks_sql_parser::{Span, ast};
 
+use super::function_name::{is_syntax_form, lookup_name};
 use super::json_path::canonical_name;
 use super::pivot::{expression_text, passed_through, plain_select, resolved_query};
 use super::resolve_from::RelationAlias;
@@ -684,7 +685,7 @@ impl AnalyzerContext<'_> {
         let every_field = |argument: &&ast::CallArgument| matches!(&argument.value, ast::Expr::Dereference(it) if it.field.is_none());
         let label = call.arguments.iter().find(every_field);
         if let Some(label) = label
-            && (name != "count" || call.arguments.len() > 1)
+            && (lookup_name(&call.name).as_deref() != Some("count") || call.arguments.len() > 1)
         {
             return Err(AnalyzeError::at(
                 AnalyzeErrorKind::InvalidFunctionArgument,
@@ -1285,12 +1286,9 @@ impl ast::Visit for PatternExpressionCheck<'_, '_> {
 /// The name of a function that only a row pattern has. A quoted name is an
 /// ordinary function.
 fn pattern_function(name: &ast::ObjectName) -> Option<&'static str> {
-    match name.parts.as_slice() {
-        [part] if !part.quoted => PATTERN_FUNCTIONS
-            .into_iter()
-            .find(|function| part.value.eq_ignore_ascii_case(function)),
-        _ => None,
-    }
+    PATTERN_FUNCTIONS
+        .into_iter()
+        .find(|function| is_syntax_form(name, function))
 }
 
 fn navigation_function(name: &ast::ObjectName) -> Option<&'static str> {

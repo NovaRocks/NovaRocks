@@ -1525,31 +1525,15 @@ enum RuntimeFilterArtifactCapability {
   RUNTIME_FILTER_ARTIFACT_CAPABILITY_ORDERED_RANGE = 2;
   RUNTIME_FILTER_ARTIFACT_CAPABILITY_EMPTY_DOMAIN = 3;
 }
-enum LateApplyGranularity {
-  LATE_APPLY_GRANULARITY_UNSPECIFIED = 0;
-  LATE_APPLY_GRANULARITY_ROW = 1;
-  LATE_APPLY_GRANULARITY_BATCH = 2;
-  LATE_APPLY_GRANULARITY_ROW_GROUP = 3;
-  LATE_APPLY_GRANULARITY_SPLIT = 4;
-  LATE_APPLY_GRANULARITY_FILE = 5;
-}
-message RuntimeFilterConsumerActivation {
-  oneof kind {
-    novarocks.physical_control_v2.Empty blocking_snapshot = 1;
-    LateApplyGranularity start_unfiltered_then_apply_complete = 2;
-    LateApplyGranularity non_blocking_live = 3;
-  }
-}
 message RuntimeFilterConsumerTarget {
   oneof kind {
     novarocks.physical_control_v2.Empty aggregate_topn_scan = 6;
     novarocks.physical_control_v2.Empty content_demand_scan = 7;
     novarocks.physical_control_v2.Empty required_scope_scan = 8;
-    novarocks.physical_control_v2.Empty join_probe_key = 9;
     novarocks.physical_control_v2.Empty join_key_scan = 10;
   }
-  reserved 1, 2, 3, 4, 5;
-  reserved "join_probe_equality_id", "scan_field", "aggregate_topn_scan_field", "content_demand_scan_field", "required_scope_scan_witness_id";
+  reserved 1, 2, 3, 4, 5, 9;
+  reserved "join_probe_equality_id", "join_probe_key", "scan_field", "aggregate_topn_scan_field", "content_demand_scan_field", "required_scope_scan_witness_id";
 }
 message RuntimeFilterProducer {
   RuntimeFilterEndpoint endpoint = 2;
@@ -1568,7 +1552,8 @@ message RuntimeFilterConsumer {
   RuntimeFilterEndpoint endpoint = 1;
   RuntimeFilterApplyPoint apply_point = 2;
   repeated RuntimeFilterArtifactCapability capabilities = 3;
-  RuntimeFilterConsumerActivation activation = 4;
+  reserved 4;
+  reserved "activation";
   RuntimeFilterConsumerTarget target = 5;
   optional uint32 binding_id = 6;
 }

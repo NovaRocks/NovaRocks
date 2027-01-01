@@ -331,3 +331,147 @@ fn display_annotations_do_not_change_executable_package_bytes() {
     };
     assert_eq!(bytes("first"), bytes("other"));
 }
+
+#[test]
+fn runtime_filter_package_roundtrips_numbered_endpoints_byte_identically() {
+    use novarocks_physical_plan as p;
+    use novarocks_physical_plan::RuntimeFilterBindingRole::{Consumer, Producer};
+    use novarocks_physical_plan::testkit::package::frozen_key_scan;
+    use novarocks_physical_plan::testkit::runtime_filter_binding::{
+        BROADCAST_FILTER, BROADCAST_FRAGMENT, PARTITIONED_CONSUMER_FRAGMENT, PARTITIONED_FILTER,
+        PARTITIONED_PRODUCER_FRAGMENT, numbered_plan, scan_node,
+    };
+    use novarocks_plan_codec::physical_package_v2::testkit::decode_limits;
+    use novarocks_plan_codec::physical_package_v2::testkit::roundtrip::{
+        Control, encode, model, mutated, reading_plan_packages, refused,
+    };
+    use novarocks_plan_codec::physical_package_v2::{
+        PackageDecodeError, decode_fragment_package, encode_fragment_package,
+    };
+
+    let plan = numbered_plan();
+    let numbered = p::runtime_filter_bindings(&plan).unwrap();
+    assert_eq!(
+        numbered
+            .iter()
+            .map(|binding| (
+                binding.binding_id.get(),
+                binding.fragment.get(),
+                binding.role
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (1, PARTITIONED_PRODUCER_FRAGMENT, Producer),
+            (2, BROADCAST_FRAGMENT, Producer),
+            (3, BROADCAST_FRAGMENT, Consumer(0)),
+            (4, PARTITIONED_CONSUMER_FRAGMENT, Consumer(0)),
+        ]
+    );
+    let reads = [
+        (BROADCAST_FRAGMENT, BROADCAST_FILTER),
+        (PARTITIONED_CONSUMER_FRAGMENT, PARTITIONED_FILTER),
+    ]
+    .into_iter()
+    .map(|(fragment, filter)| {
+        let fragment = &plan.fragments()[&p::FragmentId::new(fragment)];
+        let scan = scan_node(fragment);
+        let p::NodeKind::Scan { occurrence, .. } = &fragment.nodes()[&scan].kind else {
+            unreachable!("the fixture names its scan")
+        };
+        let filters = [(p::RuntimeFilterId::new(filter), 0)];
+        (*occurrence, frozen_key_scan(fragment, scan, &filters))
+    })
+    .collect();
+    let packages = reading_plan_packages(&plan, &reads);
+    assert_eq!(packages.len(), plan.fragments().len());
+    for (id, package) in &packages {
+        let slice = numbered
+            .iter()
+            .filter(|binding| binding.fragment == *id)
+            .map(|b| b.binding_id)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            package
+                .cuts()
+                .runtime_filters
+                .iter()
+                .flat_map(|f| f
+                    .producer
+                    .iter()
+                    .map(|p| p.binding_id)
+                    .chain(f.consumers.iter().map(|c| c.binding_id)))
+                .collect::<Vec<_>>(),
+            slice,
+            "{}",
+            id.get()
+        );
+        let bytes = encode(package).unwrap_or_else(|e| panic!("{}: {e}", id.get()));
+        let decoded =
+            decode_fragment_package(&bytes, &model(), &decode_limits(), &Control::default())
+                .unwrap_or_else(|e| panic!("{}: {e}", id.get()));
+        assert_eq!(decoded.cuts(), package.cuts(), "{}", id.get());
+        assert_eq!(encode(&decoded).unwrap(), bytes, "{}", id.get());
+    }
+
+    let package = &packages[&p::FragmentId::new(BROADCAST_FRAGMENT)];
+    let dto = encode_fragment_package(package, &Control::default()).unwrap();
+    let local = &dto.cuts.as_ref().unwrap().runtime_filters[0];
+    assert_eq!(local.id, Some(BROADCAST_FILTER));
+    assert_eq!(local.producer.as_ref().unwrap().binding_id, Some(2));
+    assert_eq!(local.consumers[0].binding_id, Some(3));
+    for id in [None, Some(0)] {
+        for producer in [true, false] {
+            let err = refused(&mutated(package, |d| {
+                let filter = &mut d.cuts.as_mut().unwrap().runtime_filters[0];
+                if producer {
+                    filter.producer.as_mut().unwrap().binding_id = id;
+                } else {
+                    filter.consumers[0].binding_id = id;
+                }
+            }));
+            assert!(matches!(err, PackageDecodeError::Node(_)), "{err}");
+        }
+    }
+    // Bindings share one namespace across both producer and consumer sites.
+    for case in 0..2 {
+        let duplicate = refused(&mutated(package, |d| {
+            let filter = &mut d.cuts.as_mut().unwrap().runtime_filters[0];
+            match case {
+                0 => filter.consumers.push(filter.consumers[0].clone()),
+                _ => filter.consumers[0].binding_id = filter.producer.as_ref().unwrap().binding_id,
+            }
+        }));
+        let PackageDecodeError::Package(p::FragmentPackageError::Structure(errors)) = duplicate
+        else {
+            panic!("a repeated binding must fail fragment validation: {duplicate:?}");
+        };
+        assert!(
+            errors
+                .errors()
+                .iter()
+                .any(|e| e.message() == "duplicate runtime filter endpoint binding id"),
+            "{errors:?}"
+        );
+    }
+    for case in 0..4 {
+        let err = refused(&mutated(package, |d| {
+            let filter = &mut d.cuts.as_mut().unwrap().runtime_filters[0];
+            let endpoint = filter.consumers[0].endpoint.as_mut().unwrap();
+            match case {
+                0 => endpoint.node_id = Some(u32::MAX),
+                1 => endpoint.value_ids[0] = u32::MAX,
+                2 => endpoint.fragment_id = Some(u32::MAX),
+                _ => {
+                    filter.consumers[0].apply_point = filter.producer.as_ref().unwrap().apply_point
+                }
+            }
+        }));
+        assert!(
+            matches!(
+                err,
+                PackageDecodeError::Package(p::FragmentPackageError::Structure(_))
+            ),
+            "{err}"
+        );
+    }
+}

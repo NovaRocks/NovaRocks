@@ -1,0 +1,23 @@
+-- query 4
+-- types	varchar	bigint
+name	n
+one	5
+two	5
+
+-- query 6
+-- types	varchar	bigint
+name	n
+one	5
+two	5
+
+-- query 11
+-- types	bigint
+n
+2
+
+-- query 13
+
+-- query 15
+-- types	bigint
+n
+2

@@ -380,12 +380,22 @@ pub struct StatisticsCollectionStartRequest {
     pub context: ConnectorRequestContext,
 }
 
+/// The rows one collection measures and the schema that names its columns.
+///
+/// A schema change creates no snapshot, so the two are selected independently.
+/// Both stay fixed until the scan opens, whatever happens to the table.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StatisticsReadVersion {
+    pub version_ordinal: i64,
+    pub schema_id: i32,
+}
+
 /// Connector planning facts separated from the FE-local publication authority.
 /// The type is intentionally not cloneable or serializable.
 pub struct StatisticsCollectionStart<S: ?Sized = dyn StatisticsCollectionSession> {
     table: ConnectorTableHandle,
     data_version: StatisticsDataVersion,
-    read_version_ordinal: Option<i64>,
+    read_version: Option<StatisticsReadVersion>,
     required_aggregations: Vec<StatisticsRequiredAggregation>,
     session: Box<S>,
 }
@@ -394,19 +404,15 @@ impl StatisticsCollectionStart {
     pub fn try_new(
         table: ConnectorTableHandle,
         data_version: StatisticsDataVersion,
-        read_version_ordinal: Option<i64>,
+        read_version: Option<StatisticsReadVersion>,
         required_aggregations: Vec<StatisticsRequiredAggregation>,
         session: Box<dyn StatisticsCollectionSession>,
     ) -> Result<Self, ConnectorError> {
-        validate_collection_start(
-            &required_aggregations,
-            read_version_ordinal,
-            session.expectations(),
-        )?;
+        validate_collection_start(&required_aggregations, read_version, session.expectations())?;
         Ok(Self {
             table,
             data_version,
-            read_version_ordinal,
+            read_version,
             required_aggregations,
             session,
         })
@@ -417,19 +423,15 @@ impl StatisticsCollectionStart<dyn AsyncStatisticsCollectionSession> {
     pub fn try_new_async(
         table: ConnectorTableHandle,
         data_version: StatisticsDataVersion,
-        read_version_ordinal: Option<i64>,
+        read_version: Option<StatisticsReadVersion>,
         required_aggregations: Vec<StatisticsRequiredAggregation>,
         session: Box<dyn AsyncStatisticsCollectionSession>,
     ) -> Result<Self, ConnectorError> {
-        validate_collection_start(
-            &required_aggregations,
-            read_version_ordinal,
-            session.expectations(),
-        )?;
+        validate_collection_start(&required_aggregations, read_version, session.expectations())?;
         Ok(Self {
             table,
             data_version,
-            read_version_ordinal,
+            read_version,
             required_aggregations,
             session,
         })
@@ -445,8 +447,8 @@ impl<S: ?Sized> StatisticsCollectionStart<S> {
         &self.data_version
     }
 
-    pub const fn read_version_ordinal(&self) -> Option<i64> {
-        self.read_version_ordinal
+    pub const fn read_version(&self) -> Option<StatisticsReadVersion> {
+        self.read_version
     }
 
     pub fn required_aggregations(&self) -> &[StatisticsRequiredAggregation] {
@@ -458,14 +460,14 @@ impl<S: ?Sized> StatisticsCollectionStart<S> {
     ) -> (
         ConnectorTableHandle,
         StatisticsDataVersion,
-        Option<i64>,
+        Option<StatisticsReadVersion>,
         Vec<StatisticsRequiredAggregation>,
         Box<S>,
     ) {
         (
             self.table,
             self.data_version,
-            self.read_version_ordinal,
+            self.read_version,
             self.required_aggregations,
             self.session,
         )
@@ -474,7 +476,7 @@ impl<S: ?Sized> StatisticsCollectionStart<S> {
 
 fn validate_collection_start(
     required_aggregations: &[StatisticsRequiredAggregation],
-    read_version_ordinal: Option<i64>,
+    read_version: Option<StatisticsReadVersion>,
     expectations: &[StatisticsArtifactIdentity],
 ) -> Result<(), ConnectorError> {
     let identities = required_aggregations
@@ -487,10 +489,10 @@ fn validate_collection_start(
             "statistics aggregation requirements contain duplicate artifact identities",
         ));
     }
-    if !required_aggregations.is_empty() && read_version_ordinal.is_none() {
+    if !required_aggregations.is_empty() && read_version.is_none() {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
-            "statistics aggregation requirements need an exact read version ordinal",
+            "statistics aggregation requirements need an exact read version",
         ));
     }
     let planned = required_aggregations
@@ -886,7 +888,7 @@ impl ConnectorStatisticsSession {
         let StatisticsCollectionStart {
             table,
             data_version,
-            read_version_ordinal,
+            read_version,
             required_aggregations,
             session,
         } = start;
@@ -896,7 +898,7 @@ impl ConnectorStatisticsSession {
         Ok(StatisticsCollectionStart {
             table,
             data_version,
-            read_version_ordinal,
+            read_version,
             required_aggregations,
             session: Box::new(GenerationPinnedStatisticsSession {
                 inner: session,
@@ -950,7 +952,7 @@ impl ConnectorStatisticsSession {
         let StatisticsCollectionStart {
             table,
             data_version,
-            read_version_ordinal,
+            read_version,
             required_aggregations,
             session,
         } = start;
@@ -961,7 +963,7 @@ impl ConnectorStatisticsSession {
         StatisticsCollectionStart::try_new(
             table,
             data_version,
-            read_version_ordinal,
+            read_version,
             required_aggregations,
             session,
         )
@@ -1423,6 +1425,11 @@ mod tests {
         }
     }
 
+    const READ_VERSION: StatisticsReadVersion = StatisticsReadVersion {
+        version_ordinal: 7,
+        schema_id: 0,
+    };
+
     fn data_version(token: &'static [u8]) -> StatisticsDataVersion {
         StatisticsDataVersion::new(Bytes::from_static(token))
     }
@@ -1442,7 +1449,7 @@ mod tests {
             )
             .unwrap(),
             data_version(b"data-v1"),
-            Some(7),
+            Some(READ_VERSION),
             requirements,
             test_session(reversed),
         ) {
@@ -1468,7 +1475,7 @@ mod tests {
             StatisticsCollectionStart::try_new(
                 table.clone(),
                 data_version(b"data-v1"),
-                Some(7),
+                Some(READ_VERSION),
                 duplicate,
                 test_session(expectations),
             )
