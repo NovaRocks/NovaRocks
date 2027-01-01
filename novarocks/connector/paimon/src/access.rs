@@ -49,7 +49,7 @@ impl Storage {
         self
     }
     pub fn with_metastore(mut self, catalog: crate::hms::config::Discovery) -> Self {
-        self.hms = Some(catalog.client);
+        self.hms = Some(Arc::new(catalog));
         self
     }
     pub fn new(

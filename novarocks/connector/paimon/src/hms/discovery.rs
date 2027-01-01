@@ -17,13 +17,14 @@
 
 //! Only the shared client resolves metastore calls. The connector checks
 //! ordinary Paimon registration and location before allowing SDK storage I/O.
+use super::config::Discovery;
 use crate::{catalog::ordinary, file_io::Warehouse};
 use async_trait::async_trait;
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorRequestContext as Request,
 };
 use novarocks_connector_types::{ConnectorError as Error, ConnectorErrorKind as Kind};
-use novarocks_hive_metastore::{Client, ErrorKind, MetastoreError, Table};
+use novarocks_hive_metastore::{ErrorKind, MetastoreError, Table};
 use novarocks_resource_api::ThriftServiceOrigin;
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -61,15 +62,16 @@ pub(crate) trait Directory: Send + Sync {
 }
 
 #[async_trait]
-impl Directory for Client {
+impl Directory for Discovery {
     fn endpoint(&self) -> &ThriftServiceOrigin {
-        Client::endpoint(self)
+        &self.origin
     }
     async fn databases(&self, ctx: &Request) -> Result<Vec<String>> {
-        Client::databases(self, ctx).await.map_err(failure)
+        self.client.databases(ctx).await.map_err(failure)
     }
     async fn names(&self, ctx: &Request, db: &str) -> Result<Vec<String>> {
         Ok(self
+            .client
             .tables(ctx, db)
             .await
             .map_err(failure)?
@@ -78,7 +80,7 @@ impl Directory for Client {
             .collect())
     }
     async fn lookup(&self, ctx: &Request, db: &str, table: &str) -> Result<Option<Table>> {
-        self.table(ctx, db, table).await.map_err(failure)
+        self.client.table(ctx, db, table).await.map_err(failure)
     }
 }
 

@@ -1,0 +1,173 @@
+-- query 1
+-- types	time(0)	integer
+trade_time	price
+10:03:00	100
+10:07:00	100
+
+-- query 2
+-- types	time(0)	integer
+trade_time	price
+10:03:00	100
+10:07:00	100
+
+-- query 11
+-- types	integer	integer
+k	k
+1	2
+3	1
+
+-- query 12
+-- types	integer	integer
+k	k
+1	1
+3	NULL
+
+-- query 13
+-- types	integer	integer
+k	k
+1	1
+3	1
+
+-- query 14
+-- types	integer	integer
+k	k
+1	1
+3	NULL
+
+-- query 15
+-- types	integer	integer
+k	k
+1	1
+
+-- query 17
+-- types	integer	integer
+k	k
+1	1
+
+-- query 18
+-- types	integer	integer
+k	k
+1	1
+3	1
+
+-- query 19
+-- types	integer	integer
+k	k
+1	NULL
+3	2
+
+-- query 22
+-- types	integer	integer
+k	k
+1	NULL
+3	NULL
+
+-- query 24
+-- types	integer	integer
+k	k
+0	NULL
+
+-- query 26
+-- types	integer	integer
+k	k
+0	NULL
+
+-- query 27
+-- types	integer	integer
+k	k
+0	NULL
+
+-- query 29
+-- types	time(0)	time(0)	integer
+ts	quote_ts	price
+10:03:00	10:00:00	100
+10:07:00	10:00:00	100
+10:08:00	NULL	NULL
+
+-- query 30
+-- types	time(0)	time(0)	integer
+ts	quote_ts	price
+10:03:00	10:00:00	100
+10:07:00	10:05:00	105
+10:08:00	10:00:00	110
+
+-- query 31
+-- types	time(0)	time(0)	integer
+ts	quote_ts	price
+10:03:00	NULL	NULL
+10:07:00	NULL	NULL
+10:08:00	NULL	NULL
+
+-- query 32
+-- types	integer
+price
+10
+10
+
+-- query 33
+-- types	integer	integer
+k	k
+1	NULL
+2	NULL
+
+-- query 34
+-- types	integer	integer
+k	k
+1	1
+2	1
+
+-- query 35
+-- types	integer	integer
+k	k
+1	NULL
+2	NULL
+
+-- query 36
+-- types	integer	integer
+k	k
+1	1
+2	1
+
+-- query 37
+-- types	integer	integer
+k	k
+
+-- query 38
+-- types	integer	integer
+k	k
+1	1
+2	1
+
+-- query 39
+-- types	integer	integer
+k	k
+1	1
+2	NULL
+
+-- query 40
+-- types	integer	integer
+k	k
+1	1
+2	NULL
+
+-- query 41
+-- types	integer	integer
+k	k
+1	1
+2	2
+
+-- query 42
+-- types	integer	integer
+k	k
+1	1
+2	2
+
+-- query 43
+-- types	integer	integer
+k	k
+0	NULL
+
+-- query 44
+-- types	integer	integer
+k	k
+1	NULL

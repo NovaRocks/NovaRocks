@@ -420,8 +420,8 @@ optional	relationPrimary	7		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ,
 optional	relationPrimary	7		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	supported	accept	reviewed-grammar-path	none
 optional	relationPrimary	7		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) EMPTY ON ERROR )	supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	7	jsonTable	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) )	supported	accept	reviewed-grammar-path	none
-optional	relationPrimary	8		1	SELECT * FROM NEAREST ( FROM x WHERE ? MATCH ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	relationPrimary	8	nearest	0	SELECT * FROM NEAREST ( FROM x MATCH ? )	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	relationPrimary	8		1	SELECT * FROM ( VALUES 1 ) t ( k ) CROSS JOIN NEAREST ( FROM ( VALUES 1 ) q ( x ) WHERE q.x = t.k MATCH q.x <= t.k ) AS best ( y )	supported	accept	reviewed-grammar-path	none
+alternative	relationPrimary	8	nearest	0	SELECT * FROM ( VALUES 1 ) t ( k ) CROSS JOIN NEAREST ( FROM ( VALUES 1 ) q ( x ) MATCH q.x <= t.k ) AS best ( y )	supported	accept	reviewed-grammar-path	none
 alternative	jsonTableColumn	1	ordinalityColumn	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x FOR ORDINALITY ) )	supported	accept	reviewed-grammar-path	none
 optional	jsonTableColumn	2		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x PATH 'x' ) )	supported	accept	reviewed-grammar-path	none
 optional	jsonTableColumn	2		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON EMPTY ) )	supported	accept	reviewed-grammar-path	none
@@ -2092,7 +2092,7 @@ alternative	relationPrimary	7		g2.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS 
 alternative	relationPrimary	7		g3.b1.g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) ERROR ON ERROR )	supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	7		g3.b1.g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) EMPTY ON ERROR )	supported	accept	reviewed-grammar-path	none
 alternative	relationPrimary	7		g3.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) EMPTY ON ERROR )	supported	accept	reviewed-grammar-path	none
-alternative	relationPrimary	8		g1.b1	SELECT * FROM NEAREST ( FROM x WHERE ? MATCH ? )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	relationPrimary	8		g1.b1	SELECT * FROM ( VALUES 1 ) t ( k ) CROSS JOIN NEAREST ( FROM ( VALUES 1 ) q ( x ) WHERE q.x = t.k MATCH q.x <= t.k ) AS best ( y )	supported	accept	reviewed-grammar-path	none
 alternative	jsonTableColumn	2		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x PATH 'x' ) )	supported	accept	reviewed-grammar-path	none
 alternative	jsonTableColumn	2		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON EMPTY ) )	supported	accept	reviewed-grammar-path	none
 alternative	jsonTableColumn	2		g3.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x NULL ON ERROR ) )	supported	accept	reviewed-grammar-path	none

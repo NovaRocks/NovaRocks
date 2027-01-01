@@ -16,7 +16,7 @@ provenance:
 code-anchors:
   - "novarocks/storage/fs/src/access.rs (ObjectStoreEndpointIdentity, build_object_store_operator)"
   - "novarocks/storage/fs/src/object_store_signing.rs (ObjectStoreRequestSigner)"
-  - "novarocks/connector/iceberg/src/catalog_config/storage_deployment.rs (prepare_s3_deployment)"
+  - "novarocks/storage/deployment/src/lib.rs (prepare_s3_deployment)"
 ---
 
 ## 问题

@@ -348,6 +348,30 @@ fn partial_topn_switch_preserves_independent_choices_and_diagnostic_disables() {
     }
 }
 
+#[test]
+fn optimize_top_n_ranking_is_independent_of_partial_topn_and_rule_disables() {
+    const RULE: &str = "RankingWindowPredicatePushdown";
+    assert!(SessionOptimizerSettings::default().top_n_ranking_enabled());
+    assert_eq!(
+        SessionOptimizerSettings::declaration_defaults().optimize_top_n_ranking,
+        Some(true)
+    );
+    for enabled in [true, false] {
+        for disabled in [true, false] {
+            let settings = SessionOptimizerSettings {
+                optimize_top_n_ranking: Some(enabled),
+                use_partial_topn: Some(!enabled),
+                disabled_rules: if disabled { vec![RULE.into()] } else { vec![] },
+                ..Default::default()
+            };
+            let options = OptimizerOptions::from_session(&settings, workers(3));
+            assert_eq!(settings.top_n_ranking_enabled(), enabled);
+            assert_eq!(options.order_policy().split, !enabled);
+            assert_eq!(options.is_enabled(RULE), !disabled);
+        }
+    }
+}
+
 /// Eligibility for ordinary equality is semantic, independent of rule disables.
 #[test]
 fn filtering_semi_join_rewrite_uses_the_frozen_session() {

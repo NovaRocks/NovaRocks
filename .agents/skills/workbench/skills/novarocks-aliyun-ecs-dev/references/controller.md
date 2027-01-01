@@ -49,8 +49,15 @@ aliyun ecs DescribeLaunchTemplateVersions --profile "$ALIBABA_CLOUD_PROFILE" \
 | `instance_ram_role`、`ssh` | 本部署示例角色 `novarocks-ecs`；`ssh.transport` 选 `workbench`，填实际 Workbench profile、开发账户及其 home。镜像激活使用制镜时的账户和 home。 |
 | `oss`、`data` | 前者存控制记录、源码交付和归档，后者存 SQL 数据。可以共用桶，两条前缀必须互不包含。控制端会在数据前缀下分配 `<task>/<attempt>/`。 |
 | `deadline`、`launch_overrides` | 为编译测试、上传和释放留出时间。按部署给出所需安全组、交换机等，默认沿用模板的购买方式。 |
+| `storage_sha` | 可选。独立工作盘的挂载、扩容和卸载脚本单独固定到受信完整提交，省略时用原任务的 `preparation_sha`。 |
 | `work_disk` | 指定 `zone_id`、`category=cloud_essd`、`performance_level=PL0` 和新盘的 `size_gib`。指定已有盘时按实际容量登记。 |
 | `cargo_registry` | 独立工作盘部署的可选顶层字段。默认 `aliyun`，显式选择官方源用 `crates-io`。 |
+
+## 独立工作盘在线扩容
+
+独立工作盘按盘 ID 和原文件系统身份恢复，容量从 ECS 现查。用户批准目标容量和费用后，可按[在线扩容独立工作盘](../../../../../../tools/ci/aliyun_ci/README.md#在线扩容独立工作盘)运行 `dev-resize`。云端扩容需要目标盘的 `ecs:ResizeDisk` 权限。旧任务应固定支持扩容的 `storage_sha`，不改既有任务记录。
+
+多任务共用一份 RAM 策略时，在授权 `ecs:ModifyDiskAttribute` 管理已有工作盘的 `Action` 数组中添加 `ecs:ResizeDisk`，保留部署地域、账户下的 `disk/*` 资源范围和 `acs:ResourceTag/deployment`、`acs:ResourceTag/repository` 两个标签条件。新建资源使用的 `acs:RequestTag` 条件不适用于这一步。使用该策略的其他开发任务也能按原有标签范围操作。控制端仍逐次核对任务、当前挂载和原盘 ID。权限不足时报告请求 ID，由管理员核实策略，勿自行变更 RAM。
 
 ## 托管实例续期
 

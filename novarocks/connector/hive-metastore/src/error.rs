@@ -47,21 +47,21 @@ pub enum ErrorKind {
 /// Keep the original exception for diagnostics and for the method-level retry policy.
 #[derive(Debug)]
 pub struct MetastoreError {
-    pub endpoint: ThriftServiceOrigin,
+    pub endpoint: Option<ThriftServiceOrigin>,
     pub method: Method,
     pub kind: ErrorKind,
     cause: Box<dyn std::error::Error + Send + Sync>,
 }
 
 impl MetastoreError {
-    pub(crate) fn new(
-        endpoint: &ThriftServiceOrigin,
+    pub(crate) fn new<'a>(
+        endpoint: impl Into<Option<&'a ThriftServiceOrigin>>,
         method: Method,
         kind: ErrorKind,
         cause: impl Into<Box<dyn std::error::Error + Send + Sync>>,
     ) -> Self {
         Self {
-            endpoint: endpoint.clone(),
+            endpoint: endpoint.into().cloned(),
             method,
             kind,
             cause: cause.into(),
@@ -125,13 +125,11 @@ impl MetastoreError {
 
 impl fmt::Display for MetastoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "Hive Metastore {:?} failed at {} ({:?})",
-            self.method,
-            self.endpoint.as_str(),
-            self.kind
-        )
+        write!(f, "Hive Metastore {:?} failed", self.method)?;
+        if let Some(origin) = &self.endpoint {
+            write!(f, " at {}", origin.as_str())?;
+        }
+        write!(f, " ({:?})", self.kind)
     }
 }
 
