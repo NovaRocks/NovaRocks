@@ -26,8 +26,8 @@ use novarocks_connector_types::{
 use std::sync::Arc;
 
 mod filesystem;
-mod metadata;
-mod view;
+pub(crate) mod metadata;
+pub(crate) mod view;
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -60,7 +60,7 @@ impl Catalog {
 
 // Reject aliases, SDK branch/system-table syntax and encoded path separators
 // before constructing a URI. Listing never turns an untrusted key into a path.
-fn ordinary(name: &str) -> bool {
+pub(crate) fn ordinary(name: &str) -> bool {
     !name.is_empty()
         && name.trim() == name
         && !name.contains(['/', '\\', '%', '?', '#', '$', '@', '.', ':'])
@@ -84,6 +84,28 @@ impl Session {
             self.database(&table.namespace)?,
             component(&table.table)?
         ))
+    }
+}
+
+// Reuse the same authorized capture for a directly supplied static role.
+impl crate::recipe::PaimonReadView {
+    pub async fn current(
+        installation: Arc<Installation>,
+        request: novarocks_connector_api::connector::ConnectorTableRequest,
+    ) -> Result<Self> {
+        let handle = installation.handle();
+        let catalog = Catalog {
+            key: LocalConnectorBindingKey {
+                catalog_name: handle.catalog_name().clone(),
+                incarnation: novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes(
+                    uuid::Uuid::now_v7().into_bytes(),
+                ),
+            },
+            installation: Some(installation.clone()),
+        };
+        let input = catalog.capture(request).await?;
+        let fields = input.view.schema.fields().iter().map(|f| f.id()).collect();
+        Self::freeze(&input.view, handle, fields)
     }
 }
 

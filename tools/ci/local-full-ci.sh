@@ -96,7 +96,7 @@ ci_list_stages() {
     {"name": "invocation record tests", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "verification composition tests", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "local CI classification tests", "tier": "admission", "domain": ["tools/ci/**"]},
-    {"name": "disabled SQL suite tests", "tier": "admission", "domain": ["tools/ci/**"]},
+    {"name": "Paimon SQL selection and offline fixture checks", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "resource-api:loom", "mode": "loom", "tier": "full", "domain": ["novarocks/resource/api/**", "tools/ci/resource-api-model-checks.sh"], "env_inputs": [{"name": "RUSTFLAGS", "kind": "value"}, {"name": "CARGO_ENCODED_RUSTFLAGS", "kind": "value"}, {"name": "CARGO_BUILD_JOBS", "kind": "value"}, {"name": "RUSTUP_TOOLCHAIN", "kind": "value"}, {"name": "RUSTC", "kind": "value"}, {"name": "RUSTC_WRAPPER", "kind": "value"}, {"name": "RUSTC_WORKSPACE_WRAPPER", "kind": "value"}, {"name": "CARGO_BUILD_TARGET", "kind": "value"}, {"name": "LOOM_MAX_BRANCHES", "kind": "value"}, {"name": "LOOM_MAX_PERMUTATIONS", "kind": "value"}, {"name": "LOOM_MAX_DURATION", "kind": "value"}, {"name": "LOOM_MAX_PREEMPTIONS", "kind": "value"}, {"name": "LOOM_CHECKPOINT_FILE", "kind": "value"}, {"name": "LOOM_CHECKPOINT_INTERVAL", "kind": "value"}, {"name": "LOOM_LOCATION", "kind": "value"}, {"name": "LOOM_LOG", "kind": "value"}]},
     {"name": "memory-model:loom", "mode": "loom", "tier": "full", "domain": ["novarocks/resource/memory/**", "tools/ci/memory-model-checks.sh"]},
     {"name": "memory-model:miri", "mode": "miri", "tier": "full", "domain": ["novarocks/resource/memory/**", "tools/ci/memory-model-checks.sh"]}
@@ -544,7 +544,7 @@ prepare_runtime() {
     fi && validate_runtime_inputs
     code=$?
     if [ "$code" -eq 0 ]; then
-      echo "PAIMON_TESTS=DISABLED (pending detailed connector design; fixtures are not prepared)"
+      echo "PAIMON_TESTS=EXPLICIT_ONLY (external fixtures are not prepared)"
       echo "NOVAROCKS_COORDINATOR_ETC_DIR=$NOVAROCKS_COORDINATOR_ETC_DIR"
       echo "NOVAROCKS_WORKER_ETC_DIR=$NOVAROCKS_WORKER_ETC_DIR"
       echo "NOVAROCKS_SQL_TEST_CONFIG=$SQL_CONFIG_PATH"
@@ -712,7 +712,7 @@ run_cargo_gates() {
     bash -c 'for t in tools/ci/tests/verification-*-test.py; do python3 "$t" || exit $?; done'
   run_fail_fast_stage "local CI classification tests" "local-full-ci-classification-test.log" \
     bash tools/ci/tests/local-full-ci-classification-test.sh
-  run_fail_fast_stage "disabled SQL suite tests" "paimon-tests-disabled-test.log" \
+  run_fail_fast_stage "Paimon SQL selection and offline fixture checks" "paimon-tests-disabled-test.log" \
     bash tools/ci/tests/paimon-tests-disabled-test.sh
   run_fail_fast_stage "identity snapshot tests" "identity-snapshot-test.log"     bash -c 'python3 -B tools/ci/tests/identity-snapshot-test.py && python3 -B tools/ci/tests/cargo-artifacts-test.py'
   run_fail_fast_stage "invocation record tests" "invocation-record-test.log" python3 tools/ci/tests/invocation-record-test.py
