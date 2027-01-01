@@ -26,6 +26,7 @@ use novarocks_connector_types::{
 use std::sync::Arc;
 
 mod filesystem;
+mod metadata;
 mod view;
 
 type Result<T> = std::result::Result<T, Error>;
