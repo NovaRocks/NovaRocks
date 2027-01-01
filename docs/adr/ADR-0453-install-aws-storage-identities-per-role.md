@@ -9,7 +9,7 @@ date: 2026-12-29
 provenance:
   - "discussion: 2026-12-29 independent AWS authentication for S3 storage"
 code-anchors:
-  - "novarocks/connector/iceberg/src/catalog_config/storage_deployment.rs (IcebergS3Deployment::install_storage)"
+  - "novarocks/storage/deployment/src/lib.rs (S3Deployment::install_storage)"
   - "novarocks/storage/aws/src/identity.rs (AwsIdentity::credentials)"
   - "novarocks/storage/fs/src/object_store_signing.rs (ObjectStoreSigningTransport::fetch)"
 ---
