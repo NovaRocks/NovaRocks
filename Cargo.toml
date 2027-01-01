@@ -112,6 +112,8 @@ p521 = "0.13.3"
 orc-rust = { version = "=0.9.0", default-features = false, features = ["async"] }
 parquet = "60.2.0"
 percent-encoding = "=2.3.2"
+pem = "3"
+pkcs8 = "0.11"
 prometheus = "0.13"
 proc-macro2 = "1"
 prost = "0.13"
@@ -154,6 +156,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 url = "2"
 uuid = "1.8"
+x509-parser = "0.18"
 xxhash-rust = { version = "=0.8.15", features = ["xxh3"] }
 
 # Internal dependency identities are rooted here; consumers retain dependency
