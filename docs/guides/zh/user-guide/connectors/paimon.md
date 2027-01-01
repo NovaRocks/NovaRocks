@@ -1,6 +1,6 @@
 # Paimon Connector
 
-当前可以在静态 S3 Filesystem Catalog 中列库、列表和查看普通表的字段。数据扫描、历史选择、系统表和写操作尚未开放。NovaRocks 使用 paimon-rust 0.6.0 候选源码。临时依赖见 ADR-0483，存储授权见 ADR-0484。
+静态 S3 Filesystem Catalog 支持列库、列表、查看字段和查询普通 Parquet 追加表。历史选择、系统表、主键表和写操作尚未开放。NovaRocks 使用 paimon-rust 0.6.0 候选源码。临时依赖见 ADR-0483，存储授权见 ADR-0484。
 
 ## 静态配置
 
@@ -35,6 +35,19 @@ DESCRIBE paimon_prod.fixture.append_rename;
 
 外部写者须在查询与任务重试结束前保留 Schema、快照、清单和文件。NovaRocks 不写入租约或标签。Filesystem 通过受权位置与最早可读 Schema 的指纹识别对象，无法保证辨认同位置、同定义的重建。请避免在途复用路径。
 
+## 查询追加表
+
+表的全部字段须为 INT、BIGINT、DATE 或 STRING/VARCHAR。主键、删除向量、字段聚合、外部数据文件和非 Parquet 文件会触发拒绝。查询按字段 ID 绑定改名列。过滤、聚合、连接和全局 LIMIT 由执行引擎处理，当前版本仍读取完整逻辑行。
+
+```sql
+SELECT id, amount
+FROM paimon_prod.fixture.orders
+WHERE dt = DATE '2026-12-30' AND amount = 10
+ORDER BY id LIMIT 2;
+```
+
+同一语句的每个 BE 使用本地授权，按 FE 指定的快照和完整 Split 解码。单个读者顺序处理行组，多个 Split 可以独立读取。开启缓存后，只有可确定对象代际的读取才可共享命中。在默认不重试模式下，仍有必需输入的 BE 失联或文件读取失败会使查询失败。恢复节点后请重新提交查询，新语句可能选中更新的快照。
+
 ## 验证范围
 
-`connector/paimon-catalog-discovery` 为显式 System 场景。它消费已发布的 v2 样本，核对目录和 `compacted` 或 `schema` 阶段的字段。该场景不属于默认 CI。原有数据查询场景与 Paimon SQL 套件仍暂停。
+`paimon` SQL 套件和 Paimon System 场景需要显式选择及独立发布的参考数据。默认 CI 不准备 Spark 样本。真实集群上的缓存命中、跨快照读取和故障恢复需另行验收。

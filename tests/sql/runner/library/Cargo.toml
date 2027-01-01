@@ -84,6 +84,7 @@ env-inputs = [
   { name = "NOVAROCKS_ICEBERG_HMS_URI", kind = "value" },
   { name = "NOVA_ENV_SHARED_HMS_WAREHOUSE_URI", kind = "value" },
   { name = "NOVA_ENV_SHARED_BENCHMARK_ROOT", kind = "value" },
+  { name = "NOVAROCKS_PAIMON_FIXTURE_MANIFEST", kind = "file-content" },
   { name = "AWS_S3_ENDPOINT", kind = "value" },
   { name = "AWS_S3_ACCESS_KEY_ID", kind = "value" },
   { name = "AWS_S3_SECRET_ACCESS_KEY", kind = "value" },

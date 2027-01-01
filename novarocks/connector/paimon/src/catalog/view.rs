@@ -46,10 +46,10 @@ pub(crate) struct FrozenReadView {
 }
 
 #[derive(Clone)]
-pub(super) struct Binding {
-    pub(super) key: LocalConnectorBindingKey,
-    pub(super) reader: ConnectorIdentity,
-    pub(super) view: FrozenReadView,
+pub(crate) struct Binding {
+    pub(crate) key: LocalConnectorBindingKey,
+    pub(crate) reader: ConnectorIdentity,
+    pub(crate) view: FrozenReadView,
 }
 
 fn invalid() -> Error {
@@ -63,7 +63,7 @@ pub(super) fn unsupported() -> Error {
     )
 }
 
-fn check_schema(schema: &TableSchema) -> Result<()> {
+pub(crate) fn check_schema(schema: &TableSchema) -> Result<()> {
     if schema.id() < 0 || schema.fields().is_empty() {
         return Err(invalid());
     }

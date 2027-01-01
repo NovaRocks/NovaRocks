@@ -16,32 +16,36 @@
 -- under the License.
 
 -- query 1
+-- @skip_trino=The reference cluster has no Paimon catalog.
 -- @order_sensitive=true
 SELECT id, value
 FROM (
-    SELECT id, value FROM paimon_${suite_uuid0}.fixture.append_none
+    SELECT id, value FROM paimon.fixture.append_none
     UNION ALL
-    SELECT id, value FROM paimon_${suite_uuid0}.fixture.append_snappy
+    SELECT id, value FROM paimon.fixture.append_snappy
     UNION ALL
-    SELECT id, value FROM paimon_${suite_uuid0}.fixture.append_zstd
+    SELECT id, value FROM paimon.fixture.append_zstd
     UNION ALL
-    SELECT id, value FROM paimon_${suite_uuid0}.fixture.append_lz4
+    SELECT id, value FROM paimon.fixture.append_lz4
 ) codecs
 ORDER BY id;
 
 -- query 2
+-- @skip_trino=The reference cluster has no Paimon catalog.
 -- @order_sensitive=true
 SELECT part, id, value
-FROM paimon_${suite_uuid0}.fixture.append_partitioned
+FROM paimon.fixture.append_partitioned
 ORDER BY part, id;
 
 -- query 3
+-- @skip_trino=The reference cluster has no Paimon catalog.
 -- @order_sensitive=true
-SELECT id, CAST(c_decimal AS VARCHAR) AS c_decimal, to_hex(c_binary) AS c_binary_hex,
-       CAST(c_date AS VARCHAR) AS c_date, CAST(c_timestamp AS VARCHAR) AS c_timestamp
-FROM paimon_${suite_uuid0}.fixture.type_matrix
-ORDER BY id;
+SELECT id, name FROM paimon.fixture.append_rename ORDER BY id;
 
 -- query 4
-SELECT COUNT(*) AS row_count
-FROM paimon_${suite_uuid0}.fixture.empty_append;
+-- @skip_trino=The reference cluster has no Paimon catalog.
+SELECT COUNT(*) AS row_count FROM paimon.fixture.empty_append;
+
+-- query 5
+-- @skip_trino=The reference cluster has no Paimon catalog.
+SELECT COUNT(*) AS rows_seen, COUNT(amount) AS non_null FROM paimon.fixture.orders WHERE dt = DATE '2026-12-30';

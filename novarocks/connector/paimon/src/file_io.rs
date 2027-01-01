@@ -78,7 +78,17 @@ impl Warehouse {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Delivered {
+    pub bytes: std::sync::atomic::AtomicU64,
+    pub requests: std::sync::atomic::AtomicU64,
+    pub nanos: std::sync::atomic::AtomicU64,
+}
+
+pub(crate) const RANGE_BYTES: u64 = 8 * 1024 * 1024;
+
 pub struct ManagedIo {
+    pub(crate) delivered: Arc<Delivered>,
     io: FileIO,
     stop: FileCancellation,
 }
@@ -91,7 +101,9 @@ impl ManagedIo {
         stop: FileCancellation,
     ) -> Result<Self, ConnectorError> {
         stop.check()?;
+        let delivered = Arc::new(Delivered::default());
         let provider = Provider(Arc::new(Session {
+            delivered: delivered.clone(),
             installation,
             request,
             ranges,
@@ -106,7 +118,11 @@ impl ManagedIo {
                     "invalid managed Paimon FileIO configuration",
                 )
             })?;
-        Ok(Self { io, stop })
+        Ok(Self {
+            io,
+            stop,
+            delivered,
+        })
     }
 
     pub fn cancel(&self) {
@@ -169,6 +185,7 @@ pub(crate) fn sdk_error(error: paimon::Error) -> ConnectorError {
 }
 
 struct Session {
+    delivered: Arc<Delivered>,
     installation: Arc<Installation>,
     request: ConnectorRequestContext,
     ranges: Option<FileRangeBinding>,
