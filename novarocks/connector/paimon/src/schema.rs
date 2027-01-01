@@ -81,7 +81,7 @@ fn invalid(message: &'static str) -> ConnectorError {
 }
 
 // Retained while Paimon-specific tests are suspended.
-#[cfg(all(test, any()))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
