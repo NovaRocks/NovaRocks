@@ -1039,6 +1039,30 @@ FE 打开加密 PEM 私钥的口令。使用本机环境引用提供。
 
 每次扫描可实际取出的分区详情数，默认为 1000000，最小为 1。超过上限返回 `HIVE_EXCEEDED_PARTITION_LIMIT`。假设有 1、2、3 三个分区，查询 `p IN (1,3)`，范围阈值为 1，扫描上限为 2。预加载上限为 2 时只读取 1 和 3。将预加载上限降到 1 后，扫描会依次取出 1、2、3，在第三个分区报错。
 
+### `hive.metastore.partition-batch-size.min`
+
+<!-- doc:config catalog/*.properties -->
+
+首批向 Hive Metastore 请求详情的分区名个数，默认 10，最小为 1。候选分区有 21 个时，第一批取 10 个，第二批取余下 11 个。请求前已生效的分区动态条件可继续缩小本批，整批被排除后仍会处理下一批。
+
+### `hive.metastore.partition-batch-size.max`
+
+<!-- doc:config catalog/*.properties -->
+
+后续批次的大小上限，默认 100，最小为 1。每批按上一批的候选名数翻倍，达到该值后保持不变。默认批长依次为 10、20、40、80、100。已列出的分区在加载详情时消失会导致查询失败，错误名为 `HIVE_PARTITION_DROPPED_DURING_QUERY`。
+
+### `hive.split-loader-concurrency`
+
+<!-- doc:config catalog/*.properties -->
+
+每次表扫描并发装载分区的上限，默认 64，最小为 1。某个目录响应较慢时，其他目录的文件可以提前交给工作节点。查询可能在返回部分数据后收到后续批次的错误。
+
+### `hive.max-split-iterator-threads`
+
+<!-- doc:config catalog/*.properties -->
+
+同一 Hive 目录实例的所有扫描共享的异步装载并发上限，默认 1000，最小为 1。请求分区详情和推进文件列举都占用名额。等待名额的扫描可取消。调高该值不会创建等量的常驻线程。
+
 ### `hive.recursive-directories`
 
 <!-- doc:config catalog/*.properties -->
