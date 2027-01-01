@@ -135,6 +135,9 @@ catalogs = ["ice_rest"]
 [case_conditions.table_properties_combined_reject]
 catalogs = ["ice_rest"]
 
+[case_conditions.table_properties_raw_keys]
+catalogs = ["ice_rest"]
+
 [case_conditions.table_properties_reject_document_prefix]
 catalogs = ["ice_rest"]
 

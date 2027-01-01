@@ -568,6 +568,40 @@ async fn pure_append_reprepares_after_conflict_from_new_sequence_and_row_range()
 }
 
 #[tokio::test]
+async fn the_stored_retry_count_bounds_how_often_a_conflict_is_sent_again() {
+    for (stored, sends) in [("0", 1), ("2", 3)] {
+        let fixture = Fixture::new();
+        let metadata = fixture.metadata(FormatVersion::V2);
+        let intent = append_intent(&fixture, &metadata, vec![Dependency::NoRead]);
+        let publisher = ControlledPublisher::new(
+            &fixture,
+            metadata.clone(),
+            SendScenario::ConflictSequence(vec![metadata; 4]),
+        );
+        let retries = RetryPolicy::from_properties(&HashMap::from([
+            ("commit.retry.num-retries".into(), stored.into()),
+            ("commit.retry.min-wait-ms".into(), "0".into()),
+            ("commit.retry.max-wait-ms".into(), "0".into()),
+        ]))
+        .unwrap();
+        let report = run(
+            &fixture.operation,
+            &intent,
+            &PreparedChange::default(),
+            &[&FastAppendPreparer],
+            &publisher,
+            retries,
+        )
+        .await;
+        assert!(matches!(
+            report.publication,
+            PublicationOutcome::KnownUncommitted(_)
+        ));
+        assert_eq!(publisher.requests.lock().unwrap().len(), sends, "{stored}");
+    }
+}
+
+#[tokio::test]
 async fn a_second_commit_loop_is_an_internal_error_without_another_send() {
     let fixture = Fixture::new();
     let metadata = fixture.metadata(FormatVersion::V2);

@@ -67,13 +67,6 @@ fn literal_to_literal(literal: &ast::Literal) -> Result<Literal, LiteralFailure>
     }
 }
 
-fn object_name_lower(name: &ast::ObjectName) -> Result<String, LiteralFailure> {
-    name.parts
-        .last()
-        .map(|part| part.value.to_ascii_lowercase())
-        .ok_or_else(|| LiteralFailure::rejected("function name cannot be empty"))
-}
-
 pub fn bytes_to_latin1_string(bytes: &[u8]) -> String {
     bytes.iter().map(|b| char::from(*b)).collect()
 }
@@ -421,9 +414,8 @@ pub(crate) fn function_to_literal(func: &ast::FunctionCall) -> Result<Literal, L
         ));
     }
     let args = function_expr_args(&func.arguments)?;
-    let name = object_name_lower(&func.name)?;
-    match name.as_str() {
-        "to_binary" => {
+    match crate::analyzer::function_name::lookup_name(&func.name).as_deref() {
+        Some("to_binary") => {
             if args.len() != 1 && args.len() != 2 {
                 return Err(LiteralFailure::rejected(
                     "to_binary expects 1 or 2 arguments",
@@ -466,11 +458,6 @@ pub(crate) fn function_to_literal(func: &ast::FunctionCall) -> Result<Literal, L
                 bytes.iter().map(|b| char::from(*b)).collect(),
             ))
         }
-        "row" => Ok(Literal::Struct(
-            args.into_iter()
-                .map(expr_to_literal)
-                .collect::<Result<Vec<_>, _>>()?,
-        )),
         _ => Err(LiteralFailure::rejected(format_args!(
             "unsupported expression in INSERT VALUES: {}",
             crate::parser::expression_for_diagnostic(&ast::Expr::FunctionCall(ast::AstBox::new(

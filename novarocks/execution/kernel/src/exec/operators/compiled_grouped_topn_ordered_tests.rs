@@ -81,9 +81,6 @@ pub(super) fn physical_filter(
             },
             apply_point: RuntimeFilterApplyPoint::ScanSource,
             capabilities: Box::from([RuntimeFilterArtifactCapability::OrderedRange]),
-            activation: RuntimeFilterConsumerActivation::NonBlockingLive {
-                late_apply: LateApplyGranularity::Batch,
-            },
             target: RuntimeFilterConsumerTarget::AggregateTopNScan,
         }]),
         policy: RuntimeFilterPolicy {
@@ -220,7 +217,7 @@ impl rf::RuntimeFilterSession for Session {
         &self,
         _: rf::RuntimeFilterSubscriptionRequest,
     ) -> Result<
-        rf::RuntimeFilterBindOutcome<rf::RuntimeFilterSubscriptionPin>,
+        rf::RuntimeFilterBindOutcome<rf::SharedRuntimeFilterSubscription>,
         rf::RuntimeFilterContractViolation,
     > {
         Err(refused())

@@ -203,6 +203,11 @@ rest_isolation = "mv"
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 
+[case_conditions.iceberg_ivm_aggregate_quoted_names]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+sequential_reason = { kind = "cluster", detail = "Refresh reads and publishes private Iceberg tables in the MV catalog." }
+
 [case_conditions.iceberg_ivm_base_delete_row_lineage]
 catalogs = ["ice_rest"]
 rest_isolation = "mv"

@@ -5,7 +5,9 @@ domain: [sql-compiler, pipeline-execution, runtime-filter]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0286]
+partially-superseded-by: [ADR-0286, ADR-0481]
+partially-superseded-by-scope:
+  ADR-0481: "Ruling 3 only for the static activation of a runtime filter consumer."
 date: 2026-11-24
 provenance:
   - "discussion: 2026-11-24 compiled CTE multicast, exact edge binding and shared waits"

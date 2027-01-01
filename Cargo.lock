@@ -4000,7 +4000,6 @@ dependencies = [
  "arrow",
  "async-trait",
  "bytes",
- "chrono",
  "futures",
  "hex",
  "novarocks-access-control",

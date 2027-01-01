@@ -15,12 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Sort each partition page and retain its last key across write batches.
+//! Sort the buffered pages of one partition and retain the last key it wrote.
 
 use std::{alloc::Layout, cell::RefCell, cmp::Ordering, mem::size_of};
 
 use arrow::array::{ArrayRef, UInt32Array, make_comparator};
-use arrow::compute::{SortColumn, SortOptions, lexsort_to_indices, take};
+use arrow::compute::{
+    SortColumn, SortOptions, concat, interleave_record_batch, lexsort_to_indices, take,
+};
 use arrow::record_batch::RecordBatch;
 use novarocks_connector_api::connector::{
     ConnectorExecutionResources, ConnectorResourceClass, ConnectorResourceReservation,
@@ -64,9 +66,64 @@ pub(super) struct SortTail {
     _charge: PageCharge,
 }
 
-pub(super) struct SortedPage {
-    pub(super) batch: RecordBatch,
+/// Pages of one partition that wait to be sorted together, so their arrival
+/// order does not decide how many files they become.
+#[derive(Default)]
+pub(super) struct SortBuffer {
+    pages: Vec<RecordBatch>,
+    bytes: u64,
+}
+
+impl SortBuffer {
+    /// Returns the bytes this page retains.
+    pub(super) fn push(&mut self, page: RecordBatch) -> u64 {
+        let bytes = page.get_array_memory_size() as u64;
+        self.bytes += bytes;
+        self.pages.push(page);
+        bytes
+    }
+
+    pub(super) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
+/// Buffered pages with their common row order. Rows are gathered per write.
+pub(super) struct SortedRun {
+    pages: Vec<RecordBatch>,
+    /// The first run-wide row of each page.
+    starts: Vec<u32>,
+    keys: Vec<ArrayRef>,
+    order: UInt32Array,
+    in_order: bool,
+    resources: ConnectorExecutionResources,
     _charge: PageCharge,
+}
+
+impl SortedRun {
+    pub(super) fn num_rows(&self) -> usize {
+        self.order.len()
+    }
+
+    pub(super) fn slice(
+        &self,
+        offset: usize,
+        length: usize,
+    ) -> Result<RecordBatch, ConnectorError> {
+        if let ([page], true) = (&self.pages[..], self.in_order) {
+            return Ok(page.slice(offset, length));
+        }
+        self.resources.checkpoint()?;
+        let rows = self.order.values()[offset..offset + length]
+            .iter()
+            .map(|row| {
+                let page = self.starts.partition_point(|start| start <= row) - 1;
+                (page, (row - self.starts[page]) as usize)
+            })
+            .collect::<Vec<_>>();
+        let pages = self.pages.iter().collect::<Vec<_>>();
+        interleave_record_batch(&pages, &rows).map_err(|cause| invalid(cause.to_string()))
+    }
 }
 
 struct SortKey {
@@ -164,28 +221,54 @@ impl FileSort {
         })
     }
 
-    pub(super) fn order(&self, batch: &RecordBatch) -> Result<SortedPage, ConnectorError> {
+    /// Orders every row of one nonempty buffer.
+    pub(super) fn sort(&self, buffer: SortBuffer) -> Result<SortedRun, ConnectorError> {
         self.resources.checkpoint()?;
-        u32::try_from(batch.num_rows())
-            .map_err(|_| bound_error("Iceberg file sort exceeds the Arrow permutation domain"))?;
+        let pages = buffer.pages;
+        let mut starts = Vec::with_capacity(pages.len());
+        let mut rows = 0_u32;
+        for page in &pages {
+            starts.push(rows);
+            rows = u32::try_from(page.num_rows())
+                .ok()
+                .and_then(|count| rows.checked_add(count))
+                .ok_or_else(|| {
+                    bound_error("Iceberg file sort exceeds the Arrow permutation domain")
+                })?;
+        }
         let work = PageCharge::new(&self.resources);
-        let index_charge = PageCharge::new(&self.resources);
         let charge = PageCharge::new(&self.resources);
-        work.reserve_table::<SortColumn>(self.keys.len())?;
+        charge.reserve_table::<ArrayRef>(self.keys.len())?;
         let keys = self
             .keys
             .iter()
             .map(|key| {
-                Ok(SortColumn {
-                    values: key.values(batch, &work)?,
-                    options: Some(key.options),
-                })
+                let parts = pages
+                    .iter()
+                    .map(|page| key.values(page, &work))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if let [only] = &parts[..] {
+                    return Ok(only.clone());
+                }
+                charge.reserve(parts.iter().map(|part| part.get_array_memory_size()).sum())?;
+                let parts = parts.iter().map(|part| part.as_ref()).collect::<Vec<_>>();
+                concat(&parts).map_err(|cause| invalid(cause.to_string()))
             })
             .collect::<Result<Vec<_>, ConnectorError>>()?;
+        work.reserve_table::<SortColumn>(self.keys.len())?;
+        let columns = self
+            .keys
+            .iter()
+            .zip(&keys)
+            .map(|(key, values)| SortColumn {
+                values: values.clone(),
+                options: Some(key.options),
+            })
+            .collect::<Vec<_>>();
         work.creation(|scratch| {
-            index_charge.creation(|retained| {
+            charge.creation(|retained| {
                 preflight_lexsort_structure_construction(
-                    &keys,
+                    &columns,
                     None,
                     scratch,
                     retained,
@@ -194,47 +277,32 @@ impl FileSort {
             })
         })
         .map_err(copy_error)?;
-        let indices =
-            lexsort_to_indices(&keys, None).map_err(|cause| invalid(cause.to_string()))?;
-        drop((keys, work));
+        let order =
+            lexsort_to_indices(&columns, None).map_err(|cause| invalid(cause.to_string()))?;
+        drop((columns, work));
         self.resources.checkpoint()?;
-
-        if indices
-            .values()
-            .iter()
-            .enumerate()
-            .all(|(i, row)| i as u32 == *row)
-        {
-            return Ok(SortedPage {
-                batch: batch.clone(),
-                _charge: charge,
-            });
-        }
-        charge.reserve_table::<ArrayRef>(batch.num_columns())?;
-        let columns = batch
-            .columns()
-            .iter()
-            .map(|column| charge.take(column, &indices))
-            .collect::<Result<Vec<_>, _>>()?;
-        let batch = RecordBatch::try_new(batch.schema(), columns)
-            .map_err(|cause| invalid(cause.to_string()))?;
-        Ok(SortedPage {
-            batch,
+        let in_order = order.values().iter().copied().eq(0..rows);
+        Ok(SortedRun {
+            pages,
+            starts,
+            keys,
+            order,
+            in_order,
+            resources: self.resources.clone(),
             _charge: charge,
         })
     }
 
     pub(super) fn begins_before(
         &self,
-        page: &SortedPage,
+        run: &SortedRun,
         previous: &SortTail,
     ) -> Result<bool, ConnectorError> {
-        let work = PageCharge::new(&self.resources);
-        for (field, prior) in self.keys.iter().zip(&previous.keys) {
-            let key = field.values(&page.batch, &work)?;
+        let first = run.order.value(0) as usize;
+        for ((field, key), prior) in self.keys.iter().zip(&run.keys).zip(&previous.keys) {
             let compare = make_comparator(key.as_ref(), prior.as_ref(), field.options)
                 .map_err(|cause| invalid(cause.to_string()))?;
-            match compare(0, 0) {
+            match compare(first, 0) {
                 Ordering::Less => return Ok(true),
                 Ordering::Greater => return Ok(false),
                 Ordering::Equal => {}
@@ -243,16 +311,16 @@ impl FileSort {
         Ok(false)
     }
 
-    pub(super) fn tail(&self, page: &SortedPage) -> Result<SortTail, ConnectorError> {
+    pub(super) fn tail(&self, run: &SortedRun) -> Result<SortTail, ConnectorError> {
         let work = PageCharge::new(&self.resources);
         let charge = PageCharge::new(&self.resources);
         work.reserve_table::<u32>(1)?;
         charge.reserve_table::<ArrayRef>(self.keys.len())?;
-        let last = UInt32Array::from(vec![(page.batch.num_rows() - 1) as u32]);
-        let keys = self
+        let last = UInt32Array::from(vec![run.order.value(run.num_rows() - 1)]);
+        let keys = run
             .keys
             .iter()
-            .map(|key| charge.take(&key.values(&page.batch, &work)?, &last))
+            .map(|key| charge.take(key, &last))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(SortTail {
             keys,

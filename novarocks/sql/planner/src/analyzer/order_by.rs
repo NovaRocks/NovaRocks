@@ -235,8 +235,8 @@ impl AnalyzerContext<'_> {
             let Some(name) = &output.field_name else {
                 continue;
             };
-            // The first of several outputs with one name answers it.
             if !named.insert(name.to_lowercase()) {
+                names.mark_output_name_ambiguous(name);
                 continue;
             }
             let id = self.alloc_column_id(None, name.clone(), output.value_type.clone());

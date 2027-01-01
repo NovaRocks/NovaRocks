@@ -17,7 +17,7 @@
 
 //! Layout frozen by the coordinator for the data-file branch only.
 use crate::iceberg::spec::{NullOrder, SortDirection, SortOrder, TableMetadata, Transform};
-use crate::table_properties::layout::{BLOOM, OBJECT_LAYOUT, row_path};
+use crate::table_properties::layout::{OBJECT_LAYOUT, row_path, stored_bloom_columns};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 #[derive(Clone, Debug)]
@@ -44,21 +44,6 @@ impl FileLayout {
         requested: Option<&SortOrder>,
     ) -> Result<Self, ConnectorError> {
         let properties = metadata.properties();
-        let mut bloom_columns = properties
-            .iter()
-            .filter(|(_, v)| v.eq_ignore_ascii_case("true"))
-            .filter_map(|(name, _)| name.strip_prefix(BLOOM))
-            .filter(|name| {
-                metadata
-                    .current_schema()
-                    .as_struct()
-                    .fields()
-                    .iter()
-                    .any(|field| field.name == *name)
-            })
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        bloom_columns.sort_unstable();
         let object_store = properties
             .get(OBJECT_LAYOUT)
             .is_some_and(|v| v.eq_ignore_ascii_case("true"));
@@ -68,7 +53,7 @@ impl FileLayout {
                 && properties
                     .get("write.object-storage.partitioned-paths")
                     .is_some_and(|v| v.eq_ignore_ascii_case("false")),
-            bloom_columns,
+            bloom_columns: stored_bloom_columns(metadata)?,
             ..Self::default()
         };
         if !enabled {

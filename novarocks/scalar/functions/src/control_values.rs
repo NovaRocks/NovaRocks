@@ -738,30 +738,6 @@ impl KernelEvaluationControl for LegacyControl {
     }
 }
 
-/// The caller supplies the frozen result carrier before evaluating children.
-pub fn ifnull_legacy(
-    mut left: ArrayRef,
-    mut right: ArrayRef,
-    output_type: &DataType,
-) -> Result<ArrayRef, KernelFailure> {
-    let target = output_type.clone();
-    if left.data_type() != &target {
-        left = cast(left.as_ref(), &target)
-            .map_err(|source| AssemblyFailure::arrow("", source).into_kernel())?;
-    }
-    if right.data_type() != &target {
-        right = cast(right.as_ref(), &target)
-            .map_err(|source| AssemblyFailure::arrow("", source).into_kernel())?;
-    }
-    assemble_values(
-        AssemblyPlan::FillNulls {
-            left: &left,
-            right: &right,
-        },
-        &LegacyControl,
-    )
-    .map_err(AssemblyFailure::into_kernel)
-}
 /// This action describes a calculation result, not authority to evaluate any
 /// child. The legacy shell alone preserves its original recursive demand.
 pub enum CoalesceStep {

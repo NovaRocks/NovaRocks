@@ -95,6 +95,16 @@ pub fn append_single_copy_literal(
     (node, value)
 }
 
+/// A single-copy scan of one join key column.
+pub fn append_key_scan(builder: &mut FragmentBuilder, occurrence: u32) -> (NodeId, ValueId) {
+    let (node, values) = crate::testkit::runtime_filter::append_singleton_scan(
+        builder,
+        occurrence,
+        &[ty(DataType::Int64, false)],
+    );
+    (node, values[0])
+}
+
 pub fn append_exchange(
     builder: &mut FragmentBuilder,
     edge: EdgeId,
@@ -232,24 +242,22 @@ pub fn producer(fragment: FragmentId, join: NodeId, build_value: ValueId) -> Run
     }
 }
 
-pub fn blocking_consumer(
+pub fn scan_consumer(
     fragment: FragmentId,
-    join: NodeId,
-    probe_value: ValueId,
+    (scan, value): (NodeId, ValueId),
 ) -> RuntimeFilterConsumer {
     RuntimeFilterConsumer {
         endpoint: RuntimeFilterEndpoint {
             fragment,
-            node: join,
-            values: Box::from([probe_value]),
+            node: scan,
+            values: Box::from([value]),
         },
-        apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 },
+        apply_point: RuntimeFilterApplyPoint::ScanSource,
         capabilities: Box::from([
             RuntimeFilterArtifactCapability::Membership,
             RuntimeFilterArtifactCapability::EmptyDomain,
         ]),
-        activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-        target: RuntimeFilterConsumerTarget::JoinProbeKey,
+        target: RuntimeFilterConsumerTarget::ScanField,
     }
 }
 
@@ -379,7 +387,8 @@ pub fn acyclic_cross_fragment_fixture(
         .unwrap();
 
     let mut target_builder = FragmentBuilder::new(target_fragment);
-    let probe = append_single_copy_literal(&mut target_builder, fixture_constants);
+    // Unlike any other occurrence this fixture is merged with.
+    let probe = append_key_scan(&mut target_builder, target_fragment.get());
     let build = append_exchange(
         &mut target_builder,
         direct_build_edge,
@@ -400,7 +409,7 @@ pub fn acyclic_cross_fragment_fixture(
     let filter = filter(
         filter_id,
         producer(target_fragment, join, build.1),
-        Box::from([blocking_consumer(target_fragment, join, probe.1)]),
+        Box::from([scan_consumer(target_fragment, probe)]),
     );
 
     let mut plan = PlanBuilder::new(version());

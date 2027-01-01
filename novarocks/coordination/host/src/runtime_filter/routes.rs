@@ -43,7 +43,6 @@ pub enum BindingRole {
     Producer,
     Consumer {
         capabilities: BTreeSet<RuntimeFilterArtifactCapability>,
-        activation: RuntimeFilterConsumerActivation,
         feedback_scan_type: Option<novarocks_physical_plan::ValueType>,
     },
 }
@@ -243,12 +242,10 @@ pub fn materialize_bindings(
             RuntimeFilterBindingRoleFacts::Producer => BindingRole::Producer,
             RuntimeFilterBindingRoleFacts::Consumer {
                 capabilities,
-                activation,
                 feedback_scan_type,
                 ..
             } => BindingRole::Consumer {
                 capabilities: unique_capabilities(capabilities)?,
-                activation,
                 feedback_scan_type,
             },
         };
@@ -292,7 +289,7 @@ pub fn build_roles(
                 BindingRole::Consumer {
                     feedback_scan_type: Some(ty),
                     ..
-                } => feedback_connector_type(ty).is_some_and(feedback_supports_bounds),
+                } => feedback_connector_type(ty).is_none_or(feedback_supports_bounds),
                 _ => true,
             }),
             ..RoleChannel::default()

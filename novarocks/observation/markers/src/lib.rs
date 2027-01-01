@@ -226,6 +226,7 @@ marker_registry! {
     CONTROL_RPC_SHORT_DIAL => ("NOVAROCKS_CONTROL_RPC_SHORT_DIAL", Coordinator, FaultInjection, ["token", "execution_id", "backend"]),
     CONTROL_RPC_DIAL_HELD => ("NOVAROCKS_CONTROL_RPC_DIAL_HELD", Coordinator, FaultInjection, ["token", "execution_id", "backend"]),
     CONTROL_RPC_SHORT_READ => ("NOVAROCKS_CONTROL_RPC_SHORT_READ", Coordinator, FaultInjection, ["token", "execution_id", "backend", "method", "records"]),
+    FIRST_SPLIT_BATCH_HELD => ("NOVAROCKS_FIRST_SPLIT_BATCH_HELD", Coordinator, FaultInjection, ["token", "execution", "fragment_id", "plan_node_id"]),
     ICEBERG_MANIFEST_SPLIT_OPEN => ("NOVAROCKS_ICEBERG_MANIFEST_SPLIT_OPEN", Coordinator, FaultInjection, ["token", "execution", "fragment_id", "plan_node_id"]),
     RESULT_HANDOFF_TERMINAL_OBSERVED => ("NOVAROCKS_RESULT_HANDOFF_TERMINAL_OBSERVED", Coordinator, Unconditional, ["statement", "token"]),
     RF_MEMBERSHIP_HELD => ("NOVAROCKS_RF_MEMBERSHIP_HELD", Task, FaultInjection, ["execution_id","channel","task","participant","publisher","maximum","action"]),

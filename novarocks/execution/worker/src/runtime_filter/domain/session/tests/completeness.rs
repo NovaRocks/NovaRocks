@@ -17,7 +17,6 @@
 
 //! Join memberships require one complete result from each partition and
 //! Task. Content demand still requires each batch named by the close.
-use novarocks_execution::runtime_filter::{BlockingSnapshotSubscription, LivePollOutcome};
 use novarocks_execution_types::failure::FailureProjection;
 use novarocks_execution_types::filter_domain::MembershipValues;
 use novarocks_execution_types::filter_domain::ValueDomainDelta;
@@ -61,13 +60,13 @@ enum Learned {
     Unavailable(UnavailableReason),
 }
 
-/// One channel with a blocking consumer on this participant and another
+/// One channel with a consumer on this participant and another
 /// consumer behind a remote route.
 struct Filter {
     session: Arc<WorkerRuntimeFilterSession>,
     fixture: WorkerRuntimeFilterFixture,
     profiles: Vec<ConsumerArtifactProfile>,
-    local: Arc<dyn BlockingSnapshotSubscription>,
+    local: SharedRuntimeFilterSubscription,
     deliveries: Arc<CollectingMaterializedDeliveries>,
     feedback: Arc<CollectingFeedback>,
 }
@@ -116,12 +115,11 @@ impl Filter {
         )
         .unwrap();
         let other = ConsumerArtifactProfile::new(BTreeSet::from([other]), None).unwrap();
-        let consumer_contract = RuntimeFilterConsumerContract::membership_blocking(
+        let consumer_contract = RuntimeFilterConsumerContract::new(
             RuntimeFilterBindingId::new(70),
             RuntimeFilterChannelId::new(11),
             schema.clone(),
-        )
-        .unwrap();
+        );
         let channel = BackendChannelInstall::new(
             RuntimeFilterChannelId::new(11),
             schema,
@@ -183,15 +181,14 @@ impl Filter {
         let feedback = Arc::new(CollectingFeedback::default());
         let sink: Arc<dyn WorkerCoordinatorFeedbackSink> = feedback.clone();
         session.set_coordinator_feedback_sink(Arc::downgrade(&sink));
-        let RuntimeFilterBindOutcome::Bound(RuntimeFilterSubscriptionPin::Blocking(local)) =
-            session
-                .subscribe(
-                    instance(51),
-                    RuntimeFilterSubscriptionRequest::new(consumer_contract),
-                )
-                .unwrap()
+        let RuntimeFilterBindOutcome::Bound(local) = session
+            .subscribe(
+                instance(51),
+                RuntimeFilterSubscriptionRequest::new(consumer_contract),
+            )
+            .unwrap()
         else {
-            panic!("the installed blocking consumer binds")
+            panic!("the installed consumer binds")
         };
         Self {
             session,
@@ -252,6 +249,26 @@ impl Filter {
         producer.finish_membership(PartitionId::new(partition), members)
     }
 
+    /// Ends one partition the way a collector that gave up does.
+    fn unconstrained(
+        &self,
+        producer: &SharedRuntimeFilterProducer,
+        partition: u32,
+    ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation> {
+        let RuntimeFilterExecutionContract::Membership(schema) =
+            self.fixture.producer_contract().contract().clone()
+        else {
+            unreachable!()
+        };
+        let members = MembershipCollector::from_domain(
+            schema,
+            producer.membership_limits().unwrap(),
+            RuntimeFilterFeedbackDomain::All,
+        )
+        .unwrap();
+        producer.finish_membership(PartitionId::new(partition), members)
+    }
+
     fn receive(
         &self,
         task: UniqueId,
@@ -270,13 +287,27 @@ impl Filter {
     }
 
     fn local(&self) -> Option<Learned> {
-        self.local.try_outcome().map(|outcome| match outcome {
-            SnapshotAcquireOutcome::Published(_) => Learned::Artifact,
-            SnapshotAcquireOutcome::Unavailable(reason) => Learned::Unavailable(reason),
-            SnapshotAcquireOutcome::Unsupported(reason) => panic!("unsupported: {reason:?}"),
-            SnapshotAcquireOutcome::Cancelled => panic!("cancelled"),
-            SnapshotAcquireOutcome::TimedOut => panic!("timed out"),
-        })
+        match self.local.poll_after(None) {
+            LivePollOutcome::Updated {
+                terminal: Some(LiveTerminal::Completed),
+                ..
+            } => Some(Learned::Artifact),
+            LivePollOutcome::Idle {
+                latest_version: None,
+                terminal,
+            } => terminal.map(|terminal| match terminal {
+                LiveTerminal::CompletedWithoutArtifact => Learned::WithoutArtifact,
+                LiveTerminal::Unavailable(reason) => Learned::Unavailable(reason),
+                LiveTerminal::Completed => panic!("completed without its artifact"),
+                LiveTerminal::Cancelled => panic!("cancelled"),
+            }),
+            LivePollOutcome::Updated { terminal, .. } => {
+                panic!("a membership is published only once complete, got {terminal:?}")
+            }
+            LivePollOutcome::Idle { latest_version, .. } => {
+                panic!("an unobserved artifact must be delivered, got {latest_version:?}")
+            }
+        }
     }
 
     /// The routes and conclusion of every outbound delivery, ordered by route.
@@ -318,6 +349,17 @@ impl Filter {
 
     fn feedback(&self) -> Vec<WorkerCoordinatorFeedbackOutcome> {
         self.feedback.0.lock().unwrap().clone()
+    }
+
+    /// Whether the Coordinator learned, exactly once, that nothing is constrained.
+    fn reported_unconstrained(&self) -> bool {
+        matches!(
+            self.feedback().as_slice(),
+            [WorkerCoordinatorFeedbackOutcome::CanonicalDomain(bytes)]
+                if RuntimeFilterFeedbackDomain::decode(bytes, &DataType::Int64, FEEDBACK_BUDGET)
+                    .unwrap()
+                    == RuntimeFilterFeedbackDomain::All
+        )
     }
 
     /// The exact keys reported to the Coordinator by a completed membership.
@@ -436,10 +478,7 @@ fn a_membership_with_every_batch_is_published_once() {
             .close_partition(PartitionId::new(partition), ProducerSequence::new(0))
             .unwrap();
     }
-    assert_eq!(
-        filter.local(),
-        Some(Learned::Unavailable(UnavailableReason::IncompleteCoverage))
-    );
+    assert_eq!(filter.local(), Some(Learned::WithoutArtifact));
     assert_eq!(
         filter.remote(),
         every_remote_group(Learned::WithoutArtifact)
@@ -749,14 +788,14 @@ fn an_ordered_bound_completes_after_a_lost_update() {
         )
         .unwrap(),
     );
-    let RuntimeFilterBindOutcome::Bound(RuntimeFilterSubscriptionPin::Live(live)) = session
+    let RuntimeFilterBindOutcome::Bound(live) = session
         .subscribe(
             instance(53),
             RuntimeFilterSubscriptionRequest::new(consumer_contract),
         )
         .unwrap()
     else {
-        panic!("the installed live consumer binds")
+        panic!("the installed consumer binds")
     };
     let RuntimeFilterBindOutcome::Bound(producer) = session
         .open_producer(
@@ -972,7 +1011,7 @@ fn local_membership_publication_checks_query_memory_before_visibility() {
                     error.failure_fact(),
                     memory.failure().unwrap().failure_fact()
                 );
-                assert!(filter.local.try_outcome().is_none());
+                assert_eq!(filter.local(), None);
                 assert!(filter.remote().is_empty());
             } else {
                 result.unwrap();
@@ -1024,18 +1063,7 @@ fn an_absorbing_partition_ends_only_its_own_union() {
     let f = Filter::join(&[instance(37), instance(41)]);
     let a = f.open(instance(37), 2);
     let b = f.open(instance(41), 1);
-    let RuntimeFilterExecutionContract::Membership(schema) =
-        f.fixture.producer_contract().contract().clone()
-    else {
-        unreachable!()
-    };
-    let all = MembershipCollector::from_domain(
-        schema,
-        a.membership_limits().unwrap(),
-        RuntimeFilterFeedbackDomain::All,
-    )
-    .unwrap();
-    a.finish_membership(PartitionId::new(0), all).unwrap();
+    f.unconstrained(&a, 0).unwrap();
     assert_eq!(
         a.fail(RuntimeFilterProducerFailure::Cancelled).unwrap(),
         RuntimeFilterSubmitOutcome::TerminalNoop
@@ -1049,4 +1077,76 @@ fn an_absorbing_partition_ends_only_its_own_union() {
         f.local(),
         Some(Learned::Unavailable(UnavailableReason::ResourceLimit))
     );
+}
+
+#[test]
+fn an_unconstrained_partition_concludes_while_the_rest_still_builds() {
+    let a = instance(37);
+    let b = instance(41);
+    for others_first in [false, true] {
+        let f = Filter::join(&[a, b]);
+        let local = f.open(a, 3);
+        if others_first {
+            f.part(&local, 1, &[7]).unwrap();
+            f.receive(b, domain(&[19])).unwrap();
+        }
+        assert!(f.local().is_none() && f.feedback().is_empty());
+        f.unconstrained(&local, 0).unwrap();
+        let concluded = || {
+            assert!(f.reported_unconstrained());
+            assert_eq!(
+                f.local(),
+                Some(Learned::Unavailable(UnavailableReason::ResourceLimit))
+            );
+            assert_eq!(
+                f.remote(),
+                every_remote_group(Learned::Unavailable(UnavailableReason::ResourceLimit))
+            );
+        };
+        concluded();
+        // Replays and later partitions meet the original terminal rules.
+        assert_eq!(
+            f.unconstrained(&local, 0).unwrap(),
+            RuntimeFilterSubmitOutcome::Duplicate
+        );
+        assert!(f.part(&local, 0, &[7]).is_err());
+        assert_eq!(
+            f.part(&local, 2, &[]).unwrap(),
+            RuntimeFilterSubmitOutcome::TerminalNoop
+        );
+        // A Driver of the same Task that binds now finds its channel closed.
+        let contract = f.fixture.producer_contract();
+        assert_eq!(
+            f.session
+                .register_producer(
+                    contract.binding_id(),
+                    a,
+                    RuntimeFilterProducerOpenRequest::new(contract, 3),
+                )
+                .unwrap_err()
+                .kind(),
+            RuntimeFilterContractViolationKind::SessionClosed
+        );
+        concluded();
+    }
+}
+
+#[test]
+fn an_unconstrained_broadcast_replica_leaves_remote_groups_to_other_replicas() {
+    let a = instance(37);
+    let f = Filter::install(
+        BackendMaterializationOwner::DirectSource,
+        &[a],
+        ArtifactKind::ValueSet,
+        None,
+        Some(true),
+    );
+    let producer = f.open(a, 2);
+    f.unconstrained(&producer, 1).unwrap();
+    assert!(f.reported_unconstrained());
+    assert_eq!(
+        f.local(),
+        Some(Learned::Unavailable(UnavailableReason::ResourceLimit))
+    );
+    assert!(f.remote().is_empty());
 }

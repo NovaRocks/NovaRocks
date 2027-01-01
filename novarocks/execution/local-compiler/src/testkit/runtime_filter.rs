@@ -552,38 +552,14 @@ fn add_join_on(
         .unwrap();
 }
 
-/// Which consumer the join's filter has.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Consumer {
-    /// A blocking scan-source consumer of the probe scan's `v0`.
-    BlockingScan,
-    /// The same scan consumer under a non-blocking activation.
-    LiveScan,
-    StartUnfilteredScan,
-    /// A blocking consumer of the join's own probe key.
-    ProbeKey,
-    StartUnfilteredProbe,
-    LiveProbe,
-    RowStartUnfilteredScan,
-}
-
+/// The equality semantics of the join's filter.
 #[derive(Clone, Copy)]
 pub struct Rf {
     pub null_safe: bool,
-    pub consumer: Consumer,
 }
 impl Rf {
-    pub const fn blocking() -> Self {
-        Self {
-            null_safe: false,
-            consumer: Consumer::BlockingScan,
-        }
-    }
-    const fn scan_consumer(self) -> bool {
-        !matches!(
-            self.consumer,
-            Consumer::ProbeKey | Consumer::StartUnfilteredProbe | Consumer::LiveProbe
-        )
+    pub const fn ordinary() -> Self {
+        Self { null_safe: false }
     }
 }
 
@@ -614,59 +590,19 @@ fn join_filter_on(
     consumer_fragment: FragmentId,
     consumer_value: ValueId,
 ) -> RuntimeFilter {
-    let late_apply = LateApplyGranularity::Batch;
     let capabilities = Box::from([
         RuntimeFilterArtifactCapability::Membership,
         RuntimeFilterArtifactCapability::EmptyDomain,
     ]);
-    let consumer = match rf.consumer {
-        Consumer::ProbeKey | Consumer::StartUnfilteredProbe | Consumer::LiveProbe => {
-            RuntimeFilterConsumer {
-                endpoint: RuntimeFilterEndpoint {
-                    fragment: producer_fragment,
-                    node: JOIN,
-                    values: Box::from([consumer_value]),
-                },
-                apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 },
-                capabilities,
-                activation: match rf.consumer {
-                    Consumer::StartUnfilteredProbe => {
-                        RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-                            late_apply,
-                        }
-                    }
-                    Consumer::LiveProbe => {
-                        RuntimeFilterConsumerActivation::NonBlockingLive { late_apply }
-                    }
-                    _ => RuntimeFilterConsumerActivation::BlockingSnapshot,
-                },
-                target: RuntimeFilterConsumerTarget::JoinProbeKey,
-            }
-        }
-        other => RuntimeFilterConsumer {
-            endpoint: RuntimeFilterEndpoint {
-                fragment: consumer_fragment,
-                node: SCAN,
-                values: Box::from([consumer_value]),
-            },
-            apply_point: RuntimeFilterApplyPoint::ScanSource,
-            capabilities,
-            activation: match other {
-                Consumer::LiveScan => {
-                    RuntimeFilterConsumerActivation::NonBlockingLive { late_apply }
-                }
-                Consumer::StartUnfilteredScan => {
-                    RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete { late_apply }
-                }
-                Consumer::RowStartUnfilteredScan => {
-                    RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-                        late_apply: LateApplyGranularity::Row,
-                    }
-                }
-                _ => RuntimeFilterConsumerActivation::BlockingSnapshot,
-            },
-            target: RuntimeFilterConsumerTarget::ScanField,
+    let consumer = RuntimeFilterConsumer {
+        endpoint: RuntimeFilterEndpoint {
+            fragment: consumer_fragment,
+            node: SCAN,
+            values: Box::from([consumer_value]),
         },
+        apply_point: RuntimeFilterApplyPoint::ScanSource,
+        capabilities,
+        target: RuntimeFilterConsumerTarget::ScanField,
     };
     RuntimeFilter {
         id: FILTER,
@@ -733,7 +669,7 @@ fn dynamic_filter_on(column: usize) -> StaticScanDynamicFilter {
 
 /// `SELECT v0, v1 FROM t JOIN broadcast(VALUES (7), (8), (20)) ON v0 = c0`
 /// in one fragment that streams to a gather. The join produces the filter
-/// and, unless `rf` names another consumer, its probe scan consumes it.
+/// and its probe scan consumes it.
 pub fn broadcast(rf: Rf) -> Arc<FragmentPackage> {
     broadcast_on(rf, ONE_KEY)
 }
@@ -831,14 +767,12 @@ fn broadcast_on(rf: Rf, rows: &[&[i64]]) -> Arc<FragmentPackage> {
     let plan = plan
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the broadcast runtime-filter plan validates: {error:?}"));
-    let dynamic = if rf.scan_consumer() {
-        vec![dynamic_filter_on(key)]
-    } else {
-        vec![]
-    };
-    packages(&plan, Some(frozen_read(false, dynamic)))
-        .remove(&PROBE)
-        .unwrap()
+    packages(
+        &plan,
+        Some(frozen_read(false, vec![dynamic_filter_on(key)])),
+    )
+    .remove(&PROBE)
+    .unwrap()
 }
 
 pub fn result_port(fragment: FragmentId, node: NodeId, output: &[ValueId]) -> ResultPort {
@@ -917,9 +851,6 @@ pub fn ordered_filter(
             },
             apply_point: RuntimeFilterApplyPoint::ScanSource,
             capabilities: Box::from([RuntimeFilterArtifactCapability::OrderedRange]),
-            activation: RuntimeFilterConsumerActivation::NonBlockingLive {
-                late_apply: LateApplyGranularity::Batch,
-            },
             target: RuntimeFilterConsumerTarget::AggregateTopNScan,
         }]),
         policy: RuntimeFilterPolicy {
@@ -1122,7 +1053,7 @@ fn partitioned_on(rows: &[&[i64]]) -> BTreeMap<FragmentId, Arc<FragmentPackage>>
     let key = keys - 1;
     plan.add_runtime_filter(join_filter_on(
         key,
-        Rf::blocking(),
+        Rf::ordinary(),
         JOINER,
         build_columns[key],
         PROBE,

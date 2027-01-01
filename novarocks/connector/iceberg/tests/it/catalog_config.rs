@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use novarocks_iceberg::catalog_config::{
-    IcebergCatalogDeploymentSettings, IcebergCatalogMaintenanceConfig, IcebergDeploymentText,
-    REFRESH_MAX_SNAPSHOTS, REFRESH_SNAPSHOT_RETENTION, prepare_rest_deployment_configuration,
+    DYNAMIC_FILTERING_WAIT_TIMEOUT, IcebergCatalogDeploymentSettings,
+    IcebergCatalogMaintenanceConfig, IcebergDeploymentText, REFRESH_MAX_SNAPSHOTS,
+    REFRESH_SNAPSHOT_RETENTION, parse_catalog_configuration, prepare_rest_deployment_configuration,
 };
 
 #[test]
@@ -58,6 +59,59 @@ fn refresh_expiry_validates_properties_and_deployment_at_load_time() {
             "{duration} {batch}"
         );
         assert_eq!(before, config.session_defaults());
+    }
+}
+
+#[test]
+fn dynamic_filter_wait_validates_properties_and_deployment_at_load_time() {
+    for (wait, expected) in [
+        (None, Some(1_000)),
+        (Some("0s"), Some(0)),
+        (Some("499us"), Some(0)),
+        (Some("500us"), Some(1)),
+        (Some("1.5s"), Some(1_500)),
+        (Some("20s"), Some(20_000)),
+        (Some("1h"), Some(3_600_000)),
+        (Some("-1s"), None),
+        (Some("1"), None),
+        (Some("1second"), None),
+        (Some("9223372036854777856ms"), None),
+    ] {
+        let mut properties = vec![
+            ("iceberg.catalog.type".to_owned(), "rest".to_owned()),
+            ("uri".to_owned(), "https://lake.example".to_owned()),
+        ];
+        properties
+            .extend(wait.map(|text| (DYNAMIC_FILTERING_WAIT_TIMEOUT.to_owned(), text.to_owned())));
+        let parsed = parse_catalog_configuration("lake", &properties);
+        assert_eq!(
+            parsed.ok().and_then(|config| config
+                .session
+                .dynamic_filtering_wait_timeout
+                .rounded_millis()),
+            expected,
+            "{wait:?}"
+        );
+        let mut config = prepare_rest_deployment_configuration(
+            IcebergDeploymentText {
+                value: "https://lake.example",
+                sensitive: false,
+            },
+            None,
+        )
+        .unwrap();
+        let applied = config.apply_deployment_settings(IcebergCatalogDeploymentSettings {
+            dynamic_filtering_wait_timeout: wait,
+            ..Default::default()
+        });
+        assert_eq!(
+            applied.ok().and_then(|()| config
+                .session
+                .dynamic_filtering_wait_timeout
+                .rounded_millis()),
+            expected,
+            "{wait:?}"
+        );
     }
 }
 

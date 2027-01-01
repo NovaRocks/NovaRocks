@@ -27,6 +27,9 @@ use novarocks_functions::kernel_control::{
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use novarocks_functions::*;
 use std::sync::Arc;
+
+mod window;
+
 #[derive(Debug)]
 pub(super) struct AnyValueKernel {
     pub(super) contract: Arc<AggregateCallContract>,
@@ -60,38 +63,46 @@ impl AnyValueKernel {
         I: ExactSizeIterator<Item = &'s AnyValueState<HostAggregateAllocator>>,
     {
         observed(control, |work| {
-            let expected = states.len();
-            let mut values = Vec::new();
-            values.try_reserve_exact(expected).map_err(|source| {
-                KernelFailure::from_domain(
-                    novarocks_functions::allocation_failure::AllocationRefusal::new(
-                        "any_value emission values",
-                        source,
-                    ),
-                )
-            })?;
-            let mut work = ScalarWork::new(Some(work));
-            for state in states {
-                if values.len() == expected {
-                    return Err(internal("any_value state iterator exceeded its extent"));
-                }
-                if state.failed {
-                    return Err(KernelFailure::InstanceFailed);
-                }
-                work.step()?;
-                let value = state.output(&mut work)?;
-                if requires_representative && value.is_none() {
-                    return Err(internal(
-                        "Grouped aggregate has no actual representative row",
-                    ));
-                }
-                values.push(value);
-            }
-            if values.len() != expected {
-                return Err(internal("any_value state iterator shortened its extent"));
-            }
-            scalar::build_scalar_array(self.output_type(), values, &mut work)
+            self.values(states, requires_representative, work)
         })
+    }
+    fn values<'s>(
+        &self,
+        states: impl ExactSizeIterator<Item = &'s AnyValueState<HostAggregateAllocator>>,
+        requires_representative: bool,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        let expected = states.len();
+        let mut values = Vec::new();
+        values.try_reserve_exact(expected).map_err(|source| {
+            KernelFailure::from_domain(
+                novarocks_functions::allocation_failure::AllocationRefusal::new(
+                    "any_value emission values",
+                    source,
+                ),
+            )
+        })?;
+        let mut work = ScalarWork::new(Some(work));
+        for state in states {
+            if values.len() == expected {
+                return Err(internal("any_value state iterator exceeded its extent"));
+            }
+            if state.failed {
+                return Err(KernelFailure::InstanceFailed);
+            }
+            work.step()?;
+            let value = state.output(&mut work)?;
+            if requires_representative && value.is_none() {
+                return Err(internal(
+                    "Grouped aggregate has no actual representative row",
+                ));
+            }
+            values.push(value);
+        }
+        if values.len() != expected {
+            return Err(internal("any_value state iterator shortened its extent"));
+        }
+        scalar::build_scalar_array(self.output_type(), values, &mut work)
     }
 }
 impl PreparedAggregateKernel for AnyValueKernel {

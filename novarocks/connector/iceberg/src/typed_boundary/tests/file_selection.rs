@@ -97,6 +97,48 @@ fn ordinary_table_selects_files_in_one_manifest_before_range_expansion() {
     source.close().unwrap();
 }
 
+/// ANALYZE fixes a snapshot and a schema when it selects columns. The table is
+/// loaded again before the scan opens, possibly with more columns by then.
+#[test]
+fn a_snapshot_read_in_a_schema_ignores_later_schema_changes() {
+    use crate::fixtures::statistics::{linear, schema, table_metadata};
+    let columns = [
+        (1, "id", PrimitiveType::Int),
+        (2, "added", PrimitiveType::Int),
+        (3, "later", PrimitiveType::Int),
+    ];
+    let evolved = |changes: usize| {
+        let schemas = (0..=changes)
+            .map(|last| schema(&columns[..=last]))
+            .collect::<Vec<_>>();
+        table_metadata("file:///schema-pin", &schemas, &linear(1), Vec::new())
+    };
+    let name = SchemaTableName::try_new("db", "t").unwrap();
+    let read = |metadata: &TableMetadata, version| {
+        let handle = table_handle_for_version(&name, metadata, version, None).unwrap();
+        assert_eq!(handle.snapshot_id(), Some(1));
+        let schema = handle.parse_table_schema().unwrap();
+        let fields = schema.as_struct().fields().iter();
+        fields.map(|field| field.id).collect::<Vec<_>>()
+    };
+    let selected = ConnectorReadRelationVersion::SnapshotInSchema {
+        snapshot_id: 1,
+        schema_id: 1,
+    };
+    for changes in [1, 2] {
+        let metadata = evolved(changes);
+        assert_eq!(read(&metadata, selected), [1, 2]);
+        let time_travel = ConnectorReadRelationVersion::SnapshotId(1);
+        assert_eq!(read(&metadata, time_travel), [1]);
+    }
+    assert_eq!(
+        read(&evolved(2), ConnectorReadRelationVersion::Current),
+        [1, 2, 3]
+    );
+    let missing = table_handle_for_version(&name, &evolved(0), selected, None).unwrap_err();
+    assert_eq!(missing.kind(), ConnectorErrorKind::NotFound);
+}
+
 mod mv_target_selection {
     use super::*;
     use bytes::Bytes;
@@ -631,13 +673,33 @@ mod known_empty_prepared_source {
             preparation: None,
         }
     }
+    fn known_empty(
+        request: &TypedConnectorSplitOpenRequest<IcebergTypedBoundary>,
+    ) -> Result<Option<Box<dyn TypedConnectorSplitSource<IcebergTypedBoundary>>>, ConnectorError>
+    {
+        known_empty_prepared_table_source(request, IcebergSplitEnumeratorOptions::default())
+    }
+
     #[test]
     fn exact_none_uses_empty_source_but_nonempty_still_requires_the_original_open() {
-        let request = request(TupleDomain::none());
-        let mut source =
-            known_empty_prepared_table_source(&request, IcebergSplitEnumeratorOptions::default())
-                .unwrap()
-                .expect("exact None has no read");
+        let mut request = request(TupleDomain::none());
+        let crate::typed_read::IcebergRuntimeRelation::Table(handle) = request.table.as_ref()
+        else {
+            unreachable!()
+        };
+        request.dynamic_filter_columns = BTreeSet::from([IcebergColumnHandle::base_column_of(
+            &handle.parse_table_schema().unwrap(),
+            1,
+        )
+        .unwrap()]);
+        let mut source = known_empty(&request)
+            .unwrap()
+            .expect("exact None has no read");
+        assert_eq!(
+            source.dynamic_filter_targets(),
+            DynamicFilterTargets::none(),
+            "an empty scan has nothing to wait for"
+        );
         let batch = source
             .next_batch(1, &DynamicFilterSnapshot::all_complete())
             .unwrap();
@@ -645,12 +707,9 @@ mod known_empty_prepared_source {
         assert!(batch.into_splits().is_empty());
         source.close().unwrap();
         assert!(
-            known_empty_prepared_table_source(
-                &self::request(TupleDomain::all()),
-                IcebergSplitEnumeratorOptions::default()
-            )
-            .unwrap()
-            .is_none()
+            known_empty(&self::request(TupleDomain::all()))
+                .unwrap()
+                .is_none()
         );
     }
     #[test]
@@ -682,11 +741,7 @@ mod known_empty_prepared_source {
         request.table = Arc::new(crate::typed_read::IcebergRuntimeRelation::Table(
             handle.clone().with_mv_content_target(),
         ));
-        assert!(
-            known_empty_prepared_table_source(&request, IcebergSplitEnumeratorOptions::default())
-                .unwrap()
-                .is_none()
-        );
+        assert!(known_empty(&request).unwrap().is_none());
     }
 
     #[test]
@@ -700,9 +755,7 @@ mod known_empty_prepared_source {
             IcebergColumnHandle::base_column_of(&handle.parse_table_schema().unwrap(), 1).unwrap();
         let assignment = Assignment::try_new("same", column, ConnectorValueType::BigInt).unwrap();
         request.columns = vec![assignment.clone(), assignment];
-        let Err(error) =
-            known_empty_prepared_table_source(&request, IcebergSplitEnumeratorOptions::default())
-        else {
+        let Err(error) = known_empty(&request) else {
             panic!("known-empty read skipped original projection validation");
         };
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
@@ -711,4 +764,191 @@ mod known_empty_prepared_source {
             "connector assignment variables must be unique"
         );
     }
+}
+
+mod initial_dynamic_filter_wait {
+    use super::*;
+    use crate::catalog_config::parse_dynamic_filtering_wait_timeout;
+    use novarocks_connector_types::ConnectorValue;
+    use std::time::Duration;
+
+    fn session(wait: Option<ConnectorValue>) -> ConnectorSession {
+        ConnectorSession::try_new("q", "u", "UTC", "en_US", std::time::SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .try_with_properties(
+                wait.into_iter()
+                    .map(|value| ("dynamic_filtering_wait_timeout".into(), value))
+                    .collect(),
+            )
+            .unwrap()
+    }
+    fn text(wait: &str) -> Option<ConnectorValue> {
+        Some(ConnectorValue::Varchar(wait.into()))
+    }
+
+    /// A second catalog over the same table, with its own configured wait.
+    fn catalog_with_wait(template: &IcebergTypedBoundary, wait: &str) -> IcebergTypedBoundary {
+        let mut configuration = template.runtime.control_state().configuration().clone();
+        configuration.session.dynamic_filtering_wait_timeout =
+            parse_dynamic_filtering_wait_timeout(wait).unwrap();
+        IcebergTypedBoundary::new(
+            template.binding.clone(),
+            template.incarnation,
+            template.transaction,
+            Arc::new(
+                IcebergMetadataContext::try_new(
+                    crate::catalog_control::IcebergCatalogControlState::new(configuration),
+                    template.runtime.resources().clone(),
+                )
+                .unwrap(),
+            ),
+        )
+    }
+
+    #[test]
+    fn ordinary_sources_request_the_wait_of_their_own_catalog_and_session() {
+        let (executor, _warehouse, template, _) =
+            prepared_source_relation_tests::inventory_fixture();
+        let files = data_files("memory:///table")
+            .into_iter()
+            .map(|file| (file, 7))
+            .collect();
+        let physical =
+            executor.block_on(crate::read_snapshot::tests::table(vec![files], None, false));
+        let metadata = physical.metadata();
+        let name = SchemaTableName::try_new("db", "t").unwrap();
+        let context = template.prepared_source_request_context().unwrap();
+        let slow = catalog_with_wait(&template, "2.5s");
+        let open = |catalog: &IcebergTypedBoundary, session, selection: Selection, pinned| {
+            let adapter = Arc::new(catalog.for_request_with_pinned_table(
+                context.clone(),
+                name.clone(),
+                IcebergPhysicalTable::new(physical.clone()),
+            ))
+            .read_runtime_adapter();
+            let handle = pinned_table_handle_with_schema(
+                &name,
+                metadata,
+                Some(77),
+                metadata.current_schema().clone(),
+                pinned,
+            )
+            .unwrap()
+            .with_static_manifest_pruning();
+            let (request, _) = selection.request(&adapter, session, &handle, 77);
+            executor
+                .block_on(adapter.get_splits(request, &mut None))
+                .map(|mut source| {
+                    let wait = source.dynamic_filter_targets().wait;
+                    source.close().unwrap();
+                    wait
+                })
+        };
+        let millis = Duration::from_millis;
+        for (override_, on_default, on_slow) in [
+            // An absent override, as after RESET, uses each catalog's default.
+            (None, millis(1_000), millis(2_500)),
+            (text("20s"), millis(20_000), millis(20_000)),
+            (text("1.5s"), millis(1_500), millis(1_500)),
+            (text("499us"), millis(0), millis(0)),
+            (text("500us"), millis(1), millis(1)),
+            (text("0s"), millis(0), millis(0)),
+        ] {
+            for (catalog, expected) in [(template.as_ref(), on_default), (&slow, on_slow)] {
+                for pinned in [
+                    None,
+                    Some(
+                        IcebergPinnedDataFileSet::try_new(["memory:///table/data/M.parquet"])
+                            .unwrap(),
+                    ),
+                ] {
+                    let wait = open(
+                        catalog,
+                        session(override_.clone()),
+                        Selection::Dynamic,
+                        pinned,
+                    );
+                    assert_eq!(wait.unwrap(), expected, "{override_:?}");
+                }
+            }
+        }
+        assert_eq!(
+            open(&slow, session(text("20s")), Selection::Extremes, None).unwrap(),
+            Duration::ZERO,
+            "a source without dynamic columns has nothing to wait for"
+        );
+        for invalid in [
+            text("-1s"),
+            text("soon"),
+            Some(ConnectorValue::BigInt(1_000)),
+        ] {
+            let error = open(&template, session(invalid), Selection::Dynamic, None).unwrap_err();
+            assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+        }
+    }
+}
+
+#[test]
+fn a_scan_takes_filters_only_for_columns_that_can_leave_out_files() {
+    let uuid = |id, name: &str| {
+        Arc::new(NestedField::optional(
+            id,
+            name,
+            Type::Primitive(PrimitiveType::Uuid),
+        ))
+    };
+    let schema = Schema::builder()
+        .with_fields(vec![
+            uuid(1, "plain"),
+            uuid(2, "bucketed"),
+            uuid(3, "identity"),
+            uuid(4, "voided"),
+            Arc::new(NestedField::optional(
+                5,
+                "at",
+                Type::Primitive(PrimitiveType::Timestamptz),
+            )),
+        ])
+        .build()
+        .unwrap();
+    let spec = PartitionSpec::builder(Arc::new(schema.clone()))
+        .with_spec_id(0)
+        .add_partition_field("bucketed", "b", Transform::Bucket(8))
+        .unwrap()
+        .add_partition_field("identity", "i", Transform::Identity)
+        .unwrap()
+        .add_partition_field("voided", "v", Transform::Void)
+        .unwrap()
+        .build()
+        .unwrap();
+    let metadata = crate::iceberg::spec::TableMetadataBuilder::new(
+        schema,
+        spec.into_unbound(),
+        crate::iceberg::spec::SortOrder::unsorted_order(),
+        "memory:///table".to_string(),
+        FormatVersion::V3,
+        Default::default(),
+    )
+    .unwrap()
+    .build()
+    .unwrap()
+    .metadata;
+    let schema = metadata.current_schema();
+    let handle = pinned_table_handle_with_schema(
+        &SchemaTableName::try_new("db", "t").unwrap(),
+        &metadata,
+        None,
+        schema.clone(),
+        None,
+    )
+    .unwrap();
+    let columns = |ids: &[i32]| {
+        ids.iter()
+            .map(|id| IcebergColumnHandle::base_column_of(schema, *id).unwrap())
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(
+        file_selector::prunable_columns(&handle, schema, &columns(&[1, 2, 3, 4, 5])).unwrap(),
+        columns(&[2, 3, 5])
+    );
 }

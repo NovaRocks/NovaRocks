@@ -19,7 +19,8 @@ use super::super::super::fixtures::{column, literal_int, stats, values};
 use super::super::*;
 use super::fixtures::{
     assert_runtime_filter_attachments_match_endpoints, attach_singleton_join_runtime_filter,
-    column_ref, finish_for_test, hash_join, redistribute, sort_item,
+    column_ref, finish_for_test, finish_with_scan_for_test, hash_join, redistribute,
+    singleton_scan, sort_item,
 };
 use crate::planner::physical::PhysicalTopNNode;
 use novarocks_physical_plan::NodeKind;
@@ -35,13 +36,13 @@ fn singleton_right_outer_runtime_filter_finishes_on_its_first_null_safe_key() {
         PhysicalHashJoinBuildSide::Right,
         SqlJoinDistribution::Singleton,
         Some(JoinExecutionMode::Singleton),
-        values(vec![left], vec![vec![literal_int(1)]]),
+        singleton_scan(vec![left]),
         values(vec![right.clone()], vec![vec![literal_int(1)]]),
         vec![nullable_left, right],
     );
     attach_singleton_join_runtime_filter(&mut hash_join, 7, true, true);
 
-    let final_plan = finish_for_test(&hash_join).expect("runtime filter must finish");
+    let final_plan = finish_with_scan_for_test(&hash_join).expect("runtime filter must finish");
     let filter = final_plan
         .runtime_filters()
         .get(&RuntimeFilterId::new(8))
@@ -59,106 +60,8 @@ fn singleton_right_outer_runtime_filter_finishes_on_its_first_null_safe_key() {
     ));
     assert!(matches!(
         filter.consumers[0].target,
-        RuntimeFilterConsumerTarget::JoinProbeKey
+        RuntimeFilterConsumerTarget::ScanField
     ));
-    assert_eq!(
-        filter.consumers[0].activation,
-        RuntimeFilterConsumerActivation::BlockingSnapshot
-    );
-}
-
-#[test]
-fn runtime_filter_wait_cycle_downgrades_only_the_cyclic_consumer() {
-    for ordered in [false, true] {
-        let left = column(1, "left_key", DataType::Int64, false);
-        let nested_build = column(2, "nested_build", DataType::Int64, false);
-        let outer_probe = column(3, "outer_probe", DataType::Int64, false);
-        let probe = values(vec![left.clone()], vec![vec![literal_int(1)]]);
-        let probe = if ordered {
-            let distributed = redistribute(
-                probe,
-                RedistributeMode::Hash {
-                    cols: vec![left.column_id],
-                    source: crate::planner::physical::HashSource::ShuffleJoin,
-                },
-            );
-            super::ordering::topn_request(distributed, 5, 1, false)
-        } else {
-            probe
-        };
-        let inner = hash_join(
-            crate::common::JoinKind::Inner,
-            PhysicalHashJoinBuildSide::Right,
-            SqlJoinDistribution::Singleton,
-            Some(JoinExecutionMode::Singleton),
-            probe,
-            values(vec![nested_build.clone()], vec![vec![literal_int(2)]]),
-            vec![left.clone(), nested_build.clone()],
-        );
-        let outer = hash_join(
-            crate::common::JoinKind::Inner,
-            PhysicalHashJoinBuildSide::Left,
-            SqlJoinDistribution::Singleton,
-            Some(JoinExecutionMode::Singleton),
-            inner,
-            values(vec![outer_probe.clone()], vec![vec![literal_int(3)]]),
-            vec![left, nested_build, outer_probe],
-        );
-        let plan = finish_for_test(&outer).expect("nested singleton joins must finish");
-        let fragment_id = plan.result_port().unwrap().fragment;
-        let fragment = plan.fragments().get(&fragment_id).unwrap();
-        assert_eq!(
-            plan.edges().values().any(|edge| edge.merge_keys.is_some()),
-            ordered
-        );
-        let outer_node = fragment.nodes().get(&fragment.root()).unwrap();
-        let inner_node = fragment.nodes().get(&outer_node.inputs[0]).unwrap();
-        let filter_id = RuntimeFilterId::new(44);
-        let mut filters = vec![RuntimeFilter {
-            id: filter_id,
-            domain: RuntimeFilterDomain::Membership {
-                ty: novarocks_physical_plan::ValueType::new(DataType::Int64, false),
-                null_semantics: RuntimeFilterNullSemantics::NeverMatches,
-            },
-            producer: RuntimeFilterProducer {
-                endpoint: RuntimeFilterEndpoint {
-                    fragment: fragment_id,
-                    node: outer_node.id,
-                    values: Box::from([inner_node.output.columns[0]]),
-                },
-                apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
-                    input_ordinal: 0,
-                },
-                target: RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 },
-            },
-            consumers: Box::from([RuntimeFilterConsumer {
-                endpoint: RuntimeFilterEndpoint {
-                    fragment: fragment_id,
-                    node: inner_node.id,
-                    values: Box::from([inner_node.output.columns[0]]),
-                },
-                apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
-                    input_ordinal: 0,
-                },
-                capabilities: Box::default(),
-                activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-                target: RuntimeFilterConsumerTarget::JoinProbeKey,
-            }]),
-            policy: RuntimeFilterPolicy {
-                max_contribution_bytes: 1024,
-                max_artifact_bytes: 4096,
-            },
-        }];
-
-        resolve_runtime_filter_activations(&mut filters, plan.fragments(), plan.edges()).unwrap();
-
-        assert_eq!(
-            filters[0].consumers[0].activation,
-            RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-                late_apply: novarocks_physical_plan::LateApplyGranularity::Batch,
-            }
-        );
-    }
 }
 
 #[test]
@@ -233,74 +136,99 @@ fn runtime_filter_producer_without_probe_witness_fails_before_publication() {
 }
 
 #[test]
-fn runtime_filter_non_scan_occurrence_does_not_attach_an_unbound_fragment() {
+fn a_filter_bound_to_a_node_other_than_a_scan_is_refused() {
     let probe_column = column(1, "probe", DataType::Int64, false);
     let build_column = column(2, "build", DataType::Int64, false);
-    let mut probe = redistribute(
-        values(vec![probe_column.clone()], vec![vec![literal_int(9)]]),
-        RedistributeMode::Gather,
-    );
-    probe.children[0].probe_runtime_filters.push(
-        crate::planner::physical::runtime_filter::RuntimeFilterProbeIntent {
-            filter_id: 91,
-            probe_expr: column_ref(&probe_column),
-        },
-    );
-    let mut join = hash_join(
-        crate::common::JoinKind::Inner,
-        PhysicalHashJoinBuildSide::Right,
-        SqlJoinDistribution::Singleton,
-        Some(JoinExecutionMode::Singleton),
-        probe,
-        values(vec![build_column.clone()], vec![vec![literal_int(9)]]),
-        vec![probe_column, build_column],
-    );
-    attach_singleton_join_runtime_filter(&mut join, 91, false, true);
-    let plan = finish_for_test(&join).expect("legacy occurrences must not invent endpoints");
-    let filter = &plan.runtime_filters()[&RuntimeFilterId::new(92)];
-    assert_eq!(filter.consumers.len(), 1);
-    assert!(matches!(
-        filter.consumers[0].target,
-        RuntimeFilterConsumerTarget::JoinProbeKey
-    ));
-    assert_runtime_filter_attachments_match_endpoints(&plan);
-    assert!(
-        plan.fragments()
-            .values()
-            .any(|fragment| fragment.runtime_filters().is_empty())
-    );
-}
-
-#[test]
-fn hash_probe_after_topn_freezes_at_the_producing_join_input() {
-    for (has_residual, publish_keys) in [(false, true), (true, true), (false, false), (true, false)]
-    {
-        let left_key = column(1, "probe_key", DataType::Int64, false);
-        let right_key = column(2, "build_key", DataType::Int64, false);
-        let probe = PhysicalPlanNode {
-            kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
-                allow_split: true,
-                items: vec![sort_item(&left_key, true, false)],
-                limit: Some(1),
-                offset: None,
-                phase: SqlTopNPhase::Final,
-                is_split: false,
-                with_ties: false,
-            }),
-            children: vec![values(
-                vec![left_key.clone()],
-                vec![vec![literal_int(1)], vec![literal_int(2)]],
-            )],
-            output_columns: vec![left_key.clone()],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
+    let rows = || values(vec![probe_column.clone()], vec![vec![literal_int(9)]]);
+    for probe in [rows(), redistribute(rows(), RedistributeMode::Gather)] {
         let mut join = hash_join(
             crate::common::JoinKind::Inner,
             PhysicalHashJoinBuildSide::Right,
             SqlJoinDistribution::Singleton,
             Some(JoinExecutionMode::Singleton),
             probe,
+            values(vec![build_column.clone()], vec![vec![literal_int(9)]]),
+            vec![probe_column.clone(), build_column.clone()],
+        );
+        attach_singleton_join_runtime_filter(&mut join, 91, false, true);
+        assert!(matches!(
+            finish_for_test(&join),
+            Err(ContractLoweringError::InvalidRuntimeFilter { id: 91, detail })
+                if detail == "consumer is not an exact scan source"
+        ));
+    }
+}
+
+#[test]
+fn a_scan_behind_an_exchange_consumes_the_filter_once_in_its_own_fragment() {
+    let probe_column = column(1, "probe", DataType::Int64, false);
+    let build_column = column(2, "build", DataType::Int64, false);
+    let mut scan = singleton_scan(vec![probe_column.clone()]);
+    for _ in 0..2 {
+        scan.probe_runtime_filters.push(
+            crate::planner::physical::runtime_filter::RuntimeFilterProbeIntent {
+                filter_id: 91,
+                probe_expr: column_ref(&probe_column),
+            },
+        );
+    }
+    let mut join = hash_join(
+        crate::common::JoinKind::Inner,
+        PhysicalHashJoinBuildSide::Right,
+        SqlJoinDistribution::Singleton,
+        Some(JoinExecutionMode::Singleton),
+        redistribute(scan, RedistributeMode::Gather),
+        values(vec![build_column.clone()], vec![vec![literal_int(9)]]),
+        vec![probe_column, build_column],
+    );
+    attach_singleton_join_runtime_filter(&mut join, 91, false, false);
+
+    let plan = finish_with_scan_for_test(&join).unwrap();
+    let filter = &plan.runtime_filters()[&RuntimeFilterId::new(92)];
+    let [consumer] = filter.consumers.as_ref() else {
+        panic!("one scan field consumes the filter once")
+    };
+    assert_ne!(
+        consumer.endpoint.fragment,
+        filter.producer.endpoint.fragment
+    );
+    let node = &plan.fragments()[&consumer.endpoint.fragment].nodes()[&consumer.endpoint.node];
+    assert!(matches!(node.kind, NodeKind::Scan { .. }));
+    assert_eq!(consumer.endpoint.values, node.output.columns);
+    assert_runtime_filter_attachments_match_endpoints(&plan);
+}
+
+fn top_one(child: PhysicalPlanNode) -> PhysicalPlanNode {
+    let key = child.output_columns[0].clone();
+    PhysicalPlanNode {
+        kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
+            allow_split: true,
+            items: vec![sort_item(&key, true, false)],
+            limit: Some(1),
+            offset: None,
+            phase: SqlTopNPhase::Final,
+            is_split: false,
+            with_ties: false,
+        }),
+        output_columns: child.output_columns.clone(),
+        children: vec![child],
+        stats: stats(),
+        probe_runtime_filters: Vec::new(),
+    }
+}
+
+#[test]
+fn hash_probe_after_topn_creates_no_runtime_filter_channel() {
+    for (has_residual, publish_keys) in [(false, true), (true, true), (false, false), (true, false)]
+    {
+        let left_key = column(1, "probe_key", DataType::Int64, false);
+        let right_key = column(2, "build_key", DataType::Int64, false);
+        let mut join = hash_join(
+            crate::common::JoinKind::Inner,
+            PhysicalHashJoinBuildSide::Right,
+            SqlJoinDistribution::Singleton,
+            Some(JoinExecutionMode::Singleton),
+            top_one(singleton_scan(vec![left_key.clone()])),
             values(vec![right_key.clone()], vec![vec![literal_int(2)]]),
             if publish_keys {
                 vec![left_key.clone(), right_key.clone()]
@@ -328,73 +256,62 @@ fn hash_probe_after_topn_freezes_at_the_producing_join_input() {
             &mut join,
             &crate::optimizer::options::SessionOptimizerSettings::default(),
         );
-        assert_eq!(join.probe_runtime_filters.len(), 1);
-        assert!(join.children[0].probe_runtime_filters.is_empty());
-        assert!(
-            join.children[0].children[0]
-                .probe_runtime_filters
-                .is_empty()
-        );
 
-        let plan = finish_for_test(&join).expect("an exact join-probe runtime-filter package");
-        let mut filters = plan.runtime_filters().values();
-        let filter = filters.next().expect("the build admits a runtime filter");
-        assert!(filters.next().is_none());
-        let [consumer] = filter.consumers.as_ref() else {
-            panic!("only the producing join may filter the probe");
-        };
-        let producer = &filter.producer;
-        assert_eq!(consumer.endpoint.fragment, producer.endpoint.fragment);
-        assert_eq!(consumer.endpoint.node, producer.endpoint.node);
-        assert_eq!(
-            consumer.apply_point,
-            novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 }
+        let plan = finish_with_scan_for_test(&join).unwrap();
+        assert!(plan.runtime_filters().is_empty());
+        assert!(
+            plan.fragments()
+                .values()
+                .all(|fragment| fragment.runtime_filters().is_empty())
         );
-        assert!(matches!(
-            consumer.target,
-            RuntimeFilterConsumerTarget::JoinProbeKey
-        ));
-        let fragment = &plan.fragments()[&consumer.endpoint.fragment];
-        let join = &fragment.nodes()[&consumer.endpoint.node];
-        let probe = &fragment.nodes()[&join.inputs[0]];
-        assert!(matches!(probe.kind, NodeKind::Limit { .. }));
-        assert_runtime_filter_attachments_match_endpoints(&plan);
     }
 }
 
 #[test]
-fn runtime_filter_placement_preserves_mixed_scan_and_join_consumers() {
-    let build = PendingRuntimeFilterBuild::Join {
-        fragment: FragmentId::new(10),
-        node: NodeId::new(2),
-        key_ordinal: 0,
-        build_side: ContractJoinSide::Right,
-        build_value: ValueId::new(1),
-        probe_column: crate::column_id::ColumnId::new_for_test(7),
-        probe_value: ValueId::new(2),
-        null_semantics: RuntimeFilterNullSemantics::NeverMatches,
+fn a_probe_with_a_blocked_and_a_scan_branch_keeps_only_the_scan_consumer() {
+    let limited = column(1, "limited", DataType::Int64, false);
+    let scanned = column(2, "scanned", DataType::Int64, false);
+    let build = column(3, "build", DataType::Int64, false);
+    let probe = hash_join(
+        crate::common::JoinKind::Inner,
+        PhysicalHashJoinBuildSide::Right,
+        SqlJoinDistribution::Singleton,
+        Some(JoinExecutionMode::Singleton),
+        top_one(values(
+            vec![limited.clone()],
+            vec![vec![literal_int(1)], vec![literal_int(2)]],
+        )),
+        singleton_scan(vec![scanned.clone()]),
+        vec![limited.clone(), scanned.clone()],
+    );
+    let mut join = hash_join(
+        crate::common::JoinKind::Inner,
+        PhysicalHashJoinBuildSide::Right,
+        SqlJoinDistribution::Singleton,
+        Some(JoinExecutionMode::Singleton),
+        probe,
+        values(vec![build.clone()], vec![vec![literal_int(2)]]),
+        vec![limited, scanned, build],
+    );
+    crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled_test(
+        &mut join,
+        &crate::optimizer::options::SessionOptimizerSettings::default(),
+    );
+
+    let plan = finish_with_scan_for_test(&join).unwrap();
+    let mut filters = plan.runtime_filters().values();
+    let filter = filters
+        .next()
+        .expect("the outer build filters the scan branch");
+    assert!(filters.next().is_none(), "the inner probe has no scan");
+    let [consumer] = filter.consumers.as_ref() else {
+        panic!("only the scan branch consumes the filter")
     };
-    let scan = PendingRuntimeFilterProbe {
-        fragment: FragmentId::new(11),
-        node: NodeId::new(3),
-        value: ValueId::new(4),
-        scan_source: true,
-    };
-    let occurrence = PendingRuntimeFilterProbe {
-        fragment: FragmentId::new(12),
-        node: NodeId::new(5),
-        value: ValueId::new(6),
-        scan_source: false,
-    };
-    let placement = runtime_filter_placement(9, &build, &[scan, scan, occurrence]).unwrap();
-    assert_eq!(placement.producer_fragment, FragmentId::new(10));
-    assert!(matches!(placement.consumers.as_slice(), [
-        PendingRuntimeFilterConsumerPlacement::Scan(probe),
-        PendingRuntimeFilterConsumerPlacement::JoinProbe,
-    ] if (probe.fragment, probe.node, probe.value) == (scan.fragment, scan.node, scan.value)));
-    let scan_only = runtime_filter_placement(9, &build, &[scan]).unwrap();
     assert!(matches!(
-        scan_only.consumers.as_slice(),
-        [PendingRuntimeFilterConsumerPlacement::Scan(_)]
+        consumer.target,
+        RuntimeFilterConsumerTarget::ScanField
     ));
+    let node = &plan.fragments()[&consumer.endpoint.fragment].nodes()[&consumer.endpoint.node];
+    assert!(matches!(node.kind, NodeKind::Scan { .. }));
+    assert_runtime_filter_attachments_match_endpoints(&plan);
 }

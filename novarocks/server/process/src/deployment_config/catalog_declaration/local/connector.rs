@@ -153,6 +153,10 @@ impl IcebergRoleInputs {
                 "collect_extended_statistics_on_write",
             ),
             ("parquet.max-read-block-size", "parquet_max_read_block_size"),
+            (
+                "iceberg.dynamic-filtering.wait-timeout",
+                "dynamic_filtering_wait_timeout",
+            ),
         ]
         .into_iter()
         .filter(|(config_key, _)| {
@@ -191,6 +195,8 @@ impl IcebergRoleInputs {
                     .value("iceberg.extended-statistics.collect-on-write"),
                 incremental_refresh_enabled: self
                     .for_connector("iceberg.incremental-refresh-enabled"),
+                dynamic_filtering_wait_timeout: self
+                    .value("iceberg.dynamic-filtering.wait-timeout"),
                 private_session_defaults: &private_session_defaults,
                 publication_evidence_timeout: self.value(PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY),
                 rest_view_endpoints_enabled: self.value(REST_VIEW_ENDPOINTS_ENABLED_PROPERTY),

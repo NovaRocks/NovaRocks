@@ -89,10 +89,10 @@ ORDER BY item;
 ## 查询环境和诊断
 
 ```sql
-SELECT typeof(uuid()), ifnull(CAST(NULL AS INTEGER), 3), sleep(0);
+SELECT typeof(uuid()), coalesce(CAST(NULL AS INTEGER), 3), sleep(0);
 ```
 
-`uuid()` 每次生成标识符，示例只检查返回类型 uuid。`if` 按条件选择分支，`ifnull` 接受两个候选值，本例返回 3。需要多个候选值时用 `coalesce`。`sleep` 接受整数秒，完成时返回 true。这里使用 0 秒。非零等待会占用查询时间，在多行上反复调用可能大幅延长执行时间。查看当前身份可参阅 [current_groups](#按名称查签名) 和[会话上下文](../sql-statements/metadata.md)。
+`uuid()` 每次生成标识符，示例只检查返回类型 uuid。`if` 按条件选择分支。`coalesce` 返回第一个非空的候选值，本例返回 3。`sleep` 接受整数秒，完成时返回 true。这里使用 0 秒。非零等待会占用查询时间，在多行上反复调用可能大幅延长执行时间。查看当前身份可参阅 [current_groups](#按名称查签名) 和[会话上下文](../sql-statements/metadata.md)。
 
 ## 特殊语法
 

@@ -44,6 +44,11 @@ c0	exact_bytes	crc	digest_hex
 4	true	0	D41D8CD98F00B204E9800998ECF8427E
 5	NULL	NULL	NULL
 
+-- query 24
+-- types	varchar
+_col0
+A
+
 -- query 25
 -- types	varchar	bigint	varchar	bigint	varchar	bigint	varchar	bigint	varchar	bigint	varchar	bigint	varchar	bigint	varchar	bigint	varchar	bigint
 sha1_type	sha1_bytes	murmur3_type	murmur3_bytes	spooky_hash_v2_32_type	spooky_hash_v2_32_bytes	spooky_hash_v2_64_type	spooky_hash_v2_64_bytes	xxhash64_type	xxhash64_bytes	hmac_md5_type	hmac_md5_bytes	hmac_sha1_type	hmac_sha1_bytes	hmac_sha256_type	hmac_sha256_bytes	hmac_sha512_type	hmac_sha512_bytes
@@ -151,3 +156,8 @@ id	guarded
 id	guarded
 1020	NULL
 1021	ok
+
+-- query 51
+-- types	varchar	varchar	varchar	varchar	varchar
+empty_input	ascii_input	narrowed	valid_input	caught
+""	A	BA	é	NULL

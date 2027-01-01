@@ -72,6 +72,36 @@ HASH AGGREGATE (GLOBAL) ...
 
 旧版本的 `time` 取各 Task 的最大值，也不含扫描等待。升级前后的 `time` 不能直接比较，要在新版本上重新取一次基线。
 
+## 扫描等了什么
+
+每个扫描节点多一行 `splitWait`，写明 FE 为什么没有立即给它分派数据。同一个扫描只显示一次，不按 Task 累加。下面的数字用来说明格式。
+
+```text
+splitWait={builds=600.000ms (finished), dynamicFilters=1000.000ms (timed out)}
+dynamicFilter 3: awaited, wait=200.000ms (finished), atFirstWait=exact, final=exact, appliedTasks=3/3, rows=6000->20
+dynamicFilter 4: awaited, wait=1000.000ms (timed out), atFirstWait=pending, final=range, appliedTasks=0/3, rows=0->0
+```
+
+- `builds` 是等连接的构建侧扫描把数据分派完，由 [`execution_policy`](../configuration/session-usage.md#execution_policy) 决定要不要等。
+- `dynamicFilters` 是等动态过滤，最长等目录设置的 [`dynamic-filtering.wait-timeout`](../configuration/connector-keys.md#dynamic-filteringwait-timeout)。
+
+两项从同一时刻起算，会重叠。上例中探测侧一共被推迟 1 秒，不是 1.6 秒。
+
+括号里是等待怎样结束的。`none` 表示没有需要等的对象，`timed out` 表示等满了上限，`stopped` 表示查询或这次扫描先结束了，`unknown` 表示缺少判断依据。
+
+每个动态过滤各占一行。
+
+| 字段 | 含义 |
+|---|---|
+| `awaited` | 首批数据等过它。其他取值说明没等的原因。`not a target` 是连接器不能按这一列减少读取，`build needs this scan` 是构建侧要先用到这个扫描，`no wait` 是等待上限为 0 |
+| `atFirstWait` | 首批数据的等待结束时，它是什么状态 |
+| `final` | 查询结束时的状态。等待超时后才到的过滤仍会写在这里 |
+| `appliedTasks`、`rows` | 有几个 Task 用它过滤过数据，过滤前后各多少行。有 BE 没报统计时显示 `applied=unavailable` |
+
+状态 `exact` 是精确的键集合，`range` 是范围，`empty` 是没有任何键能匹配，`unconstrained` 是过滤已经完成但不能限制这一列，`unavailable` 是没有生成过滤，`pending` 是还没到。
+
+`final=exact` 而 `rows` 没有减少，常见的原因是过滤到得晚，数据已经读完。先看 `atFirstWait` 是不是 `pending`。
+
 ## 连接的累计成本
 
 `EXPLAIN ANALYZE VERBOSE` 会在按成本选出的内连接上多给一行，写在 `Estimates` 前面。下面的数字用来说明格式。

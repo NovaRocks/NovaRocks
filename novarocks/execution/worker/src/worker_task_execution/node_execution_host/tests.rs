@@ -1276,7 +1276,6 @@ fn an_establish_installs_the_query_options_for_every_task() {
     let wire = proto::QueryOptions {
         query_memory_limit_per_node_bytes: Some(8192),
         task_concurrency: Some(4),
-        runtime_filter_wait_timeout_ms: Some(0),
         ..proto::QueryOptions::default()
     };
     fixture
@@ -1517,49 +1516,6 @@ fn a_release_racing_materialize_cancels_the_install_and_retains_nothing() {
             .storage_resolver_for_node_execution(node_execution)
             .is_none()
     );
-}
-
-/// A release that arrives before its establish is called exactly once by
-/// the owner, so the establish that follows must refuse rather than install
-/// facts nothing will take back.
-#[test]
-fn a_task_that_binds_a_filter_is_refused_when_its_node_execution_installed_none() {
-    use super::super::execution_host::TaskNodeExecutionFacts;
-
-    // Answering `None` here would let the scan run unfiltered and call the
-    // result correct. A query that installs no filter on this backend is
-    // the ordinary case and must still be answered `None`, so the two are
-    // distinguished by what the task's own plan binds.
-    let fixture = Fixture::new();
-    let node_execution = node_execution(1);
-    fixture
-        .establish(
-            node_execution,
-            vec![catalog_properties()],
-            no_contribution(),
-            &credential(1, ANNOUNCED_SCOPE, live_until()),
-        )
-        .expect("an establish with no filter participant is legal");
-
-    let execution = node_execution.query_execution_id();
-    let task_key = novarocks_cluster_types::UniqueId::new(4, 5);
-    assert!(
-        fixture
-            .host
-            .runtime_filter_session(execution, task_key, false)
-            .expect("a task that binds none is answered")
-            .is_none()
-    );
-    match fixture
-        .host
-        .runtime_filter_session(execution, task_key, true)
-    {
-        Err(refusal) => assert_eq!(
-            refusal.code(),
-            crate::RuntimeFilterContractErrorCode::InvalidContract
-        ),
-        Ok(_) => panic!("a task that binds a filter has nothing to bind to"),
-    }
 }
 
 /// A compiled task names the exact bindings its program binds, and it is

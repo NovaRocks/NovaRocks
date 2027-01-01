@@ -320,13 +320,11 @@ fn run_complete_typed(
         panic!("actual Scan")
     };
     let spec = &runtime_filters[0].consumer;
-    let expected = rf::RuntimeFilterConsumerContract::ordered_live(
+    let expected = rf::RuntimeFilterConsumerContract::new(
         rf::RuntimeFilterBindingId::new(spec.binding_id()),
         rf::RuntimeFilterChannelId::new(spec.channel_id()),
-        rf::RuntimeFilterLateApplyGranularity::Batch,
         producer.expected.contract().clone(),
-    )
-    .unwrap();
+    );
     let query = numeric::LiteralOrderQuery::new(key_type.data_type().clone());
     let script = if live_bound {
         let rf::RuntimeFilterExecutionContract::Ordered(order) = expected.contract() else {
@@ -564,13 +562,11 @@ fn compiled_ordered_complete_largeint_payload_keeps_real_source_and_last_buffer_
         panic!("Scan")
     };
     let spec = &runtime_filters[0].consumer;
-    let expected = rf::RuntimeFilterConsumerContract::ordered_live(
+    let expected = rf::RuntimeFilterConsumerContract::new(
         rf::RuntimeFilterBindingId::new(spec.binding_id()),
         rf::RuntimeFilterChannelId::new(spec.channel_id()),
-        rf::RuntimeFilterLateApplyGranularity::Batch,
         producer.expected.contract().clone(),
-    )
-    .unwrap();
+    );
     let rf::RuntimeFilterExecutionContract::Ordered(order) = expected.contract() else {
         panic!("ordered")
     };

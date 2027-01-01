@@ -1012,6 +1012,154 @@ fn segmented_binary_sketches_build_distinct_and_merge_once_per_added_row() {
     }
 }
 
+/// A rebuilt frame starts from its own first valid row, which also supplies
+/// the limit. Earlier answers outlive the frame, the cursor and the host.
+#[test]
+fn first_value_and_top_n_restart_with_each_frame_and_release_its_state() {
+    use WindowFrameExclusion::{CurrentRow, NoOthers};
+    use arrow_array::ListArray;
+    let input = [None, Some(7), Some(8), Some(9), Some(5), Some(6)];
+    let source = int64s(&input);
+    let wide = largeints(&input.map(|value| value.map(i128::from)));
+    // The first row has no value, so its invalid limit is never read.
+    let limits = int64s(&[Some(0), Some(1), Some(3), Some(2), Some(1), Some(1)]);
+    let frames = [
+        (0, 1, NoOthers),
+        (0, 2, NoOthers),
+        (1, 3, NoOthers),
+        (2, 4, NoOthers),
+        (3, 5, CurrentRow),
+        (5, 5, NoOthers),
+    ];
+    // The batch adapter receives the last exclusion as an ordinary bound.
+    let batched = ranges(&[(0, 1), (0, 2), (1, 3), (2, 4), (3, 4), (5, 5)]);
+    let host = Arc::new(TrackedHost::default());
+    let run = |kernel: Arc<dyn PreparedWindowKernel>, columns: &[ArrayRef]| {
+        let mut runs = Vec::new();
+        for width in [6, 2] {
+            let view = Segments::new(columns, &[], width);
+            let mut cursor = start(kernel.clone(), WindowClass::Partition, &host);
+            let mut answers = Vec::new();
+            for (i, (from, to, exclusion)) in frames.into_iter().enumerate() {
+                let WindowRowResult::Value(answer) =
+                    step(cursor.as_mut(), &view, frame(i, from, to, exclusion)).unwrap()
+                else {
+                    panic!("missing frame answer")
+                };
+                answers.push(answer);
+            }
+            drop(cursor);
+            assert_eq!(host.live(), 0);
+            runs.push(answers);
+        }
+        let logical = columns
+            .iter()
+            .map(EvaluatedArgument::Column)
+            .collect::<Vec<_>>();
+        let control = Control::default();
+        let mut partition =
+            begin_tracked(kernel.clone(), &logical, &[], &batched, host.clone()).unwrap();
+        let output = partition
+            .evaluate(Selection::all(6), 6, &control)
+            .inspect(|out| assert_window(kernel.contract(), out))
+            .unwrap();
+        runs.push((0..6).map(|row| output.values().slice(row, 1)).collect());
+        partition.finish(&control).unwrap();
+        drop(partition);
+        drop(output);
+        assert_eq!(host.live(), 0);
+        runs
+    };
+
+    let first = [None, Some(7), Some(7), Some(8), Some(9), None];
+    for name in ["any_value", "arbitrary"] {
+        for distinct in [false, true] {
+            let kernel = tracked_window(name, &[EvaluatedArgument::Column(&source)], &[], distinct);
+            for answers in run(kernel, std::slice::from_ref(&source)) {
+                for (answer, expected) in answers.iter().zip(first) {
+                    assert_eq!(answer.to_data(), int64s(&[expected]).to_data(), "{name}");
+                }
+            }
+        }
+    }
+
+    let smallest: [&[i64]; 6] = [&[], &[7], &[7], &[8, 9], &[9], &[]];
+    let largest: [&[i64]; 6] = [&[], &[7], &[8], &[9, 8], &[9], &[]];
+    for (name, expected) in [("min", smallest), ("max", largest)] {
+        for (values, first_argument) in [(&source, None), (&wide, Some(largeint_type()))] {
+            let logical = [
+                EvaluatedArgument::Column(values),
+                EvaluatedArgument::Column(&limits),
+            ];
+            let kernel = tracked_window_with_options(
+                name,
+                &logical,
+                &[],
+                false,
+                first_argument.as_ref(),
+                None,
+            );
+            for answers in run(kernel, &[values.clone(), limits.clone()]) {
+                for (answer, expected) in answers.iter().zip(expected) {
+                    let list = answer.as_any().downcast_ref::<ListArray>().unwrap();
+                    assert_eq!(list.is_null(0), expected.is_empty(), "{name}");
+                    if expected.is_empty() {
+                        continue;
+                    }
+                    let expected = if first_argument.is_some() {
+                        largeints(
+                            &expected
+                                .iter()
+                                .map(|&value| Some(i128::from(value)))
+                                .collect::<Vec<_>>(),
+                        )
+                    } else {
+                        int64s(&expected.iter().copied().map(Some).collect::<Vec<_>>())
+                    };
+                    assert_eq!(list.value(0).to_data(), expected.to_data(), "{name}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_invalid_top_n_limit_fails_only_when_a_frame_reads_it_first() {
+    use WindowFrameExclusion::NoOthers;
+    let source = int64s(&[Some(4), Some(3)]);
+    let limits = int64s(&[Some(2), Some(0)]);
+    let kernel = tracked_window(
+        "min",
+        &[
+            EvaluatedArgument::Column(&source),
+            EvaluatedArgument::Column(&limits),
+        ],
+        &[],
+        false,
+    );
+    let host = Arc::new(TrackedHost::default());
+    let view = Segments::new(&[source.clone(), limits.clone()], &[], 1);
+    // The first valid row of the frame keeps deciding while the frame grows.
+    let mut cursor = start(kernel.clone(), WindowClass::Partition, &host);
+    for (i, end) in [1, 2].into_iter().enumerate() {
+        step(cursor.as_mut(), &view, frame(i, 0, end, NoOthers)).unwrap();
+    }
+    drop(cursor);
+    let mut cursor = start(kernel, WindowClass::Partition, &host);
+    step(cursor.as_mut(), &view, frame(0, 0, 1, NoOthers)).unwrap();
+    let WindowEvaluationFailure::Kernel(failure) =
+        step(cursor.as_mut(), &view, frame(1, 1, 2, NoOthers)).unwrap_err()
+    else {
+        panic!("a limit failure belongs to the kernel")
+    };
+    assert_eq!(
+        failure.to_string(),
+        "min/max number of values must be between 1 and 10000, got 0"
+    );
+    drop(cursor);
+    assert_eq!(host.live(), 0);
+}
+
 /// A live batch starts with the last row of the previous partition. When the
 /// batch retires, the same logical positions have compact, zero-based origins.
 struct LiveBatch {
