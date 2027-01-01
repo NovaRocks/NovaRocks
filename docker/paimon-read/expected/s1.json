@@ -48,5 +48,14 @@
   {"table":"append_rename","value":{"id":1,"old_name":"before-a"}},
   {"table":"append_rename","value":{"id":2,"old_name":"before-b"}},
   {"table":"pk_sequence","value":{"id":5,"seq":10,"value":"early-higher"}},
-  {"table":"pk_sequence_late_lower","value":{"count":0}}
+  {"table":"pk_sequence_late_lower","value":{"count":0}},
+  {"table":"orders_change","value":{"id":1,"amount":10}},
+  {"table":"orders_change","value":{"id":2,"amount":10}},
+  {"table":"orders_change","value":{"id":3,"amount":10}},
+  {"table":"pk_first","value":{"id":1,"value":"first"}},
+  {"table":"pk_partial","value":{"id":1,"a":11,"b":20}},
+  {"table":"pk_history","value":{"id":1,"seq":32767}},
+  {"table":"mixed_append","value":{"n":1,"total":-1,"distinct":1}},
+  {"table":"negative_time","value":{"id":1,"t":"1969-12-31 23:59:59.999999"}},
+  {"table":"negative_time","value":{"id":2,"t":"null"}}
 ]

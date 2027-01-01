@@ -299,6 +299,29 @@ TBLPROPERTIES (
 );
 INSERT INTO unsupported_multi_sequence VALUES (1, 1, 1, 'multi-sequence');
 
+CREATE TABLE orders_change (id INT, amount INT)
+TBLPROPERTIES ('primary-key'='id','bucket'='1','file.format'='parquet','write-only'='true','deletion-vectors.enabled'='false');
+INSERT INTO orders_change VALUES (1,10),(2,10),(3,10);
+
+CREATE TABLE pk_first (id INT, value STRING)
+TBLPROPERTIES ('primary-key'='id','bucket'='1','merge-engine'='first-row','write-only'='true');
+INSERT INTO pk_first VALUES (1,'first');
+
+CREATE TABLE pk_partial (id INT, a INT, b INT)
+TBLPROPERTIES ('primary-key'='id','bucket'='1','merge-engine'='partial-update','write-only'='true');
+INSERT INTO pk_partial VALUES (1,11,20);
+
+CREATE TABLE pk_history (id INT, seq BIGINT)
+TBLPROPERTIES ('primary-key'='id','bucket'='1','sequence.field'='seq','write-only'='true');
+INSERT INTO pk_history SELECT 1, id FROM range(32768);
+
+CREATE TABLE mixed_append (id BIGINT)
+TBLPROPERTIES ('file.format'='parquet','write-only'='true');
+INSERT INTO mixed_append VALUES (-1);
+
+CREATE TABLE negative_time (id INT, t TIMESTAMP_NTZ) TBLPROPERTIES ('file.format'='parquet');
+INSERT INTO negative_time VALUES (1,TIMESTAMP '1969-12-31 23:59:59.999999'), (2,NULL);
+
 SELECT concat('NR_ORACLE|s1|append_none|', to_json(named_struct('id', id, 'value', value)))
 FROM append_none ORDER BY id;
 SELECT concat('NR_ORACLE|s1|append_snappy|', to_json(named_struct('id', id, 'value', value)))
@@ -364,3 +387,10 @@ SELECT concat('NR_ORACLE|s1|append_rename|', to_json(named_struct('id', id, 'old
 FROM append_rename ORDER BY id;
 SELECT concat('NR_ORACLE|s1|pk_sequence_late_lower|', to_json(named_struct('count', count(*))))
 FROM pk_sequence WHERE id = 5 AND value = 'late-lower';
+
+SELECT concat('NR_ORACLE|s1|orders_change|', to_json(named_struct('id', id, 'amount', amount))) FROM orders_change ORDER BY id;
+SELECT concat('NR_ORACLE|s1|pk_first|', to_json(named_struct('id', id, 'value', value))) FROM pk_first ORDER BY id;
+SELECT concat('NR_ORACLE|s1|pk_partial|', to_json(named_struct('id', id, 'a', a, 'b', b))) FROM pk_partial ORDER BY id;
+SELECT concat('NR_ORACLE|s1|pk_history|', to_json(named_struct('id', id, 'seq', seq))) FROM pk_history ORDER BY id;
+SELECT concat('NR_ORACLE|s1|mixed_append|', to_json(named_struct('n', count(*), 'total', sum(id), 'distinct', count(DISTINCT id)))) FROM mixed_append;
+SELECT concat('NR_ORACLE|s1|negative_time|', to_json(named_struct('id', id,'t', coalesce(CAST(t AS STRING),'null')))) FROM negative_time ORDER BY id;

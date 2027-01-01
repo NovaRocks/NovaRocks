@@ -298,6 +298,14 @@ class FixtureContractTest(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(fixture.FixtureError):
                 fixture.check_rename(before, {**after, **change})
 
+    def test_order_change_needs_cross_file_history(self):
+        old = {"base": [(1, 10), (2, 10)]}
+        active = {**old, "update": [(1, 50)], "tombstone": [(2, 10)]}
+        fixture.check_changes("s2", active, old, active)
+        for bad in ({"update": [], "tombstone": []}, {**old, "update": []}):
+            with self.assertRaises(fixture.FixtureError):
+                fixture.check_changes("s2", bad, old, active)
+
     def test_lower_sequence_and_compaction_need_new_files(self):
         rows = {"old": [(10, "early-higher")], "late": [(9, "late-lower")]}
         fixture.check_sequence("s2", rows, rows, {"old"})
