@@ -80,8 +80,8 @@ impl Source {
             let table = view.table(&install, &io)?;
             let builder = view.builder(&table)?;
             let scan = builder.new_scan();
-            let plan=scan.plan().await.map_err(sdk_error)?;
-            for unit in plan.splits(){
+            let plan = scan.plan().await.map_err(sdk_error)?;
+            for unit in plan.splits() {
                 crate::read_layout::admit_split(unit)?;
             }
             Ok(plan)

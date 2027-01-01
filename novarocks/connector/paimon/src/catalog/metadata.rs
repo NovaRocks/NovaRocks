@@ -54,7 +54,10 @@ fn active(ctx: &ConnectorRequestContext) -> std::result::Result<(), CompileContr
     }
 }
 
-pub(crate) fn typed(field: &DataField, creation: &mut Creation<'_>) -> Created<(Field, FunctionValueType)> {
+pub(crate) fn typed(
+    field: &DataField,
+    creation: &mut Creation<'_>,
+) -> Created<(Field, FunctionValueType)> {
     creation.work(field.name().len() + 1)?;
     match field.data_type() {
         PaimonType::Boolean(_)
@@ -211,8 +214,15 @@ impl Catalog {
 }
 
 impl ConnectorMetadata for Catalog {
-    fn read_planning_initial_dependencies(&self)->Result<Vec<novarocks_resource_api::SharedDependency>>{
-        Ok(vec![self.installation.as_ref().ok_or_else(suspended)?.dependency()?])
+    fn read_planning_initial_dependencies(
+        &self,
+    ) -> Result<Vec<novarocks_resource_api::SharedDependency>> {
+        Ok(vec![
+            self.installation
+                .as_ref()
+                .ok_or_else(suspended)?
+                .dependency()?,
+        ])
     }
     fn catalog_name(&self) -> &CatalogName {
         &self.key.catalog_name

@@ -16,9 +16,14 @@
 // under the License.
 
 //! The wire payload contains only selected fields and statement-local facts.
-use crate::{read::Runtime, domain::{PaimonColumn as Key,PaimonReadView as Table},wire::read::PaimonReadWireCodec as Private};
-use novarocks_connector_api::connector::{ConnectorDecodeContext,ConnectorPrivateDecoder,ConnectorPrivateEncoder};
-use novarocks_connector_types::{ConnectorDecodeLedger,ConnectorDecodeLimits};
+use crate::{
+    domain::{PaimonColumn as Key, PaimonReadView as Table},
+    read::Runtime,
+    wire::read::PaimonReadWireCodec as Private,
+};
+use novarocks_connector_api::connector::{
+    ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
+};
 use novarocks_connector_api::{
     ConnectorReadProgramCompiler,
     connector::{
@@ -33,8 +38,8 @@ use novarocks_connector_types::{
     ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft, ConnectorReadSplitCategory,
     ConnectorReadSplitPayload, FrozenConnectorRead, PureConnectorCompileError,
 };
+use novarocks_connector_types::{ConnectorDecodeLedger, ConnectorDecodeLimits};
 use novarocks_scalar_types::{CompilePhase, PureCompileControl, ValueTypeStorageLifetime};
-
 
 pub(crate) struct Codec(pub(crate) ReadRuntimeAdapter<Runtime>);
 fn invalid() -> Error {
@@ -47,27 +52,64 @@ fn invalid() -> Error {
 fn domain(error: novarocks_connector_types::ConnectorError) -> Error {
     Error::from_domain(ConnectorFieldPath::root("paimon_read"), error)
 }
-fn payload(b:&ConnectorReadBinding,category:Category,body:bytes::Bytes)->Payload{
-    Payload::new(ConnectorEnvelopeHeader::new(b.connector_name().clone(),b.catalog_handle().clone(),category),body)
+fn payload(b: &ConnectorReadBinding, category: Category, body: bytes::Bytes) -> Payload {
+    Payload::new(
+        ConnectorEnvelopeHeader::new(
+            b.connector_name().clone(),
+            b.catalog_handle().clone(),
+            category,
+        ),
+        body,
+    )
 }
-fn decode<T>(b:&ConnectorReadBinding,p:&Payload,category:Category,control:&dyn PureCompileControl,f:impl FnOnce(&[u8],&mut ConnectorDecodeContext<'_>)->Result<T,Error>)->Result<T,Error>{
-    p.header().validate_expected::<Error>(b.connector_name(),b.catalog_handle(),category)?;
-    let n=p.payload().len().max(1);
-    let element=size_of::<paimon::spec::DataFileMeta>().max(size_of::<paimon::spec::DataField>());
-    let retained=n.checked_mul(element).and_then(|n|n.checked_add(size_of::<crate::recipe::Recipe>())).ok_or_else(invalid)?;
-    let mut ledger=ConnectorDecodeLedger::new(ConnectorDecodeLimits::try_new(n,retained,n,n,novarocks_connector_types::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH)?);
-    let mut ctx=ConnectorDecodeContext::try_new_for_compile(p.header(),&mut ledger,control)?;
-    let result=f(p.payload(),&mut ctx);
+fn decode<T>(
+    b: &ConnectorReadBinding,
+    p: &Payload,
+    category: Category,
+    control: &dyn PureCompileControl,
+    f: impl FnOnce(&[u8], &mut ConnectorDecodeContext<'_>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    p.header()
+        .validate_expected::<Error>(b.connector_name(), b.catalog_handle(), category)?;
+    let n = p.payload().len().max(1);
+    let element = size_of::<paimon::spec::DataFileMeta>().max(size_of::<paimon::spec::DataField>());
+    let retained = n
+        .checked_mul(element)
+        .and_then(|n| n.checked_add(size_of::<crate::recipe::Recipe>()))
+        .ok_or_else(invalid)?;
+    let mut ledger = ConnectorDecodeLedger::new(ConnectorDecodeLimits::try_new(
+        n,
+        retained,
+        n,
+        n,
+        novarocks_connector_types::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
+    )?);
+    let mut ctx = ConnectorDecodeContext::try_new_for_compile(p.header(), &mut ledger, control)?;
+    let result = f(p.payload(), &mut ctx);
     ctx.flush_compile_control()?;
     result
 }
-fn decode_column(b:&ConnectorReadBinding,p:&Payload,c:&dyn PureCompileControl)->Result<Key,Error>{
-    decode(b,p,Category::ReadColumn,c,|raw,ctx|Private.decode_private(raw,ctx))
+fn decode_column(
+    b: &ConnectorReadBinding,
+    p: &Payload,
+    c: &dyn PureCompileControl,
+) -> Result<Key, Error> {
+    decode(b, p, Category::ReadColumn, c, |raw, ctx| {
+        Private.decode_private(raw, ctx)
+    })
 }
-fn decode_view(b:&ConnectorReadBinding,p:&Payload,c:&dyn PureCompileControl)->Result<(),Error>{
-    decode(b,p,Category::ReadView,c,|raw,ctx|{
+fn decode_view(
+    b: &ConnectorReadBinding,
+    p: &Payload,
+    c: &dyn PureCompileControl,
+) -> Result<(), Error> {
+    decode(b, p, Category::ReadView, c, |raw, ctx| {
         ctx.observe_compile_step()?;
-        if raw==b"PAI2"{Ok(())}else{Err(invalid())}
+        if raw == b"PAI2" {
+            Ok(())
+        } else {
+            Err(invalid())
+        }
     })
 }
 fn relation(
@@ -78,9 +120,13 @@ fn relation(
     if b.connector_name().as_str() != crate::CONNECTOR_NAME {
         return Err(invalid());
     }
-    if r.kind()!=ConnectorReadRelationKind::Table{return Err(invalid())}
-    decode_view(b,r.view(),control)?;
-    let t:Table=decode(b,r.table(),Category::ReadTable,control,|raw,ctx|Private.decode_private(raw,ctx))?;
+    if r.kind() != ConnectorReadRelationKind::Table {
+        return Err(invalid());
+    }
+    decode_view(b, r.view(), control)?;
+    let t: Table = decode(b, r.table(), Category::ReadTable, control, |raw, ctx| {
+        Private.decode_private(raw, ctx)
+    })?;
     t.columns().map_err(domain)?;
     Ok(t)
 }
@@ -93,21 +139,36 @@ impl ConnectorReadWireEncoder for Codec {
         r: &ConnectorReadRelation,
     ) -> Result<ConnectorReadRelationPayload, Error> {
         let table = self.0.table(r.table()).map_err(domain)?;
-        if r.kind()!=ConnectorReadRelationKind::Table{return Err(invalid())}
+        if r.kind() != ConnectorReadRelationKind::Table {
+            return Err(invalid());
+        }
         Ok(ConnectorReadRelationPayload::new(
             r.kind(),
-            payload(self.0.binding(),Category::ReadTable,Private.encode_private(table)?),
+            payload(
+                self.0.binding(),
+                Category::ReadTable,
+                Private.encode_private(table)?,
+            ),
             self.encode_transaction_payload(r.transaction())?,
         ))
     }
     fn encode_column_payload(&self, c: &ConnectorReadColumnHandle) -> Result<Payload, Error> {
-        Ok(payload(self.0.binding(),Category::ReadColumn,Private.encode_private(self.0.column(c).map_err(domain)?)?))
+        Ok(payload(
+            self.0.binding(),
+            Category::ReadColumn,
+            Private.encode_private(self.0.column(c).map_err(domain)?)?,
+        ))
     }
     fn encode_transaction_payload(
         &self,
         t: &ConnectorReadTransactionHandle,
     ) -> Result<Payload, Error> {
-        self.0.transaction(t).map_err(domain)?; Ok(payload(self.0.binding(),Category::ReadView,bytes::Bytes::from_static(b"PAI2")))
+        self.0.transaction(t).map_err(domain)?;
+        Ok(payload(
+            self.0.binding(),
+            Category::ReadView,
+            bytes::Bytes::from_static(b"PAI2"),
+        ))
     }
     fn encode_split_payload(
         &self,
@@ -115,7 +176,11 @@ impl ConnectorReadWireEncoder for Codec {
     ) -> Result<ConnectorReadSplitPayload, Error> {
         Ok(ConnectorReadSplitPayload::new(
             ConnectorReadSplitCategory::Data,
-            payload(self.0.binding(),Category::ReadSplit,Private.encode_private(self.0.split(s).map_err(domain)?)?),
+            payload(
+                self.0.binding(),
+                Category::ReadSplit,
+                Private.encode_private(self.0.split(s).map_err(domain)?)?,
+            ),
         ))
     }
 }
@@ -142,14 +207,14 @@ impl ConnectorReadWireDecoder for Codec {
     ) -> Result<ConnectorReadColumnHandle, Error> {
         Ok(self
             .0
-            .wrap_column(decode_column(self.0.binding(),c,control)?))
+            .wrap_column(decode_column(self.0.binding(), c, control)?))
     }
     fn decode_transaction_payload(
         &self,
         t: &Payload,
         control: &dyn PureCompileControl,
     ) -> Result<ConnectorReadTransactionHandle, Error> {
-        decode_view(self.0.binding(),t,control)?;
+        decode_view(self.0.binding(), t, control)?;
         Ok(self.0.wrap_transaction(()))
     }
     fn decode_split_payload(
@@ -165,7 +230,8 @@ impl ConnectorReadWireDecoder for Codec {
             self.0.binding(),
             s.connector_payload(),
             Category::ReadSplit,
-            control,|raw,ctx|Private.decode_split_private(raw,facts,ctx),
+            control,
+            |raw, ctx| Private.decode_split_private(raw, facts, ctx),
         )?))
     }
 }
@@ -193,7 +259,7 @@ impl ConnectorReadProgramCompiler for ReadCompiler {
             return Err(lift(invalid()));
         }
         for (key, payload) in keys.iter().zip(draft.columns()) {
-            if &decode_column(b,payload,control).map_err(lift)? != key {
+            if &decode_column(b, payload, control).map_err(lift)? != key {
                 return Err(lift(invalid()));
             }
         }

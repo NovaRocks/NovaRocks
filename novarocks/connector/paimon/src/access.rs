@@ -94,8 +94,13 @@ pub struct Installation {
 }
 
 impl Installation {
-    pub(crate) fn dependency(&self)->Result<novarocks_resource_api::SharedDependency,ConnectorError>{
-        Ok(self.resources.access_resolver().selected_dependency(self.storage.warehouse(),Some(&self.storage.endpoint))?)
+    pub(crate) fn dependency(
+        &self,
+    ) -> Result<novarocks_resource_api::SharedDependency, ConnectorError> {
+        Ok(self
+            .resources
+            .access_resolver()
+            .selected_dependency(self.storage.warehouse(), Some(&self.storage.endpoint))?)
     }
 
     pub(crate) fn new(

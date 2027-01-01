@@ -606,7 +606,7 @@ fn the_server_manifest_composes_its_pure_program_catalogue() {
         .iter()
         .find(|builder| builder.connector_name.as_str() == "paimon")
         .unwrap();
-    let ports=paimon.pure.expect("Paimon pure ports");
+    let ports = paimon.pure.expect("Paimon pure ports");
     assert!(ports.read && !ports.write && !ports.write_layout);
     assert!(paimon.write_io_geometry.is_none());
     assert!(paimon.read_io_geometry.is_some());

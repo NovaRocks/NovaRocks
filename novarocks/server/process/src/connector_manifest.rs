@@ -155,7 +155,12 @@ const CONNECTOR_BUILDERS: &[ConnectorBuilderDefinition] = &[
         connector_name: novarocks_paimon::CONNECTOR_NAME,
         control: Some(build_paimon_control_factory),
         execution: Some(build_paimon_execution_factory),
-        pure: Some(PureProgramEntry{build:paimon_pure_program,read:true,write:false,write_layout:false}),
+        pure: Some(PureProgramEntry {
+            build: paimon_pure_program,
+            read: true,
+            write: false,
+            write_layout: false,
+        }),
         metadata_io_geometry: Some(novarocks_paimon::read_io_geometry),
         write_io_geometry: None,
         read_io_geometry: Some(novarocks_paimon::read_io_geometry),
@@ -570,8 +575,14 @@ fn iceberg_pure_program(
     .with_write_layout(Arc::new(IcebergWriteLayoutRecipeCompiler))
 }
 
-fn paimon_pure_program(connector:ConnectorName)->PureConnectorProgramDefinition<ConnectorCodecError>{
-    PureConnectorProgramDefinition::new(connector,Some(Arc::new(novarocks_paimon::ReadCompiler)),None)
+fn paimon_pure_program(
+    connector: ConnectorName,
+) -> PureConnectorProgramDefinition<ConnectorCodecError> {
+    PureConnectorProgramDefinition::new(
+        connector,
+        Some(Arc::new(novarocks_paimon::ReadCompiler)),
+        None,
+    )
 }
 
 fn mysql_pure_program(

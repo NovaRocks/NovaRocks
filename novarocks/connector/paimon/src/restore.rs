@@ -89,7 +89,7 @@ pub fn open(
     view: &PaimonReadView,
     split: &PaimonSplit,
 ) -> Result<Batches, Error> {
-    Ok(start(installation,request,ranges,budget,view,split)?.0)
+    Ok(start(installation, request, ranges, budget, view, split)?.0)
 }
 
 pub(crate) fn start(
@@ -99,15 +99,22 @@ pub(crate) fn start(
     budget: &ReaderBudget,
     view: &PaimonReadView,
     split: &PaimonSplit,
-) -> Result<(Batches,crate::file_io::ManagedIo),Error>{
+) -> Result<(Batches, crate::file_io::ManagedIo), Error> {
     request.original_operation_control().check_active()?;
     check(view, split, installation)?;
     let io = installation.open(request, Some(ranges))?;
     let table = view.table(installation, &io)?;
     let mut builder = view.builder(&table)?;
-    let max=view.recipe.schema.core_options().parquet_row_group_max_inflight_bytes().map_err(sdk_error)?;
-    let row_groups=paimon::arrow::ReadBudget::new(1,max).map_err(sdk_error)?;
-    builder.with_parquet_read_budget(Arc::new(row_groups.with_resources(budget.context().clone())));
+    let max = view
+        .recipe
+        .schema
+        .core_options()
+        .parquet_row_group_max_inflight_bytes()
+        .map_err(sdk_error)?;
+    let row_groups = paimon::arrow::ReadBudget::new(1, max).map_err(sdk_error)?;
+    builder.with_parquet_read_budget(Arc::new(
+        row_groups.with_resources(budget.context().clone()),
+    ));
     let reader = builder
         .new_read()
         .map_err(sdk_error)?
@@ -115,5 +122,5 @@ pub(crate) fn start(
     let batches = reader
         .to_arrow(std::slice::from_ref(split.unit.as_ref()))
         .map_err(sdk_error)?;
-    Ok((batches.map(|result| result.map_err(sdk_error)).boxed(),io))
+    Ok((batches.map(|result| result.map_err(sdk_error)).boxed(), io))
 }
