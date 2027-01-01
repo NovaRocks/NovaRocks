@@ -517,6 +517,8 @@ impl TypedConnectorReadMetadata for Runtime {
 }
 
 pub(crate) struct Listing {
+    pub(crate) loaders: crate::properties::LoaderSettings,
+    pub(crate) slots: tokio::sync::Semaphore,
     pub(crate) settings: crate::properties::FileSettings,
     pub(crate) client: Arc<Client>,
     pub(crate) storage: Arc<RoleStorage>,

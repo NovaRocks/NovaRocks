@@ -101,3 +101,29 @@ fn partition_markers_do_not_confuse_read_only_with_offline() {
         assert_eq!(blocked(Some(&props)), denied);
     }
 }
+
+#[test]
+fn batch_growth_uses_candidate_count_even_when_every_name_is_filtered_out() {
+    let plan = plan(KeyType::Integer);
+    let stop = FileCancellation::new();
+    let names = (1..=351).map(|n| Ok(format!("p={n}")));
+    let mut windows = batches(names, 10, 100, &stop);
+    let domain = equals(Value::Integer(24));
+    let first = windows.next().unwrap().unwrap();
+    assert_eq!(first.len(), 10);
+    assert!(plan.filter_batch(first, &domain, &stop).unwrap().is_empty());
+    let second = windows.next().unwrap().unwrap();
+    assert_eq!(second.len(), 20);
+    assert_eq!(plan.filter_batch(second, &domain, &stop).unwrap(), ["p=24"]);
+    assert_eq!(
+        windows.map(|w| w.unwrap().len()).collect::<Vec<_>>(),
+        [40, 80, 100, 100, 1]
+    );
+    let names = (1..=6).map(|n| Ok(format!("p={n}")));
+    assert_eq!(
+        batches(names, 3, 2, &stop)
+            .map(|w| w.unwrap().len())
+            .collect::<Vec<_>>(),
+        [3, 2, 1]
+    );
+}

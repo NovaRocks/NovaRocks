@@ -46,6 +46,10 @@ const RECURSIVE: &str = "hive.recursive-directories";
 const GLACIER: &str = "hive.s3-glacier-filter";
 const GLACIER_ALIAS: &str = "hive.s3.storage-class-filter";
 const PROJECTION: &str = "hive.partition-projection-enabled";
+const MIN_BATCH: &str = "hive.metastore.partition-batch-size.min";
+const MAX_BATCH: &str = "hive.metastore.partition-batch-size.max";
+const LOADERS: &str = "hive.split-loader-concurrency";
+const ITERATORS: &str = "hive.max-split-iterator-threads";
 const SCAN: &str = "hive.max-partitions-per-scan";
 const EAGER: &str = "hive.max-partitions-for-eager-load";
 const COMPACT: &str = "hive.domain-compaction-threshold";
@@ -99,6 +103,30 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: crate::CONNECTOR_NAME,
     owner: OWNER,
     properties: &[
+        property(
+            MIN_BATCH,
+            Trino("10"),
+            false,
+            "Initial number of partition names per batch",
+        ),
+        property(
+            MAX_BATCH,
+            Trino("100"),
+            false,
+            "Upper bound for subsequent partition batch sizes",
+        ),
+        property(
+            LOADERS,
+            Trino("64"),
+            false,
+            "Concurrent split loaders per Hive scan",
+        ),
+        property(
+            ITERATORS,
+            Trino("1000"),
+            false,
+            "Concurrent split loading operations per Hive catalog",
+        ),
         property(
             IGNORE_ABSENT,
             Trino("false"),
@@ -408,8 +436,17 @@ pub(crate) struct FileSettings {
     pub(crate) glacier: GlacierFilter,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct LoaderSettings {
+    pub(crate) first_batch: usize,
+    pub(crate) max_batch: usize,
+    pub(crate) concurrency: usize,
+    pub(crate) catalog_concurrency: usize,
+}
+
 #[derive(Clone)]
 pub struct Config {
+    pub(crate) loaders: LoaderSettings,
     pub(crate) files: FileSettings,
     pub(crate) partitions: PartitionSettings,
     require_filter: bool,
@@ -511,6 +548,12 @@ impl Config {
                 .map_err(|_| anyhow::anyhow!("{key} requires true or false"))
         };
         Ok(Self {
+            loaders: LoaderSettings {
+                first_batch: positive(MIN_BATCH, "10")?,
+                max_batch: positive(MAX_BATCH, "100")?,
+                concurrency: positive(LOADERS, "64")?,
+                catalog_concurrency: positive(ITERATORS, "1000")?,
+            },
             files: FileSettings {
                 recursive: flag(RECURSIVE, "false")?,
                 ignore_absent: flag(IGNORE_ABSENT, "false")?,

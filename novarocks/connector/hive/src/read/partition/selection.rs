@@ -9,7 +9,7 @@ use novarocks_connector_types::{
     ConnectorValue as Value, Domain, PartitionFilter, Range, TupleDomain, ValueSet,
 };
 
-type Domains = TupleDomain<String>;
+pub(super) type Domains = TupleDomain<String>;
 
 type PartitionValues = BTreeMap<String, Option<Value>>;
 type Tuple = (String, PartitionValues);

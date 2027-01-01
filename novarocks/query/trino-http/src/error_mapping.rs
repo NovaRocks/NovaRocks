@@ -221,6 +221,7 @@ enum Code {
     IcebergInvalidMetadata,
     IcebergTooManyOpenPartitions,
     HiveExceededPartitionLimit,
+    HivePartitionDroppedDuringQuery,
     IcebergFilesystemError,
     IcebergCommitError,
     TransactionConflict,
@@ -367,6 +368,9 @@ impl Code {
             IcebergInvalidMetadata => (0x0504_0001, "ICEBERG_INVALID_METADATA", EXTERNAL),
             IcebergFilesystemError => (0x0504_0008, "ICEBERG_FILESYSTEM_ERROR", EXTERNAL),
             IcebergCommitError => (0x0504_000C, "ICEBERG_COMMIT_ERROR", EXTERNAL),
+            HivePartitionDroppedDuringQuery => {
+                (0x0100_001f, "HIVE_PARTITION_DROPPED_DURING_QUERY", EXTERNAL)
+            }
             HiveExceededPartitionLimit => {
                 (0x0100_001d, "HIVE_EXCEEDED_PARTITION_LIMIT", "USER_ERROR")
             }
@@ -1157,13 +1161,21 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     if let Some(code) = commit_failure_code(input) {
         return code;
     }
-    if input.fact().reason()
-        == novarocks_execution_types::failure::connector_reason::HIVE_EXCEEDED_PARTITION_LIMIT
-        && input.fact().class() == FailureClass::Data
-        && input.fact().evidence() == FailureEvidence::Originating
+    if input.fact().evidence() == FailureEvidence::Originating
         && matches!(input.site(), ExecutionFailureSite::Coordinator)
     {
-        return Code::HiveExceededPartitionLimit;
+        use novarocks_execution_types::failure::connector_reason::{
+            HIVE_EXCEEDED_PARTITION_LIMIT, HIVE_PARTITION_DROPPED_DURING_QUERY,
+        };
+        match (input.fact().reason(), input.fact().class()) {
+            (HIVE_EXCEEDED_PARTITION_LIMIT, FailureClass::Data) => {
+                return Code::HiveExceededPartitionLimit;
+            }
+            (HIVE_PARTITION_DROPPED_DURING_QUERY, FailureClass::Dependency) => {
+                return Code::HivePartitionDroppedDuringQuery;
+            }
+            _ => {}
+        }
     }
     if let Some(code) = connector_admission_code(input) {
         return code;

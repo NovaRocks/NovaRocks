@@ -137,6 +137,27 @@ impl FailureProjection for HivePartitionLimit {
     }
 }
 
+/// A requested partition name was listed earlier but no longer resolves.
+pub const HIVE_PARTITION_DROPPED_DURING_QUERY: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(80).unwrap());
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HivePartitionDropped;
+impl std::fmt::Display for HivePartitionDropped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Selected Hive partition no longer exists")
+    }
+}
+impl std::error::Error for HivePartitionDropped {}
+impl FailureProjection for HivePartitionDropped {
+    fn failure_fact(&self) -> FailureFact {
+        FailureFact::new(
+            FailureClass::Dependency,
+            HIVE_PARTITION_DROPPED_DURING_QUERY,
+        )
+    }
+}
+
 /// A column property cannot be applied to the column or its scan domain.
 pub const INVALID_COLUMN_PROPERTY: FailureReason =
     FailureReason::new(domain::CONNECTOR, NonZeroU16::new(79).unwrap());

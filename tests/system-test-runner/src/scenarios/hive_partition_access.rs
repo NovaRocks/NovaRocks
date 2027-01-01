@@ -145,10 +145,10 @@ impl Scenario for HivePartitionAccess {
             let n = f.storage.request_count();
             let error = reject(TODAY)?;
             ensure!(
-                error["errorName"] == "REMOTE_TASK_ERROR"
-                    && error["message"]
-                        .as_str()
-                        .is_some_and(|text| text.contains("HIVE_PARTITION_DROPPED_DURING_QUERY"))
+                error["errorName"] == "HIVE_PARTITION_DROPPED_DURING_QUERY"
+                    && error["errorCode"] == 0x0100_001f
+                    && error["errorType"] == "EXTERNAL",
+                "{error}"
             );
             record("dropped partition", Some(error));
             ensure!(

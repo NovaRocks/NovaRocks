@@ -110,6 +110,14 @@ impl ConnectorError {
         .with_public_failure_detail()
     }
 
+    pub fn hive_partition_dropped() -> Self {
+        Self::from_domain(
+            ConnectorErrorKind::NotFound,
+            novarocks_failure_types::connector_reason::HivePartitionDropped,
+        )
+        .with_public_failure_detail()
+    }
+
     pub fn partition_filter_required(schema: &str, table: &str, columns: &[&str]) -> Self {
         let detail = format!(
             "Filter required for {schema}.{table} on at least one of the partition columns: {}",

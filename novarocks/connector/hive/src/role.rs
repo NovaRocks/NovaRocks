@@ -192,6 +192,8 @@ impl ConnectorCatalogControlFactory for Factory {
             });
             let read = if let Some(storage) = this.storage.get(properties_ref.handle()) {
                 let listing = Arc::new(Listing {
+                    loaders: config.loaders,
+                    slots: tokio::sync::Semaphore::new(config.loaders.catalog_concurrency),
                     settings: config.files,
                     client: catalog.client.clone(),
                     storage: storage.clone(),

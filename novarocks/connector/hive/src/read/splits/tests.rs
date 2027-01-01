@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Check raw paths and split boundaries before dispatch.
+//! Check raw paths, split boundaries and asynchronous delivery before dispatch.
 use super::*;
 
 #[test]
@@ -63,6 +63,7 @@ fn listing_uses_the_coordinator_reactor_on_a_plain_connector_thread() {
         stop: FileCancellation::new(),
         failure: None,
         waiting: None,
+        feedback: None,
     };
     assert!(tokio::runtime::Handle::try_current().is_err());
     let result = futures::executor::block_on(futures::future::poll_fn(|cx| source.poll(cx, 1)));
@@ -102,6 +103,7 @@ fn source(files: BoxStream<'static, Result<File, Error>>) -> Source {
         stop: FileCancellation::new(),
         failure: None,
         waiting: None,
+        feedback: None,
     }
 }
 
