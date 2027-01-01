@@ -23,6 +23,8 @@ pub mod access;
 mod catalog;
 pub mod domain;
 mod file_io;
+mod history;
+mod system_read;
 mod options;
 mod pages;
 mod pushdown;

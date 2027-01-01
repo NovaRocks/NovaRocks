@@ -144,7 +144,7 @@ pub use io_admission::{
 pub use io_bytes::{ConnectorIoBytes, ConnectorIoBytesRecorder};
 pub use listing::{ConnectorListingCollector, ConnectorListingPageSize};
 pub use metadata::{
-    ConnectorDerivedView, ConnectorDropPreparation, ConnectorListNamespacesRequest,
+    ConnectorHistorySelector, ConnectorDerivedView, ConnectorDropPreparation, ConnectorListNamespacesRequest,
     ConnectorListTablesRequest, ConnectorMetadata, ConnectorMvSourceChoice,
     ConnectorMvSourceEvidence, ConnectorMvSourceWindow, ConnectorNamespacePageRequest,
     ConnectorNamespaceRequest, ConnectorProcedure, ConnectorReadReferenceFactsRequest,
