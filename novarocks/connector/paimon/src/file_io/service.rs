@@ -317,7 +317,7 @@ impl oio::List for Listing {
             };
             session.stop.check().map_err(error)?;
             let Some(item) = next else { return Ok(None) };
-            let (uri, len, dir) = item.map_err(error)?.into_parts();
+            let (uri, len, dir, ..) = item.map_err(error)?.into_parts();
             if !uri.starts_with(&self.prefix) {
                 return Err(error(denied()));
             }
