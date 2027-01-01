@@ -18,19 +18,149 @@
 //! Render catalog definition facts through the Trino syntax tree.
 
 use novarocks_catalog_types::schema::ColumnDefault;
-use novarocks_connector_api::connector::ConnectorTableMetadata;
+use novarocks_connector_api::connector::{
+    ConnectorSchemaDefinition, ConnectorSchemaOwner, ConnectorTableDeclaration,
+    ConnectorTableMetadata,
+};
 use novarocks_connector_types::{ConnectorTableDefinitionType, DdlPropertyValue};
 use novarocks_sql::semantic::DefaultLiteral;
 use novarocks_sql_parser::{
     SYNTHETIC,
     ast::{
         AstBox, DateTimeDataType, DateTimeType, Expr, GenericLiteral, LiteralKind,
-        RowDataTypeField, StatementProperty, StatementSaveMode, TrinoColumnDefinition,
-        TrinoCreateTable, TrinoTableElement, TypeKind, TypeName,
+        RowDataTypeField, StatementPrincipal, StatementPrincipalKind, StatementProperty,
+        StatementSaveMode, TrinoColumnDefinition, TrinoCreateSchema, TrinoCreateTable,
+        TrinoStatement, TrinoTableElement, TypeKind, TypeName,
     },
     build,
     printer::print_create_table_definition,
 };
+
+#[cfg(test)]
+mod tests;
+
+// The DML type builder uses internal spellings (INT) and quotes all field
+// names. SHOW emits the catalog spelling and delimits only when necessary.
+fn display_type(ty: &mut TypeName) {
+    match &mut ty.kind {
+        TypeKind::Generic(generic) => {
+            generic.name.value.make_ascii_lowercase();
+            if generic.name.value == "int" {
+                generic.name.value = "integer".into();
+            }
+            for arg in generic.arguments.iter_mut() {
+                if let novarocks_sql_parser::ast::DataTypeParameter::Type(inner) = arg {
+                    display_type(&mut inner.data_type);
+                }
+            }
+        }
+        TypeKind::Row(row) => {
+            for field in row.fields.iter_mut() {
+                if let Some(name) = field.name.take() {
+                    field.name = Some(build::ident_from_catalog(name.value));
+                }
+                display_type(&mut field.data_type);
+            }
+        }
+        TypeKind::ExplicitArray(array) => display_type(&mut array.element),
+        TypeKind::DateTime(_) | TypeKind::Interval(_) => {}
+    }
+}
+
+pub(crate) fn render_schema(
+    catalog: &str,
+    schema: &str,
+    definition: ConnectorSchemaDefinition,
+) -> Result<String, String> {
+    let schema_name = build::object_name(
+        [catalog, schema]
+            .into_iter()
+            .map(build::ident_from_catalog)
+            .collect(),
+    )
+    .map_err(|error| error.to_string())?;
+    let principal = definition.owner.map(|owner| {
+        let (kind, name) = match owner {
+            ConnectorSchemaOwner::User(name) => (StatementPrincipalKind::User, name),
+            ConnectorSchemaOwner::Role(name) => (StatementPrincipalKind::Role, name),
+        };
+        StatementPrincipal {
+            kind,
+            name: build::ident_from_catalog(name),
+        }
+    });
+    let properties = definition
+        .location
+        .into_iter()
+        .map(|s| ("location".into(), DdlPropertyValue::Varchar(s)))
+        .collect();
+    novarocks_sql_parser::printer::print_statement(&TrinoStatement::CreateSchema(
+        TrinoCreateSchema {
+            schema_name,
+            principal,
+            properties: definition_properties(properties)?.into(),
+            not_exists: false,
+            span: SYNTHETIC,
+        },
+    ))
+    .map_err(|e| e.to_string())
+}
+
+pub(crate) fn render_table(
+    loaded: &ConnectorTableMetadata,
+    definition: ConnectorTableDeclaration,
+) -> Result<String, String> {
+    let id = &loaded.identity;
+    let catalog = id.catalog_name.as_str();
+    let (columns, properties, comment) = match definition {
+        ConnectorTableDeclaration::DefinitionFacts(properties) => {
+            return build_iceberg_create_table_ddl(
+                catalog,
+                &id.namespace,
+                &id.table,
+                loaded,
+                properties,
+            );
+        }
+        ConnectorTableDeclaration::ReadSchema {
+            columns,
+            properties,
+            comment,
+        } => (columns, properties, comment),
+    };
+    let elements = columns
+        .into_iter()
+        .map(|column| {
+            let ordinal = column.ordinal;
+            let ty = loaded
+                .execution_schema()
+                .binding(ordinal)
+                .ok_or_else(|| "Missing displayed column type".to_owned())?;
+            let field = loaded.schema().field(ordinal);
+            let name = build::object_name(vec![build::ident_from_catalog(field.name().as_str())])
+                .map_err(|e| e.to_string())?;
+            let mut data_type = novarocks_sql::sql_type_syntax(ty).map_err(|e| e.to_string())?;
+            display_type(&mut data_type);
+            Ok(TrinoTableElement::Column(AstBox::new(
+                TrinoColumnDefinition {
+                    name,
+                    data_type,
+                    default_value: None,
+                    nullable: field.is_nullable(),
+                    properties: definition_properties(column.properties)?.into(),
+                    comment: column.comment,
+                    span: SYNTHETIC,
+                },
+            )))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    render_definition(
+        [catalog, &id.namespace, &id.table],
+        elements,
+        properties,
+        comment,
+    )
+}
 
 /// Generate `CREATE TABLE` from one exact table observation.
 pub fn build_iceberg_create_table_ddl(
@@ -47,13 +177,6 @@ pub fn build_iceberg_create_table_ddl(
         );
     }
 
-    let name = build::object_name(
-        [catalog, namespace, table]
-            .into_iter()
-            .map(build::ident_from_catalog)
-            .collect(),
-    )
-    .map_err(|error| error.to_string())?;
     let elements = loaded
         .definition_facts
         .columns()
@@ -82,16 +205,33 @@ pub fn build_iceberg_create_table_ddl(
             )))
         })
         .collect::<Result<_, String>>()?;
+    let comment = loaded
+        .definition_facts
+        .table_comment()
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    render_definition([catalog, namespace, table], elements, properties, comment)
+}
+
+fn render_definition(
+    identity: [&str; 3],
+    elements: Vec<TrinoTableElement>,
+    properties: Vec<(String, DdlPropertyValue)>,
+    comment: Option<String>,
+) -> Result<String, String> {
+    let name = build::object_name(
+        identity
+            .into_iter()
+            .map(build::ident_from_catalog)
+            .collect(),
+    )
+    .map_err(|e| e.to_string())?;
     let ddl = TrinoCreateTable {
         name,
-        elements,
+        elements: elements.into(),
         save_mode: StatementSaveMode::Fail,
         properties: definition_properties(properties)?.into(),
-        comment: loaded
-            .definition_facts
-            .table_comment()
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned),
+        comment,
         span: SYNTHETIC,
     };
     print_create_table_definition(&ddl).map_err(|error| error.to_string())
@@ -158,8 +298,9 @@ fn declared_default(default: &ColumnDefault) -> Result<Option<Expr>, String> {
 }
 
 pub fn definition_properties(
-    properties: Vec<(String, DdlPropertyValue)>,
+    mut properties: Vec<(String, DdlPropertyValue)>,
 ) -> Result<Vec<StatementProperty>, String> {
+    properties.sort_by(|a, b| a.0.cmp(&b.0));
     properties
         .into_iter()
         .map(|(name, value)| {
@@ -168,6 +309,9 @@ pub fn definition_properties(
                 DdlPropertyValue::Boolean(value) => build::boolean(value),
                 DdlPropertyValue::Integer(value) => build::integer(i64::from(value)),
                 DdlPropertyValue::Bigint(value) => build::integer(value),
+                DdlPropertyValue::Double(value) if value.is_finite() => {
+                    build::number(format!("{value:e}")).map_err(|e| e.to_string())?
+                }
                 DdlPropertyValue::Varchar(value) => build::string(value),
                 DdlPropertyValue::ArrayVarchar(values) => build::array(
                     values

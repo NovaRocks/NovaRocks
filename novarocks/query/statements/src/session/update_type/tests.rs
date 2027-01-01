@@ -26,6 +26,7 @@ fn row_statements_and_empty_input_do_not_publish_an_update_type() {
         Explain,
         ShowProcessList,
         ShowStats,
+        ShowCreateSchema,
         ShowCreateTable,
         ExplainMaterializedViewRefresh,
         ShowCreateView,

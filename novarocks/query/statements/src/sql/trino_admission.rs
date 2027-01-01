@@ -81,6 +81,15 @@ pub enum ShowAdmitError {
 }
 
 impl ShowAdmitError {
+    pub fn into_command(self, message: impl Into<String>) -> crate::api::CommandError {
+        crate::api::CommandError::from_user_error(UserError::from_descriptor(
+            self.descriptor(),
+            message,
+            None,
+            RetryClass::Never,
+        ))
+    }
+
     const fn descriptor(self) -> ErrorCodeDescriptor {
         let code = match self {
             Self::MissingCatalog => "sql.admit.show_missing_catalog",
@@ -714,7 +723,9 @@ fn select_trino_statement_owner(
             ast::ShowCreateKind::MaterializedView => {
                 Prepare(Preparation::ShowCreateMaterializedView(node))
             }
-            ast::ShowCreateKind::Schema => return unsupported("SHOW CREATE SCHEMA"),
+            ast::ShowCreateKind::Schema => catalog(CatalogSqlCommand::ShowCreateSchema {
+                name: lower_object_name(&node.name),
+            }),
             ast::ShowCreateKind::Function => return unsupported("SHOW CREATE FUNCTION"),
         },
         Statement::ShowStats(node) => {

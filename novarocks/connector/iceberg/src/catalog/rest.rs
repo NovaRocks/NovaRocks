@@ -964,6 +964,29 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         self.endpoints.namespace_exists(&ident).await
     }
 
+    async fn schema_definition(
+        &self,
+        request: &novarocks_connector_api::connector::ConnectorNamespaceRequest,
+    ) -> Result<novarocks_connector_api::connector::ConnectorSchemaDefinition, ConnectorError> {
+        let context = &request.context;
+        let name = CatalogNamespaceName::new(request.namespace.namespace.to_string());
+        let api = RequestContext::from_connector(context);
+        let ident = self
+            .listing
+            .run(context, self.endpoints.resolve_namespace(&name, &api))
+            .await?;
+        let db = self
+            .listing
+            .run(context, self.endpoints.load_namespace_in(&ident, &api))
+            .await?;
+        Ok(
+            novarocks_connector_api::connector::ConnectorSchemaDefinition {
+                location: db.properties().get("location").cloned(),
+                owner: None,
+            },
+        )
+    }
+
     async fn namespace_exists_for_read(
         &self,
         namespace: CatalogNamespaceName,

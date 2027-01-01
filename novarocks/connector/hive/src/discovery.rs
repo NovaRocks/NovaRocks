@@ -511,6 +511,38 @@ impl ConnectorMetadata for Catalog {
                 .collect())
         })
     }
+    fn schema_definition(
+        &self,
+        request: ConnectorNamespaceRequest,
+    ) -> BoxFuture<'_, Result<ConnectorSchemaDefinition>> {
+        Box::pin(async move {
+            let db = self
+                .client
+                .database(&request.context, &request.namespace.namespace)
+                .await?
+                .ok_or_else(|| Error::new(Kind::NotFound, "Hive schema not found"))?;
+            // Trino Hive asks its access-control metadata provider for the
+            // owner. None of our Hive security modes installs SQL standard ACLs.
+            Ok(ConnectorSchemaDefinition {
+                location: db.location,
+                owner: None,
+            })
+        })
+    }
+
+    fn table_declaration(
+        &self,
+        table: &ConnectorTableMetadata,
+        _context: &ConnectorRequestContext,
+    ) -> Result<ConnectorTableDeclaration> {
+        let source = table
+            .source_read_facts()
+            .ok_or_else(|| invalid("Missing Hive table observation"))?;
+        source.validate_owner(&self.key)?;
+        let binding = source.value::<Binding>(self.key.catalog_name.as_str())?;
+        crate::declaration::table(binding)
+    }
+
     fn namespace_exists_async(&self, r: ConnectorNamespaceRequest) -> BoxFuture<'_, Result<bool>> {
         Box::pin(async move {
             Ok(self
