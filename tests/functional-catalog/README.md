@@ -1837,6 +1837,7 @@ Paimon catalog admission and query behavior
 - `sql-case:paimon/append_pushdown`
 - `sql-case:paimon/deduplicate_current_snapshot`
 - `sql-case:paimon/filter_limit`
+- `sql-case:paimon/history`
 - `sql-case:paimon/iceberg_paimon_read`
 - `sql-case:paimon/schema_evolution`
 - `sql-case:paimon/unsupported_capabilities`
@@ -1851,6 +1852,7 @@ Paimon catalog admission and query behavior
 - `system-scenario:connector/paimon-read-data` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-read-faults` · [definition](../system-test-runner/src/scenarios/paimon/read_faults.rs)
 - `system-scenario:connector/paimon-snapshot-and-schema` · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-system-tables` · [definition](../system-test-runner/src/scenarios/paimon/system_tables.rs)
 - `system-scenario:connector/paimon-unsupported-and-binding` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 
 ### `plan.capacity`

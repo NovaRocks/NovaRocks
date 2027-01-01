@@ -1,6 +1,6 @@
 # Paimon Connector
 
-静态 S3 Filesystem Catalog 支持列库、列表、查看字段和查询普通追加表和主键表的当前快照。历史选择、系统表和写操作尚未开放。NovaRocks 使用 paimon-rust 0.6.0 候选源码。临时依赖见 ADR-0483，存储授权见 ADR-0484。
+静态 S3 Filesystem Catalog 支持列库、列表、查看字段和查询普通追加表和主键表的当前快照。可按快照号、时间或主分支标签查询历史。系统表和写操作尚未开放。NovaRocks 使用 paimon-rust 0.6.0 候选源码。临时依赖见 ADR-0483，存储授权见 ADR-0484。
 
 ## 静态配置
 
@@ -34,6 +34,18 @@ DESCRIBE paimon_prod.fixture.append_rename;
 同一语句保留首次选择的字段、表位置和快照。无数据的表保留为空。只改列名时，新语句可以看到新定义，快照号仍可能与旧语句相同。每个主体分别取得读取授权。
 
 外部写者须在查询与任务重试结束前保留 Schema、快照、清单和文件。NovaRocks 不写入租约或标签。Filesystem 通过受权位置与最早可读 Schema 的指纹识别对象，无法保证辨认同位置、同定义的重建。请避免在途复用路径。
+
+## 查询历史
+
+在表名后使用以下选择器。示例中的快照号和标签需要由外部写入端保留。
+
+```sql
+SELECT * FROM paimon.fixture.orders FOR VERSION AS OF 17;
+SELECT * FROM paimon.fixture.orders FOR VERSION AS OF 'release_1';
+SELECT * FROM paimon.fixture.orders FOR TIMESTAMP AS OF TIMESTAMP '2026-12-31 12:00:00.123 UTC';
+```
+
+整数表示正快照号，带引号的数字仍表示标签。时间向下取整到毫秒。只接受主分支上与分支名无冲突的普通标签。历史查询使用对应快照的字段名。改名后即使快照号未变，历史字段也可能与当前定义不同。找不到历史版本会报错。暂不支持切换分支、物化视图专用准备路径中的历史查询或 `$schemas`、`$snapshots`、`$partitions`、`$files` 系统表。实际外部数据的历史查询验证为 NOT_RUN。
 
 ## 查询当前快照
 

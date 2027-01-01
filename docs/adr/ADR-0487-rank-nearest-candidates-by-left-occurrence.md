@@ -1,5 +1,5 @@
 ---
-id: ADR-0486
+id: ADR-0487
 title: "Rank NEAREST candidates by left occurrence"
 domain: [join-execution]
 status: active

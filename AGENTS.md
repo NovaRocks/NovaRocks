@@ -350,7 +350,7 @@ SQL client
 
 - `novarocks/sql/planner/src/analyzer/nearest.rs` 绑定候选作用域、方向比较和提升前的排序键。
   `planner/logical/build/nearest.rs` 在连接前给左行赋 UUID，连接后按该键分区取首行。
-  候选侧子查询的补空与过滤见 [ADR-0486](docs/adr/ADR-0486-rank-nearest-candidates-by-left-occurrence.md)。
+  候选侧子查询的补空与过滤见 [ADR-0487](docs/adr/ADR-0487-rank-nearest-candidates-by-left-occurrence.md)。
 
 - `novarocks/sql/planner/src/analyzer/subquery.rs` 在原作用域绑定每次子查询。
   `planner/logical/build/subquery/placement.rs` 按消费位置放置，`decorrelation/consumer.rs` 与 LATERAL 共享去相关。

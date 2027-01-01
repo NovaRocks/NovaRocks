@@ -19,7 +19,7 @@
 //! MATCH and again above the join. A hidden right value must be null-extended
 //! with its row. A left-only probe must never remove the preserved left row.
 
-// Design: ADR-0486 (docs/adr/ADR-0486-rank-nearest-candidates-by-left-occurrence.md)
+// Design: ADR-0487 (docs/adr/ADR-0487-rank-nearest-candidates-by-left-occurrence.md)
 
 use super::*;
 use crate::analysis::scalar_effects::ScalarEffectQuery;
