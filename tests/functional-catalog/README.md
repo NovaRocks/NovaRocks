@@ -231,10 +231,10 @@ Connector metadata planning, admission, and scan preparation
 
 **System primary**
 
-- `system-scenario:catalog-planning/direct-and-proxied-connector-rows` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
-- `system-scenario:catalog-planning/independent-progress-during-held-read` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
-- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
-- `system-scenario:catalog/connector-read-queued-progress` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/direct-and-proxied-connector-rows` · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/independent-progress-during-held-read` · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog/connector-read-queued-progress` · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 - `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
 
@@ -1945,8 +1945,8 @@ Query cancellation and cleanup of canceled execution
 - `system-scenario:connector/distributed-reader-cancel` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/distributed-reader-kill-connection` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
-- `system-scenario:query-cancel/held-iceberg-read` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
-- `system-scenario:query-cancel/held-scan-producer` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
+- `system-scenario:query-cancel/held-iceberg-read` · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:query-cancel/held-scan-producer` · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
 - `system-scenario:query-cancel/unreachable-peer-local-exit` · [definition](../system-test-runner/src/scenarios/query_lifecycle/unreachable_peer.rs)
 - `system-scenario:result-delivery/unread-body-cancel` · [definition](../system-test-runner/src/scenarios/result_delivery_closing.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
@@ -1990,7 +1990,7 @@ Runtime query memory attribution and retention
 
 **System secondary**
 
-- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 - `system-scenario:exchange/merging-query-limit` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:exchange/merging-restricted-input` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:execution-failure/window-retention` · [definition](../system-test-runner/src/scenarios/execution_failure/window.rs)
@@ -2367,7 +2367,7 @@ Data-split placement and scan producer execution across pipelines
 - `system-scenario:scan/iceberg-cache-zero-ttl-off` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:scan/iceberg-cache-zero-ttl-on` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:scan/multi-split-dop` · [definition](../system-test-runner/src/scenarios/connector.rs)
-- `system-scenario:scan/producer-readiness` (paused: Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
+- `system-scenario:scan/producer-readiness` · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
 
 **System secondary**
 

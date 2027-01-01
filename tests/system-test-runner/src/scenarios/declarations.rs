@@ -21,8 +21,6 @@
 use crate::scenario::ScenarioEnv;
 use crate::scenario::ScenarioHeavyReason;
 
-pub(super) const PAIMON_SUSPENDED: &str = "Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads";
-
 pub(super) const PRIVATE_REST: ScenarioHeavyReason = ScenarioHeavyReason {
     reason: "fixture",
     detail: "Starts a private Docker Iceberg REST warehouse within the scenario clock.",
