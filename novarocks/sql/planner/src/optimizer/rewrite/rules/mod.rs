@@ -27,6 +27,7 @@ pub(crate) mod eliminate_cross_joins;
 pub(crate) mod fold_constant;
 pub(crate) mod predicate_pushdown;
 pub(crate) mod ranking_window_predicate_pushdown;
+pub(crate) mod single_distinct_aggregation_to_group_by;
 pub(crate) mod subquery;
 pub(crate) mod ukfk;
 pub(crate) mod union_distinct_to_aggregate;
@@ -80,6 +81,9 @@ pub(crate) fn all_query_rewrite_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
     all.extend(predicate_pushdown_rules());
     all.extend(predicate_move_around_rules());
     all.extend(column_pruning_rules());
+    all.push(Box::new(
+        single_distinct_aggregation_to_group_by::SingleDistinctAggregationToGroupBy,
+    ));
     all.extend(aggregate_pushdown::aggregate_pushdown_rules());
     all.push(Box::new(derive_join_not_null::DeriveJoinNotNullPredicate));
     all.push(Box::new(eliminate_cross_joins::EliminateCrossJoins));
@@ -130,6 +134,7 @@ mod tests {
                 "PushDownPredicateScan",
                 "PushSemiAntiRightOnlyCondition",
                 "RewriteCalendarPreimage",
+                "SingleDistinctAggregationToGroupBy",
                 "UnionDistinctToAggregate",
             ]
         );
