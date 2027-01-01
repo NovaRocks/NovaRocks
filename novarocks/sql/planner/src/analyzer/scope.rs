@@ -349,6 +349,11 @@ impl AnalyzerScope {
         self.unqualified.insert(name, (column_id, value_type));
     }
 
+    /// Several output columns share this name, so a reference cannot choose one.
+    pub(super) fn mark_output_name_ambiguous(&mut self, name: &str) {
+        self.ambiguous_names.insert(name.to_lowercase());
+    }
+
     /// Bind a field for explicit lookup without contributing to star expansion.
     pub(super) fn add_hidden_field(
         &mut self,

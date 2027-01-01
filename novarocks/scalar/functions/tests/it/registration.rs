@@ -2288,19 +2288,24 @@ mod collections {
             }
         }
         for p in 0..=2 {
-            for other in [unknown(), date.clone()] {
-                for (i, j) in [(0, 1), (1, 0)] {
-                    let mut inputs = [stamp(p), stamp(p), month.clone()];
-                    inputs[i] = other.clone();
-                    let selected = bind_types(&catalog, &inputs).unwrap();
-                    assert_eq!(
-                        formal(&selected, i),
-                        &stamp(p).with_nullable(other.nullable()).unwrap()
-                    );
-                    assert_eq!(formal(&selected, j), &stamp(p));
-                    assert_eq!(result(&selected), &list(&stamp(p), other.nullable()));
-                    replay(&catalog, &selected);
-                }
+            // A leading UNKNOWN starts from the default precision. A DATE and a
+            // trailing UNKNOWN take the precision of the known endpoint.
+            for (other, i, bound) in [
+                (unknown(), 0, 3),
+                (unknown(), 1, p),
+                (date.clone(), 0, p),
+                (date.clone(), 1, p),
+            ] {
+                let mut inputs = [stamp(p), stamp(p), month.clone()];
+                inputs[i] = other.clone();
+                let selected = bind_types(&catalog, &inputs).unwrap();
+                assert_eq!(
+                    formal(&selected, i),
+                    &stamp(bound).with_nullable(other.nullable()).unwrap()
+                );
+                assert_eq!(formal(&selected, 1 - i), &stamp(bound));
+                assert_eq!(result(&selected), &list(&stamp(bound), other.nullable()));
+                replay(&catalog, &selected);
             }
         }
         for p in [3, 5] {

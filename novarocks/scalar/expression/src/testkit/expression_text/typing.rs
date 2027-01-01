@@ -26,7 +26,7 @@ use arrow::datatypes::DataType;
 use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::{BoundExprSetBuilder, ExprId, ExprKind, ValueId};
 use novarocks_functions::{
-    FunctionArgument, FunctionKind, FunctionResultType, ResolvedFunctionBinding,
+    FunctionArgument, FunctionId, FunctionKind, FunctionResultType, ResolvedFunctionBinding,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, FunctionParameterTypes, FunctionValueType,
@@ -108,10 +108,15 @@ impl<'a> TextTyping<'a> {
             return Ok(TextNode::call(binding, None, vec![source]));
         }
         if let Some(call) = canonical_call(expr).map_err(TextError::UnsupportedSyntax)? {
+            let id;
             let shape = if call.name == "row" {
                 Some(NodeShape::Row {
                     fields: call.row_fields,
                 })
+            } else if call.name == "$overlay" {
+                id = FunctionId::try_new("builtin.scalar/$overlay/v1")
+                    .expect("valid overlay function identity");
+                Some(NodeShape::TrustedCall { function: &id })
             } else if matches!(expr, ast::Expr::Coalesce(_)) {
                 Some(NodeShape::Coalesce)
             } else {

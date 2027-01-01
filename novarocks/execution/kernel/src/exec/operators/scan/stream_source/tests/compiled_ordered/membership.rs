@@ -17,12 +17,10 @@
 
 //! Ordered and membership coexistence under the original checked component
 //! rebuild author. This is NOT physical-compiler mixed-route, Worker feedback
-//! or distributed qualification. The real source, gate, key evaluators and creators
+//! or distributed qualification. The real source, key evaluators and creators
 //! execute; local artifacts only declare literal batch membership.
 use super::*;
 use crate::exec::operators::runtime_filter::CompiledRuntimeFilterConsumers;
-use crate::exec::pipeline::schedule::observer::Observable;
-use std::time::Duration;
 
 struct NumericQuery(Mutex<Vec<i64>>);
 impl RuntimeFilterArtifactQuery for NumericQuery {
@@ -69,48 +67,40 @@ impl crate::runtime_filter::MembershipBatchQuery for NumericQuery {
     }
 }
 
-// The original public blocking-subscription protocol, with one explicit
-// publication. It authors no row, matching, gate or timeout computation.
+// The public subscription with one explicit publication. It authors no row or
+// matching computation.
 struct Publication {
-    outcome: Mutex<Option<rf::SnapshotAcquireOutcome>>,
-    ready: Arc<Observable>,
-    accepted: AtomicUsize,
+    snapshot: Mutex<Option<Arc<rf::RuntimeFilterSnapshot>>>,
+    polls: AtomicUsize,
 }
 impl Publication {
     fn new() -> Arc<Self> {
         Arc::new(Self {
-            outcome: Mutex::new(None),
-            ready: Arc::new(Observable::new()),
-            accepted: AtomicUsize::new(0),
+            snapshot: Mutex::new(None),
+            polls: AtomicUsize::new(0),
         })
     }
     fn publish(&self, snapshot: Arc<rf::RuntimeFilterSnapshot>) {
-        let mut outcome = self.outcome.lock().unwrap();
-        assert!(outcome.is_none(), "one explicit publication");
-        *outcome = Some(rf::SnapshotAcquireOutcome::Published(snapshot));
-        drop(outcome);
-        self.ready.notify_observers();
+        let previous = self.snapshot.lock().unwrap().replace(snapshot);
+        assert!(previous.is_none(), "one explicit publication");
     }
 }
-impl rf::BlockingSnapshotSubscription for Publication {
-    fn try_outcome(&self) -> Option<rf::SnapshotAcquireOutcome> {
-        self.outcome.lock().unwrap().clone()
-    }
-    fn outcome_observable(&self) -> Arc<Observable> {
-        self.ready.clone()
-    }
-    fn record_consumer_outcome(&self, outcome: &rf::SnapshotAcquireOutcome) {
-        assert!(
-            matches!(outcome, rf::SnapshotAcquireOutcome::Published(_)),
-            "only the explicit published snapshot is accepted"
-        );
-        self.accepted.fetch_add(1, Ordering::SeqCst);
-    }
+impl rf::RuntimeFilterSubscription for Publication {
     fn snapshot(&self) -> Option<Arc<rf::RuntimeFilterSnapshot>> {
-        match self.outcome.lock().unwrap().as_ref() {
-            Some(rf::SnapshotAcquireOutcome::Published(snapshot)) => Some(snapshot.clone()),
-            None => None,
-            _ => panic!("no other publication outcome was declared"),
+        self.snapshot.lock().unwrap().clone()
+    }
+    fn poll_after(&self, observed: Option<rf::LogicalVersion>) -> rf::LivePollOutcome {
+        assert!(observed.is_none(), "a settled set is not polled again");
+        self.polls.fetch_add(1, Ordering::SeqCst);
+        match self.snapshot() {
+            Some(snapshot) => rf::LivePollOutcome::Updated {
+                snapshot,
+                terminal: Some(rf::LiveTerminal::Completed),
+            },
+            None => rf::LivePollOutcome::Idle {
+                latest_version: None,
+                terminal: None,
+            },
         }
     }
 }
@@ -134,7 +124,7 @@ impl rf::RuntimeFilterSession for MixedSession {
         &self,
         request: rf::RuntimeFilterSubscriptionRequest,
     ) -> Result<
-        rf::RuntimeFilterBindOutcome<rf::RuntimeFilterSubscriptionPin>,
+        rf::RuntimeFilterBindOutcome<rf::SharedRuntimeFilterSubscription>,
         rf::RuntimeFilterContractViolation,
     > {
         self.requests.lock().unwrap().push(request.clone());
@@ -145,7 +135,7 @@ impl rf::RuntimeFilterSession for MixedSession {
                 "the complete declared membership contract is preserved"
             );
             Ok(rf::RuntimeFilterBindOutcome::Bound(
-                rf::RuntimeFilterSubscriptionPin::Blocking(self.publication.clone()),
+                self.publication.clone(),
             ))
         } else {
             rf::RuntimeFilterSession::subscribe(self.ordered.as_ref(), request)
@@ -154,7 +144,7 @@ impl rf::RuntimeFilterSession for MixedSession {
 }
 
 #[test]
-fn compiled_ordered_source_checked_component_membership_keeps_full_ordinal_gate_and_limit_order() {
+fn compiled_ordered_source_checked_component_membership_keeps_full_ordinal_and_limit_order() {
     let mut fixture = ordered::ordered_fixture();
     let (program, scan, membership) =
         crate::exec::pipeline::builder::ordered_scan_with_numeric_membership_fixture(
@@ -252,16 +242,12 @@ fn compiled_ordered_source_checked_component_membership_keeps_full_ordinal_gate_
     case.push_original();
     let ticket = case.source.pages.exit.hold();
     case.bind();
-    // Explicit component wait policy, independent of wall-clock deadlines.
-    // No timeout is used to open the gate: only the publication below does so.
-    members.state().set_wait_timeout(Duration::from_secs(300));
-    assert!(case.pull().unwrap().is_none());
     assert_eq!(
         case.source.claims.load(Ordering::SeqCst),
         0,
-        "the blocking membership gate holds the first claim"
+        "binding both filter owners claims no stream"
     );
-    assert_eq!(case.source.pages.polls.load(Ordering::SeqCst), 0);
+    assert_eq!(publication.polls.load(Ordering::SeqCst), 0);
     assert_eq!(ordered_query.calls.load(Ordering::SeqCst), 0);
     assert!(
         case.consumer
@@ -302,7 +288,7 @@ fn compiled_ordered_source_checked_component_membership_keeps_full_ordinal_gate_
         .source_authority()
         .owner_identity();
     let mut output = case.pull().unwrap().unwrap();
-    assert_eq!(publication.accepted.load(Ordering::SeqCst), 1);
+    assert_eq!(publication.polls.load(Ordering::SeqCst), 1);
     assert_eq!(ordered_query.calls.load(Ordering::SeqCst), 8);
     assert_eq!(
         *numeric.0.lock().unwrap(),

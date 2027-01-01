@@ -348,7 +348,7 @@ fn verify_private_storage_guard(
         format!("TRUNCATE TABLE {target}"),
         format!("ALTER TABLE {target} ADD COLUMN extra INT"),
         format!(
-            "ALTER TABLE {target} SET PROPERTIES extra_properties = MAP(ARRAY['comment'], ARRAY['blocked'])"
+            "ALTER TABLE {target} SET PROPERTIES extra_properties = MAP(ARRAY['owner.note'], ARRAY['blocked'])"
         ),
         format!("ALTER TABLE {target} EXECUTE add_files(location => 's3://blocked/path')"),
         format!(

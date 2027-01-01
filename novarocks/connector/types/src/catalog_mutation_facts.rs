@@ -226,6 +226,39 @@ pub enum ConnectorDefaultValue {
     Binary(Bytes),
 }
 
+/// A column default that the table format refuses once it knows the storage
+/// type. The two cases carry different public error names.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InvalidColumnDefault {
+    /// The storage type cannot hold the value.
+    Value(String),
+    /// The value converts, but table metadata cannot record it.
+    Argument(String),
+}
+
+impl InvalidColumnDefault {
+    pub fn into_error(self) -> ConnectorError {
+        ConnectorError::from_domain(ConnectorErrorKind::InvalidRequest, self)
+    }
+}
+
+impl fmt::Display for InvalidColumnDefault {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (Self::Value(message) | Self::Argument(message)) = self;
+        formatter.write_str(message)
+    }
+}
+
+impl std::error::Error for InvalidColumnDefault {}
+
+impl novarocks_failure_types::FailureProjection for InvalidColumnDefault {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        novarocks_failure_types::FailureProjection::failure_fact(
+            &ConnectorErrorKind::InvalidRequest,
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConnectorColumnDefinition {
     pub comment: Option<Arc<str>>,

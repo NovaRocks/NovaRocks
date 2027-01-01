@@ -30,6 +30,7 @@ fn plan_numbering_crosses_fragments_in_id_order_like_v1() {
     let partitioned_join = fragment(PARTITIONED_PRODUCER_FRAGMENT).root();
     let broadcast_join = fragment(BROADCAST_FRAGMENT).root();
     let partitioned_scan = scan_node(fragment(PARTITIONED_CONSUMER_FRAGMENT));
+    let broadcast_scan = scan_node(fragment(BROADCAST_FRAGMENT));
 
     let numbered = runtime_filter_bindings(&plan).unwrap();
     // The partitioned filter's two endpoints are not adjacent: fragment 412's
@@ -56,7 +57,7 @@ fn plan_numbering_crosses_fragments_in_id_order_like_v1() {
                 3,
                 BROADCAST_FILTER,
                 BROADCAST_FRAGMENT,
-                broadcast_join,
+                broadcast_scan,
                 Consumer(0)
             ),
             binding(

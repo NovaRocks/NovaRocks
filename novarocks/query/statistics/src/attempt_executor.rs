@@ -387,6 +387,7 @@ impl StatisticsState {
                         self.execution.sql_semantics().clone(),
                     )
                     .with_rule_statistics_of(&self.execution)
+                    .with_execution_policy_of(&self.execution)
                     .with_result_capacity(capacity)
                     .map_err(service_error)?;
                     #[cfg(novarocks_dev_controls)]
@@ -822,13 +823,13 @@ async fn begin_session(
             return Err(projected);
         }
     };
-    let (table, _, ordinal, required, session) = start.into_parts();
+    let (table, _, read_version, required, session) = start.into_parts();
     original.session = Some(session);
     if required.is_empty() {
         original.artifacts = Some(Vec::new());
     } else {
         original.program = Some(
-            crate::collection::StatisticsCollectionProgram::try_new(table, ordinal, required)
+            crate::collection::StatisticsCollectionProgram::try_new(table, read_version, required)
                 .map_err(failure)?,
         );
     }

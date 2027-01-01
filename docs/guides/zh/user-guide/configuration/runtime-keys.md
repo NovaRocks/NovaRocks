@@ -378,14 +378,6 @@ FE 后续清理阶段的等待预算。检查停止日志里的 `NOVAROCKS_ROLE_
 
 使用同一快照和查询比较实际读取字节、请求数、扫描等待与节点内存。`-ms` 是整数毫秒，`-bytes` 和下列缓冲大小为整数字节。等值过滤条件、文件布局和缓存冷热都会影响结果。
 
-### `novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms`
-
-<!-- doc:config novarocks.properties -->
-
-FE 在生成 Connector 初始分片时等待动态过滤器的上限。0 不增加这段等待，过滤器是否产生还取决于计划。
-
-`novarocks.properties` · FE · 非负整数毫秒 · 缺省时 MySQL 按目录请求等待，其他来源沿用 `1000` 毫秒上限。显式设置后，所有来源取上限与自身请求中的较小值。示例为 `novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms=1000`。
-
 ### `novarocks.runtime.io-coalesce-read-enable`
 
 <!-- doc:config novarocks.properties -->
@@ -449,22 +441,6 @@ FE 在生成 Connector 初始分片时等待动态过滤器的上限。0 不增�
 重新允许预取前的间隔，必须是进度时间粒度的整数倍。检查短暂停顿后的读请求。
 
 `novarocks.properties` · BE · 正整数毫秒 · 运行时默认值为 `500`。示例为 `novarocks.runtime.prefetch-rearm-ms=500`。
-
-### `novarocks.runtime.runtime-filter-scan-wait-time-ms-override`
-
-<!-- doc:config novarocks.properties -->
-
-覆盖运行时过滤器的扫描等待设置。建议先省略，诊断时对照同一计划的扫描启动时间。负值能解析不代表关闭过滤。
-
-`novarocks.properties` · BE · 有符号整数，毫秒 · 缺省时不覆盖执行设置。示例为 `novarocks.runtime.runtime-filter-scan-wait-time-ms-override=100`。
-
-### `novarocks.runtime.runtime-filter-wait-timeout-ms-override`
-
-<!-- doc:config novarocks.properties -->
-
-覆盖运行时过滤器的等待超时。和开始分片前的等待分别观察，不改变是否允许放置过滤器。
-
-`novarocks.properties` · BE · 有符号整数，毫秒 · 缺省时不覆盖执行设置。示例为 `novarocks.runtime.runtime-filter-wait-timeout-ms-override=100`。
 
 ### `novarocks.runtime.scan-range-process-window`
 

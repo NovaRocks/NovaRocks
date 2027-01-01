@@ -52,6 +52,7 @@ pub(crate) mod optimizer;
 
 pub(crate) mod analyzer;
 pub use analyzer::TableNameView;
+pub use analyzer::function_name;
 pub use analyzer::table_expansion::{StatementFunction, StatementFunctions};
 pub(crate) mod explain;
 pub(crate) mod planner;

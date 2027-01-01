@@ -264,5 +264,19 @@ SELECT sequence(NULL,NULL);
 SELECT sequence(NULL,NULL,NULL);
 
 -- query 49
+-- Only a leading untyped NULL contributes the default precision 3.
+SELECT typeof(sequence(NULL, TIMESTAMP '2024-01-01 00:00:00.000', INTERVAL '1' MONTH)) AS lead_3,
+       typeof(sequence(TIMESTAMP '2024-01-01 00:00:00.000', NULL, INTERVAL '1' MONTH)) AS trail_3,
+       typeof(sequence(NULL, TIMESTAMP '2024-01-01 00:00:00.000000', INTERVAL '1' MONTH)) AS lead_6,
+       typeof(sequence(TIMESTAMP '2024-01-01 00:00:00.000000', NULL, INTERVAL '1' MONTH)) AS trail_6,
+       typeof(sequence(NULL, TIMESTAMP '2024-01-01 00:00:00.000000000', INTERVAL '1' MONTH)) AS lead_9,
+       typeof(sequence(TIMESTAMP '2024-01-01 00:00:00.000000000', NULL, INTERVAL '1' MONTH)) AS trail_9;
+
+-- query 50
+SELECT typeof(sequence(DATE '2024-01-01', TIMESTAMP '2024-01-01 00:00:00', INTERVAL '1' MONTH)) AS lead_date,
+       typeof(sequence(TIMESTAMP '2024-01-01 00:00:00', DATE '2024-01-01', INTERVAL '1' MONTH)) AS trail_date,
+       typeof(sequence(NULL, NULL, INTERVAL '1' MONTH)) AS both_null;
+
+-- query 51
 -- @skip_result_check=true
 DROP TABLE ${case_db}.temporal_range;

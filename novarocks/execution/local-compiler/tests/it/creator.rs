@@ -243,7 +243,7 @@ fn actual_runtime_filter_canonical_keeps_complete_type_creator_and_first_h() {
         )
     }
 
-    let source = broadcast(Rf::blocking());
+    let source = broadcast(Rf::ordinary());
     let novarocks_physical_plan::RuntimeFilterDomain::Membership {
         ty: original_type,
         null_semantics: original_null,
@@ -331,7 +331,7 @@ fn actual_runtime_filter_canonical_keeps_complete_type_creator_and_first_h() {
     let failed_observations = rejected.observations.clone();
     let token = rejected.token.clone();
     let result = compile_rf(
-        broadcast(Rf::blocking()),
+        broadcast(Rf::ordinary()),
         &crate::catalogue::scan_functions(),
         &rejected,
         Some(first_canonical_request),

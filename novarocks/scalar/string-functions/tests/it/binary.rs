@@ -105,15 +105,45 @@ fn digests_of_empty_input() {
 }
 
 #[test]
-fn invalid_codepoint_is_checked_even_for_valid_utf8() {
-    for code in [-1, -4294967231, 55296, 57343, 1114112] {
-        for bytes in [b"A".as_slice(), "é".as_bytes(), b"\xff"] {
-            invalid(
-                "from_utf8",
-                &[binary(bytes), big(code)],
-                text(""),
-                "Invalid replacement character",
-            );
+fn replacement_codepoints_follow_the_trino_check_order() {
+    let rejects = |bytes: &[u8], code| {
+        invalid(
+            "from_utf8",
+            &[binary(bytes), big(code)],
+            text(""),
+            "Invalid replacement character",
+        );
+    };
+    // The upper bound applies to the original BIGINT, the surrogate range to
+    // its low 32 bits. Both reject every input.
+    for code in [
+        55296,
+        57343,
+        1114112,
+        4294967295,
+        4294967361,
+        -4294912000,
+        i64::MAX,
+    ] {
+        for bytes in [b"".as_slice(), b"A", "é".as_bytes(), b"\xff"] {
+            rejects(bytes, code);
+        }
+    }
+    // Other unusable low bits only matter when a non-ASCII byte is present.
+    for code in [-1, -4293853184] {
+        check("from_utf8", &[binary(b""), big(code)], text(""));
+        check("from_utf8", &[binary(b"A"), big(code)], text("A"));
+        for bytes in ["é".as_bytes(), b"\xff"] {
+            rejects(bytes, code);
+        }
+    }
+    for (code, replacement) in [(-4294967231, "A"), (i64::MIN, "\0")] {
+        for (bytes, expected) in [
+            (b"B".as_slice(), "B"),
+            ("é".as_bytes(), "é"),
+            (b"\xff".as_slice(), replacement),
+        ] {
+            check("from_utf8", &[binary(bytes), big(code)], text(expected));
         }
     }
     for code in [0u32, 55295, 57344, 1114111] {
@@ -316,7 +346,7 @@ fn argument_errors_leave_the_same_instance_usable_for_the_next_batch() {
             Some(b"B"),
         ]));
         let parameters = if name == "from_utf8" {
-            column(Int64Array::from(vec![-1, -1, 65]))
+            column(Int64Array::from(vec![1114112, 1114112, 65]))
         } else {
             column(BinaryViewArray::from(vec![&b""[..], b"", b"key"]))
         };

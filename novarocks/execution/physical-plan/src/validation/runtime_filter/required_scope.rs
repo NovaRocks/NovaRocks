@@ -24,8 +24,8 @@ use crate::{
     EdgeId, EdgeKind, Fragment, FragmentId, FragmentOutputPort, FragmentSink, HashJoinCondition,
     JoinDistribution, JoinKind, JoinSide, NodeId, NodeKind, PhysicalNode, PhysicalPlan,
     RuntimeFilter, RuntimeFilterApplyPoint, RuntimeFilterArtifactCapability, RuntimeFilterConsumer,
-    RuntimeFilterConsumerActivation, RuntimeFilterDomain, RuntimeFilterNullSemantics,
-    RuntimeFilterProducer, RuntimeFilterProducerTarget, StagePlacementPolicy, ValueType,
+    RuntimeFilterDomain, RuntimeFilterNullSemantics, RuntimeFilterProducer,
+    RuntimeFilterProducerTarget, StagePlacementPolicy, ValueType,
 };
 
 use super::{RuntimeFilterIndexes, ValidationContext, ValidationError, node_has_exact_parent};
@@ -57,7 +57,6 @@ pub(super) fn exact_consumer(consumer: &RuntimeFilterConsumer) -> bool {
     consumer.is_required_scope_scan()
         && consumer.endpoint.values.is_empty()
         && consumer.apply_point == RuntimeFilterApplyPoint::ScanSource
-        && consumer.activation == RuntimeFilterConsumerActivation::BlockingSnapshot
         && consumer.capabilities.as_ref()
             == [
                 RuntimeFilterArtifactCapability::Membership,

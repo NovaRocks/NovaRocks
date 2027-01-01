@@ -73,6 +73,7 @@
 | [`iceberg.catalog.type`](connector-keys.md#icebergcatalogtype) | coordinator, worker | required |
 | [`iceberg.compression-codec`](connector-keys.md#icebergcompression-codec) | coordinator | supported |
 | [`iceberg.delete-after-commit-enabled`](connector-keys.md#icebergdelete-after-commit-enabled) | coordinator | supported |
+| [`iceberg.dynamic-filtering.wait-timeout`](connector-keys.md#icebergdynamic-filteringwait-timeout) | coordinator | supported |
 | [`iceberg.expire-snapshots.min-retention`](connector-keys.md#icebergexpire-snapshotsmin-retention) | coordinator | supported |
 | [`iceberg.extended-statistics.collect-on-write`](connector-keys.md#icebergextended-statisticscollect-on-write) | coordinator | supported |
 | [`iceberg.glue.cache-table-metadata`](connector-keys.md#iceberggluecache-table-metadata) | coordinator | supported |
@@ -253,6 +254,7 @@
 | [`query-manager.required-workers`](query-keys.md#query-managerrequired-workers) | coordinator | supported |
 | [`query-manager.required-workers-max-wait`](query-keys.md#query-managerrequired-workers-max-wait) | coordinator | supported |
 | [`query.client.timeout`](query-keys.md#queryclienttimeout) | coordinator | supported |
+| [`query.execution-policy`](query-keys.md#queryexecution-policy) | coordinator | supported |
 | [`query.low-memory-killer.policy`](query-keys.md#querylow-memory-killerpolicy) | coordinator | supported |
 | [`query.max-concurrent-queries`](query-keys.md#querymax-concurrent-queries) | coordinator | supported |
 | [`query.max-history`](query-keys.md#querymax-history) | coordinator | supported |
@@ -336,7 +338,6 @@
 | [`novarocks.runtime.catalog-prune-interval-ms`](runtime-keys.md#novarocksruntimecatalog-prune-interval-ms) | coordinator | supported |
 | [`novarocks.runtime.catalog-prune-max-inflight`](runtime-keys.md#novarocksruntimecatalog-prune-max-inflight) | coordinator | supported |
 | [`novarocks.runtime.catalog-prune-rpc-timeout-ms`](runtime-keys.md#novarocksruntimecatalog-prune-rpc-timeout-ms) | coordinator | supported |
-| [`novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms`](runtime-keys.md#novarocksruntimeconnector-split-initial-dynamic-filter-wait-cap-ms) | coordinator | supported |
 | [`novarocks.runtime.coordination-runtime-worker-threads`](runtime-keys.md#novarocksruntimecoordination-runtime-worker-threads) | coordinator, worker | supported |
 | [`novarocks.runtime.coordinator-workload.logical-rows-delivery-capacity`](runtime-keys.md#novarocksruntimecoordinator-workloadlogical-rows-delivery-capacity) | coordinator | supported |
 | [`novarocks.runtime.data-runtime-max-blocking-threads`](runtime-keys.md#novarocksruntimedata-runtime-max-blocking-threads) | coordinator, worker | supported |
@@ -367,8 +368,6 @@
 | [`novarocks.runtime.query-control-task-update-retry-initial-backoff-ms`](runtime-keys.md#novarocksruntimequery-control-task-update-retry-initial-backoff-ms) | coordinator | supported |
 | [`novarocks.runtime.query-control-task-update-retry-max-backoff-ms`](runtime-keys.md#novarocksruntimequery-control-task-update-retry-max-backoff-ms) | coordinator | supported |
 | [`novarocks.runtime.query-control-task-update-rpc-timeout-ms`](runtime-keys.md#novarocksruntimequery-control-task-update-rpc-timeout-ms) | coordinator | supported |
-| [`novarocks.runtime.runtime-filter-scan-wait-time-ms-override`](runtime-keys.md#novarocksruntimeruntime-filter-scan-wait-time-ms-override) | worker | supported |
-| [`novarocks.runtime.runtime-filter-wait-timeout-ms-override`](runtime-keys.md#novarocksruntimeruntime-filter-wait-timeout-ms-override) | worker | supported |
 | [`novarocks.runtime.scan-io-max-blocking-threads`](runtime-keys.md#novarocksruntimescan-io-max-blocking-threads) | worker | supported |
 | [`novarocks.runtime.scan-io-worker-threads`](runtime-keys.md#novarocksruntimescan-io-worker-threads) | worker | supported |
 | [`novarocks.runtime.scan-range-process-window`](runtime-keys.md#novarocksruntimescan-range-process-window) | worker | supported |

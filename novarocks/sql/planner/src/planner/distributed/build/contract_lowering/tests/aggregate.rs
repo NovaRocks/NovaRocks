@@ -521,7 +521,7 @@ fn emitted_row_min_keeps_the_complete_field_signature() {
 }
 
 #[test]
-fn emitted_rank_aggregate_distinct_shape_refuses_on_the_same_weighted_overload() {
+fn emitted_rank_aggregate_distinct_shape_keeps_the_same_weighted_overload() {
     let input = column(7, "percentile_input", DataType::Int64, false);
     let floating = |value| TypedExpr {
         kind: ExprKind::Literal(LiteralValue::Float(value)),
@@ -536,18 +536,11 @@ fn emitted_rank_aggregate_distinct_shape_refuses_on_the_same_weighted_overload()
             values(vec![input.clone()], vec![]),
         )
     };
-    let admitted = authored(&plan(false), &Control::default()).unwrap();
-    let loan = loan(&admitted);
-    let installed = &loan.source().binding.function.overload;
-    assert!(installed.as_str().ends_with("(i64,f64,f64)->i64"));
-
-    let Err(ContractLoweringError::FunctionBinding(
-        novarocks_functions::FunctionBindingError::UnavailableImplementation(rejected),
-    )) = authored(&plan(true), &Control::default())
-    else {
-        panic!("the final physical DISTINCT shape must refuse before publishing a plan");
-    };
-    assert_eq!(&rejected, installed);
+    for distinct in [false, true] {
+        let owner = authored(&plan(distinct), &Control::default()).unwrap();
+        let installed = &loan(&owner).source().binding.function.overload;
+        assert!(installed.as_str().ends_with("(i64,f64,f64)->i64"));
+    }
 }
 
 #[test]

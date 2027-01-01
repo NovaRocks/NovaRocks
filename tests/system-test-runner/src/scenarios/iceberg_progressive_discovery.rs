@@ -24,11 +24,12 @@ pub(super) use cold_projection::IcebergColdProjection;
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
 use super::iceberg_delete_applicability::{CATALOG, source_read_properties, with_cleanup};
-use super::iceberg_manifest_pruning::{SPLIT_OPEN_TRIGGER, await_split_open, event_rows};
+use super::iceberg_manifest_pruning::{await_split_open, event_rows};
 use super::mv_uea7::ManagedMvRestFixture;
 use super::paimon::scan_statement_actor::ScanActor;
 use super::sql_execution_controls::{
-    ManifestSplitOpenTarget, SelectedStatement, SqlIntentOwner, StatementSpec,
+    ManifestSplitOpenTarget, SPLIT_OPEN_TRIGGER, SelectedStatement, SplitHold, SqlIntentOwner,
+    StatementSpec,
 };
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{
@@ -247,6 +248,7 @@ impl Scenario for IcebergProgressiveDiscovery {
                 let barrier_directory = root.join(case.name);
                 fs::create_dir(&barrier_directory)?;
                 Ok(ManifestSplitOpenTarget {
+                    hold: SplitHold::Open,
                     catalog: CATALOG.into(),
                     namespace: NAMESPACE.into(),
                     table: case.table.into(),

@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use novarocks_connector_types::{
-    ConnectorColumnDefinition, ConnectorDataType, ConnectorDefaultValue,
+    ConnectorColumnDefinition, ConnectorDataType, ConnectorDefaultValue, InvalidColumnDefault,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection, connector_reason};
@@ -156,7 +156,7 @@ pub(super) fn column_field_with_output(
                 &field_type,
             )?)
         } else {
-            default_literal(default, &field_type).map_err(invalid)?
+            default_literal(default, &field_type)?
         };
         if let Some(literal) = literal {
             field = field
@@ -434,47 +434,64 @@ fn allocate_id(next_id: &mut i32) -> Result<i32, ConnectorError> {
     Ok(id)
 }
 
-/// An empty-collection default arrives as the literal text the statement wrote,
-/// because the neutral default vocabulary has no collection variant. Only the
-/// empty collection is admitted, matching what the read path can materialize.
-fn empty_collection_default(text: &str, field_type: &Type) -> Result<Option<Literal>, String> {
-    let trimmed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+/// CREATE TABLE LIKE carries a copied empty collection as text, because the
+/// neutral default vocabulary has no collection variant. Only the empty
+/// collection is admitted, matching what the read path can materialize.
+fn empty_collection_default(
+    text: &str,
+    field_type: &Type,
+) -> Result<Option<Literal>, ConnectorError> {
     match field_type {
-        Type::List(_) if trimmed == "[]" => Ok(Some(Literal::List(Vec::new()))),
-        Type::Map(_) if trimmed == "{}" => {
+        Type::List(_) if text == "[]" => Ok(Some(Literal::List(Vec::new()))),
+        Type::Map(_) if text == "{}" => {
             Ok(Some(Literal::Map(crate::iceberg::spec::Map::default())))
         }
-        Type::List(_) | Type::Map(_) => Err(format!(
+        _ => Err(invalid(format!(
             "only an empty collection default is supported for Iceberg type {field_type}"
-        )),
-        _ => Ok(None),
+        ))),
     }
 }
 
 pub(crate) fn default_literal(
     value: &ConnectorDefaultValue,
     field_type: &Type,
-) -> Result<Option<Literal>, String> {
+) -> Result<Option<Literal>, ConnectorError> {
     if let ConnectorDefaultValue::String(text) = value
         && matches!(field_type, Type::List(_) | Type::Map(_))
     {
         return empty_collection_default(text, field_type);
     }
+    // Table metadata stores a default as JSON, which has no such numbers.
+    let finite = |finite: bool| {
+        if finite {
+            Ok(())
+        } else {
+            Err(InvalidColumnDefault::Argument(format!(
+                "DEFAULT of an Iceberg {field_type} column must be a finite number"
+            ))
+            .into_error())
+        }
+    };
     let primitive = match (value, field_type) {
         (ConnectorDefaultValue::Null, _) => return Ok(None),
         (ConnectorDefaultValue::Bool(value), Type::Primitive(PrimitiveType::Boolean)) => {
             PrimitiveLiteral::Boolean(*value)
         }
         (ConnectorDefaultValue::Int(value), Type::Primitive(PrimitiveType::Int)) => {
-            PrimitiveLiteral::Int(i32::try_from(*value).map_err(|_| "INT default is out of range")?)
+            PrimitiveLiteral::Int(
+                i32::try_from(*value).map_err(|_| invalid("INT default is out of range"))?,
+            )
         }
         (ConnectorDefaultValue::Int(value), Type::Primitive(PrimitiveType::Long)) => {
             PrimitiveLiteral::Long(*value)
         }
         (ConnectorDefaultValue::Float(value), Type::Primitive(PrimitiveType::Float)) => {
-            PrimitiveLiteral::Float(ordered_float::OrderedFloat(*value as f32))
+            let value = *value as f32;
+            finite(value.is_finite())?;
+            PrimitiveLiteral::Float(ordered_float::OrderedFloat(value))
         }
         (ConnectorDefaultValue::Float(value), Type::Primitive(PrimitiveType::Double)) => {
+            finite(value.is_finite())?;
             PrimitiveLiteral::Double(ordered_float::OrderedFloat(*value))
         }
         (
@@ -509,9 +526,9 @@ pub(crate) fn default_literal(
             PrimitiveLiteral::Long(*value)
         }
         _ => {
-            return Err(format!(
+            return Err(invalid(format!(
                 "connector default does not match Iceberg type {field_type}"
-            ));
+            )));
         }
     };
     Ok(Some(Literal::Primitive(primitive)))
@@ -525,26 +542,105 @@ mod tests {
     use novarocks_scalar_types::TemporalPrecision;
 
     #[test]
-    fn temporal_defaults_use_the_version_precision_once() {
-        use novarocks_functions::temporal_value::parse_timestamp_literal;
-        let parsed = parse_timestamp_literal("1970-01-01 00:00:00.0000004995 UTC").unwrap();
-        let column = ConnectorColumnDefinition {
-            comment: None,
-            name: "written_at".into(),
-            data_type: ConnectorDataType::Temporal(TemporalType::TimestampWithTimeZone(
-                TemporalPrecision::PICOSECONDS,
-            )),
-            nullable: true,
-            default: Some(ConnectorDefaultValue::Temporal {
-                data_type: parsed.ty,
-                value: parsed.value,
-            }),
+    fn defaults_are_refused_when_storage_cannot_record_them() {
+        use novarocks_functions::temporal_value::{parse_time_literal, parse_timestamp_literal};
+        let field = |data_type, default| {
+            schema_fields(
+                &[ConnectorColumnDefinition {
+                    comment: None,
+                    name: "v".into(),
+                    data_type,
+                    nullable: true,
+                    default: Some(default),
+                }],
+                FormatVersion::V3,
+            )
+            .map(|fields| fields[0].clone())
         };
-        let v2 = schema_fields(std::slice::from_ref(&column), FormatVersion::V2).unwrap();
-        let v3 = schema_fields(std::slice::from_ref(&column), FormatVersion::V3).unwrap();
-        assert_eq!(v2[0].initial_default, Some(Literal::long(0)));
-        assert_eq!(v3[0].initial_default, Some(Literal::long(500)));
-        assert_eq!(v3[0].write_default, v3[0].initial_default);
+        let refusal = |error: ConnectorError| {
+            std::error::Error::source(&error)
+                .and_then(|source| {
+                    source.downcast_ref::<novarocks_failure_types::SharedFailureCause>()
+                })
+                .and_then(|cause| cause.downcast_ref::<InvalidColumnDefault>())
+                .cloned()
+        };
+        let time = |text| {
+            let parsed = parse_time_literal(text).unwrap();
+            field(
+                ConnectorDataType::Temporal(TemporalType::Time(TemporalPrecision::MICROSECONDS)),
+                ConnectorDefaultValue::Temporal {
+                    data_type: parsed.ty,
+                    value: parsed.value,
+                },
+            )
+        };
+        let timestamp = |text, precision: u8| {
+            let parsed = parse_timestamp_literal(text).unwrap();
+            let precision = TemporalPrecision::new(precision).unwrap();
+            field(
+                ConnectorDataType::Temporal(match parsed.ty {
+                    TemporalType::TimestampWithTimeZone(_) => {
+                        TemporalType::TimestampWithTimeZone(precision)
+                    }
+                    _ => TemporalType::Timestamp(precision),
+                }),
+                ConnectorDefaultValue::Temporal {
+                    data_type: parsed.ty,
+                    value: parsed.value,
+                },
+            )
+        };
+
+        // TIMESTAMP(3) is stored with six digits, so all of them are kept.
+        let stored = timestamp("1970-01-01 00:00:00.123456", 3).unwrap();
+        assert_eq!(stored.initial_default, Some(Literal::long(123_456)));
+        assert_eq!(stored.write_default, stored.initial_default);
+        assert_eq!(
+            timestamp("1970-01-01 00:00:00.1234560", 6)
+                .unwrap()
+                .write_default,
+            Some(Literal::long(123_456))
+        );
+        // Truncation keeps a TIME within its day.
+        assert_eq!(
+            time("23:59:59.9999999").unwrap().write_default,
+            Some(Literal::long(86_399_999_999_i64))
+        );
+
+        for (text, precision) in [
+            ("1970-01-01 00:00:00.1234567", 6),
+            ("1970-01-01 00:00:00.1234567 UTC", 6),
+            ("1970-01-01 00:00:00.0000000001 UTC", 12),
+        ] {
+            assert!(matches!(
+                refusal(timestamp(text, precision).unwrap_err()),
+                Some(InvalidColumnDefault::Value(_))
+            ));
+        }
+        for text in ["1970-01-01 00:00:00.5", "1970-01-01 00:00:00.5 UTC"] {
+            assert_eq!(
+                timestamp(text, 9).unwrap_err().kind(),
+                ConnectorErrorKind::Unsupported
+            );
+        }
+        for (data_type, value) in [
+            (ConnectorDataType::Float, 1e39),
+            (ConnectorDataType::Float, f64::NAN),
+            (ConnectorDataType::Double, f64::INFINITY),
+        ] {
+            assert!(matches!(
+                refusal(field(data_type, ConnectorDefaultValue::Float(value)).unwrap_err()),
+                Some(InvalidColumnDefault::Argument(_))
+            ));
+        }
+        assert!(
+            field(
+                ConnectorDataType::Double,
+                ConnectorDefaultValue::Float(1e39)
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -689,7 +785,7 @@ mod tests {
             &Type::Primitive(PrimitiveType::Fixed(16)),
         )
         .expect_err("fixed default width mismatch");
-        assert!(mismatch.contains("does not match"), "{mismatch}");
+        assert!(mismatch.message().contains("does not match"), "{mismatch}");
 
         let decimal = ConnectorDataType::Decimal {
             precision: 10,

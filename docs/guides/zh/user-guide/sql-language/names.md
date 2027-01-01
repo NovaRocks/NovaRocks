@@ -33,6 +33,18 @@ SELECT 'a''b', /* unit */ "a""b" FROM (VALUES 1) t("a""b") -- note
 
 第一条得到 1、1、2、3。这里 `A` 和 `"a"` 都指向第一列，`"a.b"` 是完整的列名。第二条得到 `a'b` 和 1。将第一条中的 `"order"` 直接用作未加引号的别名，如 `SELECT 1 AS order`，会在解析时遇到 `SYNTAX_ERROR`。
 
+## 函数名
+
+函数名不区分大小写，加不加双引号都指向同一个函数。所有内置函数也可以写成 `system.builtin.函数名`，每一段同样可以加引号。
+
+```sql
+SELECT "Sum"("x"), system.builtin.sum(x), "System"."Builtin"."SUM"(x) FROM (VALUES 1, 2) t(x);
+```
+
+三列都是 3。`"system.builtin.sum"(x)` 是一个带句点的名字，不是限定名，会遇到 `FUNCTION_NOT_FOUND`。
+
+`ROW(…)`、`GROUPING(…)`、`EXTRACT(…)`、`JSON_VALUE(…)` 和 `JSON_EXISTS(…)` 等写法是语法。给这些单词加上引号后，它们只是普通函数名，没有同名函数时报 `FUNCTION_NOT_FOUND`。`MATCH_RECOGNIZE` 中的 `FIRST`、`CLASSIFIER` 等行模式函数也只能不加引号使用。`IF`、`NULLIF`、`COALESCE`、`TRY` 和 `FORMAT` 可以加引号，但不能加 `system.builtin` 前缀。
+
 ## 名字从哪里取得
 
 | 引用 | 需要什么上下文 |

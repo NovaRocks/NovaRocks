@@ -40,3 +40,12 @@ id	v	items
 4	NULL	[]
 5	NULL	[]
 6	NULL	NULL
+
+-- query 24
+-- types	integer	integer
+id	v
+1	1
+2	2
+3	3
+4	40
+5	50

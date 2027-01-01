@@ -14,3 +14,19 @@ added_data_files	1
 id	details
 1	["alpha",17,null]
 2	["beta",22,null]
+
+-- query 10
+-- types	varchar	bigint
+metric_name	metric_value
+added_data_files	1
+
+-- query 11
+-- types	row(city bigint)	bigint
+info	city
+[7]	7
+NULL	NULL
+
+-- query 12
+-- types	bigint
+city
+7

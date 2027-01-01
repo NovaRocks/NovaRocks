@@ -230,6 +230,7 @@ mod join;
 mod limit;
 mod ordered_lanes;
 mod partition_lanes;
+mod runtime_filter;
 mod sort;
 mod table_function;
 mod time_slice;

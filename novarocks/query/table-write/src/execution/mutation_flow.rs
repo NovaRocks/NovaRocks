@@ -536,7 +536,7 @@ fn finish_change_stream_write(
     write_session: &Arc<ConnectorWriteSession>,
     query_options: Option<novarocks_execution_types::query_options::QueryOptions>,
     completion_control: &novarocks_sql::compiler::SqlCompileControl,
-    capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+    statement: &novarocks_query::preparation::physical_encoding::StatementEncoding,
 ) -> Result<crate::compiler::PreparedDmlWriteAssembly, crate::dml::error::DmlExecutionError> {
     let targets = novarocks_sql::planning::dml::DmlFinalizedWriteTargetSet::try_new(
         write_session
@@ -577,7 +577,7 @@ fn finish_change_stream_write(
             },
         ),
         completion_control,
-        capacity,
+        statement,
     )?;
     Ok(crate::compiler::PreparedDmlWriteAssembly::new(
         encoded,

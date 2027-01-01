@@ -1,0 +1,62 @@
+-- query 5
+-- types	integer	boolean
+id	flag
+1	true
+2	NULL
+3	false
+
+-- query 6
+-- types	bigint	bigint
+files	under_data_path
+3	3
+
+-- query 7
+-- types	bigint
+versions
+2
+
+-- query 12
+-- types	integer	boolean
+id	flag
+1	true
+2	NULL
+3	false
+
+-- query 13
+-- types	bigint	bigint
+files	under_data_path
+3	3
+
+-- query 14
+-- types	bigint
+versions
+2
+
+-- query 27
+-- types	integer
+id
+1
+2
+3
+4
+5
+6
+
+-- query 39
+-- types	varchar
+Table
+
+-- query 40
+-- types	bigint
+stored
+0
+
+-- query 50
+-- types	bigint
+remaining
+0
+
+-- query 54
+-- types	bigint	bigint
+cleaned	retained
+3	3

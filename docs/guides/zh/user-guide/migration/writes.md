@@ -23,6 +23,12 @@ under the License.
 
 先选择可写的 Iceberg REST Catalog，记录目标表身份、版本、分支、策略和快照，在独占 Schema 内试验。每项先确认语句形式，再查 Connector 限制，最后核对实际提交和数据。能解析、EXPLAIN 成功或客户端返回 HTTP 200 都不足以确认写入。
 
+## 接管已有文件
+
+已有 Iceberg 表且需要保留快照、分支和 TAG 时，核对原元数据文件，使用[整表登记](../connectors/iceberg/procedures.md#登记与注销-iceberg-基表)。只有外部 Parquet 要追加到现有表时，使用 [`add_files`](../connectors/iceberg/dml.md#登记已有-parquet-文件)。两个过程分别启用。
+
+文件登记只追加原路径。先停下原生产方和旧目录对这批对象的回收，等在途删除结束，复查源文件。确认新表完成接管后，由新表管理这些文件。若表缺少名称映射，先核对存量无 ID 文件在当前列名下的读值，包括保留快照和 TAG。即使首批全部带 ID 或只包含目录标记，安装映射也可能让历史文件中原先未命中的值可见。登记不会为旧文件补建历史别名。
+
 ## 创建空表还是复制数据
 
 源端参考 [CREATE TABLE](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/create-table.md) 和 [CREATE TABLE AS](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/create-table-as.md)。Trino 对替换建表的支持也取决于 Connector。

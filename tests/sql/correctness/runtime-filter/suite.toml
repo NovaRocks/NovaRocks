@@ -96,6 +96,8 @@ runtime_filter_semi_anti_orientation = ["smoke", "targeted"]
 runtime_filter_semi_join_exists = ["targeted"]
 runtime_filter_three_table_chain = ["targeted"]
 runtime_filter_topn_planner_generated = ["cross-process-core"]
+runtime_filter_typed_keys = ["targeted"]
+scan_waits = ["targeted"]
 
 # Results must not depend on this setting. List a case only if its script leaves
 # the setting alone and checks no runtime filter facts itself.

@@ -22,7 +22,7 @@ use crate::*;
 use arrow_schema::DataType;
 use novarocks_connector_types::{
     ConnectorReadRelationRecipeDraft, ConnectorValueType, FrozenConnectorRead, FrozenConnectorScan,
-    StaticScanAssignment, TupleDomain,
+    StaticScanAssignment, StaticScanDynamicFilter, TupleDomain,
 };
 use novarocks_expression_types::{BoundFunction, ExprKind};
 use novarocks_scalar_types::{
@@ -82,7 +82,17 @@ pub fn package_input(
 }
 
 pub fn frozen_scan(fragment: &Fragment) -> FrozenConnectorRead {
-    let NodeKind::Scan { relation, .. } = &fragment.nodes()[&fragment.root()].kind else {
+    frozen_key_scan(fragment, fragment.root(), &[])
+}
+
+/// The read of one scan whose columns are all 64-bit integers. Every filter
+/// constrains the column at its ordinal.
+pub fn frozen_key_scan(
+    fragment: &Fragment,
+    scan: NodeId,
+    filters: &[(RuntimeFilterId, usize)],
+) -> FrozenConnectorRead {
+    let NodeKind::Scan { relation, .. } = &fragment.nodes()[&scan].kind else {
         unreachable!()
     };
     let read = relation.read();
@@ -96,19 +106,22 @@ pub fn frozen_scan(fragment: &Fragment) -> FrozenConnectorRead {
             .collect(),
     )
     .unwrap();
-    let scan = FrozenConnectorScan::try_new(
+    let variable = |ordinal: usize| Arc::<str>::from(format!("v{ordinal}"));
+    let frozen = FrozenConnectorScan::try_new(
         draft,
-        vec![StaticScanAssignment::new(
-            Arc::from("v"),
-            ConnectorValueType::BigInt,
-        )],
+        (0..relation.schema().len())
+            .map(|ordinal| StaticScanAssignment::new(variable(ordinal), ConnectorValueType::BigInt))
+            .collect(),
         TupleDomain::all(),
         TupleDomain::all(),
         None,
-        vec![],
+        filters
+            .iter()
+            .map(|(filter, ordinal)| StaticScanDynamicFilter::new(filter.get(), variable(*ordinal)))
+            .collect(),
     )
     .unwrap();
-    public_read(fragment, fragment.root(), scan).unwrap()
+    public_read(fragment, scan, frozen).unwrap()
 }
 
 pub fn public_read(
@@ -182,16 +195,24 @@ pub fn public_read(
             })
             .collect::<Vec<_>>(),
     );
-    let public = ConnectorReadPublicFacts::try_new(
-        facts,
-        kind,
-        schema,
+    let schema = std::sync::Arc::new(schema);
+    let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
+    let execution = ConnectorReadExecutionSchema::try_new(
+        schema.clone(),
         relation
             .schema()
             .iter()
-            .map(|field| field.ty.logical_type())
+            .map(|field| field.ty.clone())
             .collect(),
+        storage.clone(),
     )?;
+    let source = ConnectorSourceSchemaFacts::try_new(
+        ConnectorSourceSchemaShape::try_new(schema, storage.clone())?,
+        Default::default(),
+        Box::default(),
+        storage.clone(),
+    )?;
+    let public = ConnectorReadPublicFacts::try_new_typed(facts, kind, execution, source, storage)?;
     FrozenConnectorRead::try_new(scan, public)
 }
 
