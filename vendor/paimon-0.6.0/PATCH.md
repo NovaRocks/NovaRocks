@@ -32,7 +32,11 @@ package. The NovaRocks root lock records actual dependencies.
   Full-text 0.3.0 requires serde_json 1.0.157 and icu_segmenter ~2.2.0.
   Align the host's ICU properties, normalization and case mapping with the
   required icu_collections 2.2 line. Keep the existing Unicode age filter.
-  Tantivy brings its own transitive LZ4 0.13 and zstd 0.13 consumers.
+  Tantivy also brings LZ4 0.13 and enables the zstd 0.13 default and
+  experimental features. The lock uses zstd 0.13.5 and zstd-safe 7.4.1
+  for these consumers and keeps a single zstd-sys 2.1.2. See the patched
+  lines in [RustSec 0391](https://rustsec.org/advisories/RUSTSEC-2026-0391.html)
+  and [RustSec 0395](https://rustsec.org/advisories/RUSTSEC-2026-0395.html).
 * Align inherited Arrow crates, directly declared IPC and JSON, and Parquet to 60.2.0.
   Keep arrow-array ffi and Parquet async, zstd, lz4 and snap. Keep lz4_flex 0.14.
   Select direct zstd 0.14.3 without defaults. Avro can still pull transitive zstd 0.13.
