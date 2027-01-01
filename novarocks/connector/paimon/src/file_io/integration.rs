@@ -33,10 +33,14 @@ use tokio::{
 };
 
 fn installation(endpoint: &str, backend: bool) -> Arc<Installation> {
-    installation_with_catalog(endpoint, backend,None)
+    installation_with_catalog(endpoint, backend, None)
 }
 
-fn installation_with_catalog(endpoint:&str,backend:bool,registry:Option<Arc<dyn crate::hms::discovery::Directory>>)->Arc<Installation>{
+fn installation_with_catalog(
+    endpoint: &str,
+    backend: bool,
+    registry: Option<Arc<dyn crate::hms::discovery::Directory>>,
+) -> Arc<Installation> {
     let local = Handle::current();
     let spawner = Arc::new(TokioFileIoSpawner::new(local.clone()));
     let resources = FsAccessResources::new(
@@ -58,9 +62,9 @@ fn installation_with_catalog(endpoint:&str,backend:bool,registry:Option<Arc<dyn 
         false,
     )
     .unwrap();
-    let storage=match registry{
-        Some(service)=>storage.with_directory(service),
-        None=>storage,
+    let storage = match registry {
+        Some(service) => storage.with_directory(service),
+        None => storage,
     };
     let handle = CatalogHandle::new(
         CatalogName::parse("lake").unwrap(),

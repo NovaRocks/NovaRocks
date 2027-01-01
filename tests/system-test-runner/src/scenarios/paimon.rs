@@ -86,6 +86,7 @@ const FIXTURE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(120);
 const FIXTURE_PROCESS_POLL: Duration = Duration::from_millis(20);
 
 mod cache;
+mod hms;
 mod pushdown;
 mod read_faults;
 mod scan_quota;
@@ -94,6 +95,7 @@ mod system_tables;
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(PaimonCatalogDiscovery),
+        Box::new(hms::Metastore),
         Box::new(pushdown::Pushdown),
         Box::new(system_tables::SystemTables),
         Box::new(read_faults::Faults::default()),

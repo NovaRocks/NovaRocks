@@ -216,13 +216,14 @@ impl PaimonReadView {
     }
     pub(crate) fn table(&self, install: &Installation, io: &ManagedIo) -> Result<Table, Error> {
         let r = &self.recipe;
-        let root=install.warehouse();
-        let allowed=if install.metastore().is_some(){
-            crate::hms::discovery::authorized(root,&r.location)?;
+        let root = install.warehouse();
+        let allowed = if install.metastore().is_some() {
+            crate::hms::discovery::authorized(root, &r.location)?;
             true
-        }else{root.relative(&r.location)?==format!("{}.db/{}",r.database,r.name)};
-        if !r.matches(install.handle()) || !allowed
-        {
+        } else {
+            root.relative(&r.location)? == format!("{}.db/{}", r.database, r.name)
+        };
+        if !r.matches(install.handle()) || !allowed {
             return Err(Error::new(
                 Kind::PermissionDenied,
                 "Paimon scan belongs to another catalog",

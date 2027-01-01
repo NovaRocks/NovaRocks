@@ -1050,20 +1050,40 @@ mod paimon_split;
 
 #[test]
 fn paimon_hms_generation_separates_endpoints_and_namespaces_without_exporting_credentials() {
-    let root=tempfile::tempdir().unwrap();
-    let load=|role,endpoint:&str,props:&str,local:&'static str|{
-        let hive=PAIMON_S3.replace("type=filesystem","type=hive");
-        write(root.path(),"role/novarocks/catalog/lake.properties",&format!("{hive}hive.metastore.uri=thrift://{endpoint}:9083\nhive.metastore.username=${{ENV:USER}}\n{props}"));
-        let mut directory=role_directory(root.path(),role,"",true,move|key|Some(match key{
-            "WAREHOUSE"=>"s3://lake/prod","ID"|"SECRET"|"USER"=>local,_=>panic!("unexpected lookup")
-        }.into())).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let load = |role, endpoint: &str, props: &str, local: &'static str| {
+        let hive = PAIMON_S3.replace("type=filesystem", "type=hive");
+        write(
+            root.path(),
+            "role/novarocks/catalog/lake.properties",
+            &format!(
+                "{hive}hive.metastore.uri=thrift://{endpoint}:9083\nhive.metastore.username=${{ENV:USER}}\n{props}"
+            ),
+        );
+        let mut directory = role_directory(root.path(), role, "", true, move |key| {
+            Some(
+                match key {
+                    "WAREHOUSE" => "s3://lake/prod",
+                    "ID" | "SECRET" | "USER" => local,
+                    _ => panic!("unexpected lookup"),
+                }
+                .into(),
+            )
+        })
+        .unwrap();
         prepare_plugins_and_catalogs(&mut directory).unwrap()
     };
-    let eu="hive.metastore.thrift.catalog-name=eu\n";
-    let fe=load(ClusterRole::Coordinator,"one",eu,"login-a");
-    let be=load(ClusterRole::Worker,"one",eu,"login-b");
-    assert_eq!(fe.manifest().unwrap().root(),be.manifest().unwrap().root());
-    for other in [load(ClusterRole::Worker,"two",eu,"login-b"),load(ClusterRole::Worker,"one","","login-b")]{
-        assert_ne!(fe.manifest().unwrap().root(),other.manifest().unwrap().root());
+    let eu = "hive.metastore.thrift.catalog-name=eu\n";
+    let fe = load(ClusterRole::Coordinator, "one", eu, "login-a");
+    let be = load(ClusterRole::Worker, "one", eu, "login-b");
+    assert_eq!(fe.manifest().unwrap().root(), be.manifest().unwrap().root());
+    for other in [
+        load(ClusterRole::Worker, "two", eu, "login-b"),
+        load(ClusterRole::Worker, "one", "", "login-b"),
+    ] {
+        assert_ne!(
+            fe.manifest().unwrap().root(),
+            other.manifest().unwrap().root()
+        );
     }
 }

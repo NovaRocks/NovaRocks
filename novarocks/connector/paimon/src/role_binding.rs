@@ -58,7 +58,7 @@ const fn storage_property(
 ) -> CatalogPropertyDeclaration {
     CatalogPropertyDeclaration {
         key,
-        catalog_kinds: &[PAIMON_FILESYSTEM_BINDING,"hive"],
+        catalog_kinds: &[PAIMON_FILESYSTEM_BINDING, "hive"],
         policy: Policy::Supported(syntax),
         default: match syntax {
             ValueSyntax::Boolean => DefaultPolicy::Fixed("false"),
@@ -71,10 +71,14 @@ const fn storage_property(
     }
 }
 
-const fn metastore_property(key:&'static str, description:&'static str, sensitive:bool)->CatalogPropertyDeclaration{
-    CatalogPropertyDeclaration{
-        catalog_kinds:&["hive"],
-        ..storage_property(key,description,sensitive,ValueSyntax::NonEmptyText)
+const fn metastore_property(
+    key: &'static str,
+    description: &'static str,
+    sensitive: bool,
+) -> CatalogPropertyDeclaration {
+    CatalogPropertyDeclaration {
+        catalog_kinds: &["hive"],
+        ..storage_property(key, description, sensitive, ValueSyntax::NonEmptyText)
     }
 }
 use crate::hms::config as hms;
@@ -82,9 +86,9 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: CONNECTOR_NAME,
     owner: COMPONENT,
     properties: &[
-        metastore_property(hms::URI,"Single Hive Metastore Thrift endpoint",true),
-        metastore_property(hms::NAMESPACE,"Explicit Hive Metastore catalog",false),
-        metastore_property(hms::USER,"Role-local metastore service user",true),
+        metastore_property(hms::URI, "Single Hive Metastore Thrift endpoint", true),
+        metastore_property(hms::NAMESPACE, "Explicit Hive Metastore catalog", false),
+        metastore_property(hms::USER, "Role-local metastore service user", true),
         storage_property(
             "fs.s3.enabled",
             "Enable role-local S3 reads",
@@ -129,8 +133,8 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
         ),
         CatalogPropertyDeclaration {
             key: PAIMON_CATALOG_TYPE_KEY,
-            catalog_kinds: &[PAIMON_FILESYSTEM_BINDING,"hive"],
-            policy: Policy::Supported(ValueSyntax::Enum(&[PAIMON_FILESYSTEM_BINDING,"hive"])),
+            catalog_kinds: &[PAIMON_FILESYSTEM_BINDING, "hive"],
+            policy: Policy::Supported(ValueSyntax::Enum(&[PAIMON_FILESYSTEM_BINDING, "hive"])),
             default: DefaultPolicy::Required,
             sensitive: false,
             owner: COMPONENT,
@@ -139,7 +143,7 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
         },
         CatalogPropertyDeclaration {
             key: PAIMON_WAREHOUSE_KEY,
-            catalog_kinds: &[PAIMON_FILESYSTEM_BINDING,"hive"],
+            catalog_kinds: &[PAIMON_FILESYSTEM_BINDING, "hive"],
             policy: Policy::Supported(ValueSyntax::NonEmptyText),
             default: DefaultPolicy::Required,
             sensitive: false,
@@ -397,8 +401,12 @@ pub struct PausedPaimonDeployment {
 }
 
 impl PausedPaimonDeployment {
-    pub fn from_storage(storage:crate::access::Storage)->Self {
-        Self{warehouse:storage.warehouse().to_owned(),storage:Some(Arc::new(storage)),installed:None}
+    pub fn from_storage(storage: crate::access::Storage) -> Self {
+        Self {
+            warehouse: storage.warehouse().to_owned(),
+            storage: Some(Arc::new(storage)),
+            installed: None,
+        }
     }
     pub fn with_storage(mut self, storage: crate::access::Storage) -> Self {
         self.warehouse = storage.warehouse().to_owned();

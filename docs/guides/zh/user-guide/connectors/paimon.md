@@ -1,6 +1,6 @@
 # Paimon Connector
 
-静态 S3 Filesystem Catalog 支持列库、列表、查看字段和查询普通追加表和主键表的当前快照。可按快照号、时间或主分支标签查询历史。系统表和写操作尚未开放。NovaRocks 使用 paimon-rust 0.6.0 候选源码。临时依赖见 ADR-0483，存储授权见 ADR-0484。
+静态 S3 Filesystem 和 Hive Metastore 目录支持列库、列表、查看字段和查询普通追加表和主键表的当前快照。可按快照号、时间或主分支标签查询历史。系统表和写操作尚未开放。NovaRocks 使用 paimon-rust 0.6.0 候选源码。临时依赖见 ADR-0483，存储授权见 ADR-0484。
 
 ## 静态配置
 
@@ -29,11 +29,26 @@ SHOW TABLES FROM paimon_prod.fixture;
 DESCRIBE paimon_prod.fixture.append_rename;
 ```
 
-目录按 `<database>.db/<table>` 定位，表定义与数据快照由 SDK 解释。列表中的表可能具有尚不支持的种类、选项或字段。遇到这些情况，查询会明确报错。暂不解析包含路径分隔符、分支或系统表语法的名称。
+Filesystem 目录按 `<database>.db/<table>` 定位，表定义与数据快照由 SDK 解释。列表中的表可能具有尚不支持的种类、选项或字段。遇到这些情况，查询会明确报错。暂不解析包含路径分隔符、分支或系统表语法的名称。
 
 同一语句保留首次选择的字段、表位置和快照。无数据的表保留为空。只改列名时，新语句可以看到新定义，快照号仍可能与旧语句相同。每个主体分别取得读取授权。
 
 外部写者须在查询与任务重试结束前保留 Schema、快照、清单和文件。NovaRocks 不写入租约或标签。Filesystem 通过受权位置与最早可读 Schema 的指纹识别对象，无法保证辨认同位置、同定义的重建。请避免在途复用路径。
+
+## 通过 Hive Metastore 查表
+
+保留静态 S3 配置和 `warehouse`，将目录类型改为 `hive`。以下配置使用一个 Thrift 服务和服务内的 `eu` 目录。
+
+```properties
+paimon.catalog.type=hive
+hive.metastore.uri=thrift://hms.internal:9083
+hive.metastore.thrift.catalog-name=eu
+hive.metastore.username=${ENV:PAIMON_HMS_USER}
+```
+
+省略 `hive.metastore.thrift.catalog-name` 时使用服务默认目录。固定服务用户为可选项。暂不支持 TLS、多地址和身份代理。Filesystem 配置不能带有 HMS 属性。
+
+FE 只接受已识别的 Paimon 输入与输出格式组合，从登记的存储描述中读取表位置。位置必须在已授权的仓库前缀内。视图、路径覆盖、额外访问限制、旧类名和不完整的存储描述均不支持。指定目录不可用时查询失败。Worker 只读取已经选定的位置。字段、分区与快照以该位置的 Paimon 元数据为准。真实 HMS 服务及自动登记的兼容性验证为 NOT_RUN。
 
 ## 查询历史
 

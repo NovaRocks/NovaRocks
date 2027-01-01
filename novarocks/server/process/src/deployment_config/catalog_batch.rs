@@ -644,7 +644,9 @@ fn freeze_paimon(
             super::references::ReferenceShape::Whole => ReferenceUse::Whole,
             super::references::ReferenceShape::Mixed => ReferenceUse::Mixed,
         };
-        let sensitive = shape != ReferenceUse::Literal || is_paimon_secret(key) || matches!(key.as_str(),hms::USER|hms::URI);
+        let sensitive = shape != ReferenceUse::Literal
+            || is_paimon_secret(key)
+            || matches!(key.as_str(), hms::USER | hms::URI);
         reports.push(catalog_property_report(
             registry,
             CatalogObservation {
@@ -726,8 +728,11 @@ fn prepare_paimon(
 ) -> Result<PreparedRoleCatalog> {
     let mut fact = CanonicalFactWriter::new("novarocks.catalog.static.paimon", 2);
     fact.text(&values["paimon.catalog.type"]);
-    let configuration=if projection_only(&values) {
-        let projection=prepare_paused_paimon_deployment(Some(&values["paimon.catalog.type"]),Some(&values["warehouse"]))?;
+    let configuration = if projection_only(&values) {
+        let projection = prepare_paused_paimon_deployment(
+            Some(&values["paimon.catalog.type"]),
+            Some(&values["warehouse"]),
+        )?;
         fact.text("projection");
         fact.text(projection.warehouse());
         projection
@@ -768,12 +773,14 @@ fn prepare_paimon(
         fact.text(&values["s3.region"]);
         fact.u32(u32::from(path_style));
         fact.u32(u32::from(cache));
-        let storage=match hms::Discovery::from_properties(&values).map_err(anyhow::Error::msg)?{
-            None=>storage,
-            Some(service)=>{
+        let storage = match hms::Discovery::from_properties(&values).map_err(anyhow::Error::msg)? {
+            None => storage,
+            Some(service) => {
                 fact.text(service.endpoint());
                 fact.u32(u32::from(service.namespace().is_some()));
-                if let Some(name)=service.namespace(){fact.text(name);}
+                if let Some(name) = service.namespace() {
+                    fact.text(name);
+                }
                 storage.with_metastore(service)
             }
         };

@@ -1840,6 +1840,7 @@ Paimon catalog admission and query behavior
 - `system-scenario:connector/iceberg-paimon-read` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-cancel-and-budget` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-catalog-discovery` · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-hms` · [definition](../system-test-runner/src/scenarios/paimon/hms.rs)
 - `system-scenario:connector/paimon-merge-filter-correctness` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:connector/paimon-pushdown` · [definition](../system-test-runner/src/scenarios/paimon/pushdown.rs)
 - `system-scenario:connector/paimon-read-data` · [definition](../system-test-runner/src/scenarios/paimon.rs)

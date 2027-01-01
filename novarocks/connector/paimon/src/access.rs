@@ -41,9 +41,15 @@ pub struct Storage {
 
 impl Storage {
     #[cfg(test)]
-    pub(crate) fn with_directory(mut self,directory:Arc<dyn crate::hms::discovery::Directory>)->Self{self.hms=Some(directory);self}
-    pub fn with_metastore(mut self, catalog:crate::hms::config::Discovery)->Self{
-        self.hms=Some(catalog.client);
+    pub(crate) fn with_directory(
+        mut self,
+        directory: Arc<dyn crate::hms::discovery::Directory>,
+    ) -> Self {
+        self.hms = Some(directory);
+        self
+    }
+    pub fn with_metastore(mut self, catalog: crate::hms::config::Discovery) -> Self {
+        self.hms = Some(catalog.client);
         self
     }
     pub fn new(
@@ -62,7 +68,7 @@ impl Storage {
         }
         Ok(Self {
             warehouse: Warehouse::parse(warehouse)?,
-            hms:None,
+            hms: None,
             endpoint: ObjectStoreEndpointConfig {
                 endpoint: novarocks_fs::normalize_s3_endpoint(endpoint)?,
                 protocol: ObjectStoreProtocol::S3,
@@ -102,7 +108,7 @@ pub struct Installation {
 }
 
 impl Installation {
-    pub(crate) fn metastore(&self)->Option<&Arc<dyn crate::hms::discovery::Directory>>{
+    pub(crate) fn metastore(&self) -> Option<&Arc<dyn crate::hms::discovery::Directory>> {
         self.storage.hms.as_ref()
     }
     pub(crate) fn dependency(

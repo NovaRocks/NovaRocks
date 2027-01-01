@@ -211,10 +211,12 @@ impl ConnectorMetadata for Catalog {
     fn read_planning_initial_dependencies(
         &self,
     ) -> Result<Vec<novarocks_resource_api::SharedDependency>> {
-        let installed=self.installation.as_ref().ok_or_else(suspended)?;
-        let mut routes=vec![installed.dependency()?];
-        if let Some(hms)=installed.metastore(){
-            routes.push(novarocks_resource_api::SharedDependency::Thrift(hms.endpoint().clone()));
+        let installed = self.installation.as_ref().ok_or_else(suspended)?;
+        let mut routes = vec![installed.dependency()?];
+        if let Some(hms) = installed.metastore() {
+            routes.push(novarocks_resource_api::SharedDependency::Thrift(
+                hms.endpoint().clone(),
+            ));
         }
         Ok(routes)
     }
@@ -298,13 +300,18 @@ impl ConnectorMetadata for Catalog {
             ) {
                 return Err(unsupported());
             }
-            let path=match session.location(&r.table).await{
-                Ok(path)=>path,
-                Err(e) if e.kind()==Kind::NotFound=>return Ok(false),
-                Err(e)=>return Err(e),
+            let path = match session.location(&r.table).await {
+                Ok(path) => path,
+                Err(e) if e.kind() == Kind::NotFound => return Ok(false),
+                Err(e) => return Err(e),
             };
-            let found=session.exists(&path).await?;
-            if !found && session.registration.is_some(){return Err(Error::new(Kind::CorruptData,"registered Paimon table has no schema at its authorized location"))}
+            let found = session.exists(&path).await?;
+            if !found && session.registration.is_some() {
+                return Err(Error::new(
+                    Kind::CorruptData,
+                    "registered Paimon table has no schema at its authorized location",
+                ));
+            }
             Ok(found)
         })
     }
