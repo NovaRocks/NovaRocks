@@ -39,7 +39,7 @@ const COMPONENT: Component = Component {
     issue: None,
 };
 const SUSPENSION_RECOVERY: Recovery = Recovery(
-    "Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204)",
+    "Resume Paimon reads after verifying authorized paimon-rust I/O and distributed reads (ADR-0483)",
 );
 
 /// These properties describe the retained filesystem catalog projection.
@@ -71,11 +71,11 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
 };
 
 /// Shared refusal for catalog operations and BE execution binding.
-// Design: ADR-0200 (docs/adr/ADR-0200-upstream-iceberg-backports-and-provider-suspension.md)
+// Design: ADR-0483 (docs/adr/ADR-0483-bound-paimon-reader-dependency-patches.md)
 pub fn suspended() -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::Unsupported,
-        "Paimon connector is suspended while upgrading Arrow/Parquet to 60; restore it after paimon-rust and its readers release Arrow 60 and zstd 0.14 support",
+        "Paimon connector is suspended pending verification of authorized paimon-rust I/O and distributed reads",
     )
 }
 struct PaimonGenericControl {
@@ -521,8 +521,8 @@ mod suspension_tests {
         assert_eq!(error.message(), suspended().message());
         assert!(error.message().contains("suspended"));
         assert!(error.message().contains("paimon-rust"));
-        assert!(error.message().contains("Arrow 60"));
-        assert!(error.message().contains("zstd 0.14"));
+        assert!(error.message().contains("authorized"));
+        assert!(error.message().contains("distributed reads"));
         assert!(error.message().len() <= 512);
     }
 

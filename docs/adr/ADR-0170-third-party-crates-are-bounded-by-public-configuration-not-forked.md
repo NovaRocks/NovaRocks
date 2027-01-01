@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0483
+    scope: "Temporary Paimon and Mosaic compatibility patches only"
+    link: "ADR-0483-bound-paimon-reader-dependency-patches.md"
   - id: ADR-0366
     scope: "Only rule 8 on pinning private sizes for Arrow, bytes and codec operations covered here."
   - id: ADR-0335

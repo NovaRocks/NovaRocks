@@ -85,7 +85,11 @@ impl RestHttpClient {
     }
 
     fn build(connect_timeout: Duration, read_timeout: Option<Duration>) -> Result<Self, String> {
-        let mut builder = reqwest::Client::builder();
+        // Other SDKs enable native TLS and transparent compression on the same reqwest.
+        let mut builder = reqwest::Client::builder()
+            .use_rustls_tls()
+            .no_gzip()
+            .no_deflate();
         if !connect_timeout.is_zero() {
             builder = builder.connect_timeout(connect_timeout);
         }

@@ -24,4 +24,5 @@ pub mod options;
 pub mod resources;
 pub mod role_binding;
 pub mod schema;
+mod sdk;
 pub mod wire;
