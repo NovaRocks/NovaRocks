@@ -18,6 +18,7 @@
 //! Finds each column's most recent Theta sketch by walking a snapshot's ancestry.
 //! Design: ADR-0081 (docs/adr/ADR-0081-statistics-are-versioned-and-may-be-stale.md)
 //! Design: ADR-0388 (docs/adr/ADR-0388-reuse-each-columns-nearest-ndv-sketch.md)
+//! Design: ADR-0477 (docs/adr/ADR-0477-keep-column-statistics-through-schema-changes.md)
 //!
 //! Statistics are published against the snapshot they were measured on, and the
 //! table keeps moving afterwards, so the newest statistics file is rarely the
@@ -40,7 +41,7 @@ use std::ops::ControlFlow;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1;
-use crate::iceberg::spec::{BlobMetadata, Schema, StatisticsFile, TableMetadata};
+use crate::iceberg::spec::{BlobMetadata, StatisticsFile, TableMetadata};
 use crate::snapshot_history::SnapshotHistory;
 use crate::stats_loader::{NDV_PROPERTY, parse_ndv_property};
 
@@ -301,17 +302,17 @@ pub(crate) fn resolve_summary_ndv_from_metadata(
 }
 
 /// Finds the earlier sketches a new statistics file may build on: the nearest one
-/// for each field, when that field had the same type then as in `target`.
+/// for each field ID, whatever the column's type was when it was measured.
 ///
-/// Only the nearest sketch is considered. One computed over another type hashes
-/// equal values differently, and an older one would not cover the rows since.
+/// Only the nearest sketch is considered, because an older one would not cover
+/// the rows since. A widened type can hash equal values differently, so a merge
+/// can count a value twice until the next ANALYZE of the column (ADR-0477).
 /// A corrupt registration leaves the columns not yet found without a sketch, so
 /// an old bad entry cannot block today's write.
 pub(crate) fn reusable_sketches<'a>(
     metadata: &'a TableMetadata,
     start: i64,
     fields: &BTreeSet<i32>,
-    target: &Schema,
     scope: SketchScope,
 ) -> BTreeMap<i32, RegisteredSketch<'a>> {
     let nearest = uninterrupted(nearest_sketches(
@@ -326,15 +327,8 @@ pub(crate) fn reusable_sketches<'a>(
     nearest
         .found
         .into_iter()
-        .filter_map(|(field, (sketch, _))| {
-            let measured = metadata
-                .snapshot_by_id(sketch.snapshot_id)?
-                .schema(metadata)
-                .ok()?;
-            let same_type =
-                measured.field_by_id(field)?.field_type == target.field_by_id(field)?.field_type;
-            same_type.then_some((field, sketch))
-        })
+        .filter(|(_, (sketch, _))| metadata.snapshot_by_id(sketch.snapshot_id).is_some())
+        .map(|(field, (sketch, _))| (field, sketch))
         .collect()
 }
 

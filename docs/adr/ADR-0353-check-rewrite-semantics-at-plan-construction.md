@@ -9,6 +9,9 @@ partially-superseded-by:
   - id: ADR-0371
     scope: "Rule 4 only for runtime-filter cuts. The FE checks cross-fragment relationships and each package carries only local endpoints, binding IDs and local witnesses. Independent local validation, ordered export and the other construction rules remain active."
     link: "ADR-0371-bind-runtime-filters-on-fragment-endpoints.md"
+  - id: ADR-0481
+    scope: "Activation as a fact each fragment needs to run a filter. The checks at plan construction remain."
+    link: "ADR-0481-wait-for-runtime-filters-once-before-the-first-split.md"
 partially-supersedes:
   - id: ADR-0253
     scope: "Explicit intermediate columns replace aggregate sequence tracking. Per-call FILTER and state semantics remain active."

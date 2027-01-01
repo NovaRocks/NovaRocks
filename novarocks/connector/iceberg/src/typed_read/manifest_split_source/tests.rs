@@ -17,7 +17,7 @@
 //! What a scan reads, hands out and leaves behind while its manifests are
 //! still being read. The storage double decides when each read ends.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Wake, Waker};
 
@@ -101,17 +101,24 @@ impl Opening {
                 Arc::new(self.predicate),
                 ScanBacking::new(governed),
             ),
-            cutter: SplitCutter::try_new(&handle, IcebergSplitEnumeratorOptions::default(), false)
-                .unwrap(),
+            cutter: SplitCutter::try_new(
+                &handle,
+                schema.clone(),
+                IcebergSplitEnumeratorOptions::default(),
+                false,
+            )
+            .unwrap(),
             selection: FileSelection {
                 handle,
                 schema: schema.clone(),
-                dynamic_filter_columns: self.dynamic_filter_columns,
+                dynamic_filter_targets: DynamicFilterTargets {
+                    columns: self.dynamic_filter_columns,
+                    wait: std::time::Duration::ZERO,
+                },
             },
             context,
             runtime: IcebergCatalogRuntime::new(tokio::runtime::Handle::current()),
             jobs: self.jobs,
-            initial_dynamic_filter_wait: Duration::ZERO,
         })
         .unwrap();
         source.ready_file_limit = self.ready_file_limit;

@@ -36,7 +36,8 @@ ANALYZE table_name [ WITH (columns = ARRAY['column', ...]) ]
 指定 `columns` 时，其他列保留原来的不同值数（NDV）。写入之后，查询继续使用每列最近一次的 NDV，INSERT 也会接着更新它。以下情况需要重新执行 ANALYZE。
 
 - 删除或更新了大量数据。旧 NDV 不会随删除减少。
-- 新增了列，或修改了列类型。先写入一次再执行，因为 ANALYZE 按当前快照写入时的表定义统计，刚改完表时还看不到变化。
+- 新增了列。没有统计过的列不随 INSERT 更新，改完表就可以执行，无需先写入。已有的行按列的默认值统计，没有默认值时按 NULL 统计，NDV 为 0。
+- 把 INTEGER 改为 BIGINT，或把 REAL 改为 DOUBLE。旧 NDV 会继续合并，但改类型之前写过的数值再次写入时会被重复计数，NDV 可能偏高。增大 DECIMAL 的精度没有这个问题。
 
 表正在持续写入时，结果可能用不上。ANALYZE 统计的是它开始时的快照，期间提交的 INSERT 若已发布更新的 NDV，查询会用后者。可以错开写入时间，或在写入会话中关闭 [`collect_extended_statistics_on_write`](../configuration/session-usage.md#collect_extended_statistics_on_write)，测量结束再恢复。只改 ANALYZE 所在的会话无法控制其他写入者。
 

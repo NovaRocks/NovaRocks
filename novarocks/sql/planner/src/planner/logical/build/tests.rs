@@ -3663,3 +3663,132 @@ fn bitwise_window_preserves_consumers_of_an_aggregate_in_the_pruned_order() {
         sum.output_column_id
     );
 }
+
+// -------------------------------------------------------------------
+// A subquery is planned only when something reads its result.
+
+fn plan_subqueries(
+    sql: &str,
+    settings: &crate::optimizer::options::SessionOptimizerSettings,
+) -> LogicalPlanNode {
+    let functions = sql_catalog![Value, Aggregate, Window, System, Text, Collection, Numeric];
+    parse_analyze_and_plan_in(functions, sql, settings)
+        .unwrap_or_else(|error| panic!("{sql}: {error}"))
+}
+
+fn assert_projections_are_bound(sql: &str, plan: &LogicalPlanNode) {
+    if let LogicalPlanKind::Project(project) = &plan.kind {
+        let input = plan_output_columns(plan.unary_input()).unwrap();
+        for id in super::subquery::inputs(project.items.iter().map(|item| &item.expr)) {
+            assert!(input.iter().any(|column| column.column_id == id), "{sql}");
+        }
+    }
+    for child in &plan.children {
+        assert_projections_are_bound(sql, child);
+    }
+}
+
+/// Every subquery under test reads `t2`, and nothing else does.
+fn plans_subquery(plan: &LogicalPlanNode) -> bool {
+    matches!(&plan.kind, LogicalPlanKind::Scan(scan) if scan.table.name == "t2")
+        || plan.children.iter().any(plans_subquery)
+}
+
+#[test]
+fn an_unread_subquery_is_not_planned() {
+    for sql in [
+        // Derived tables, WITH queries and set operations pass a column on by position.
+        "SELECT k1 FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1) q",
+        "SELECT k1 FROM (SELECT k1, (SELECT k2 FROM t2 WHERE t2.k1 = t1.k1) AS s FROM t1) q",
+        "SELECT count(*) FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1) q",
+        "SELECT a FROM (SELECT a, b FROM (SELECT k1, (SELECT k2 FROM t2) FROM t1) q(a, b)) r",
+        "SELECT k1 FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1 UNION ALL SELECT k1, k2 FROM t1) q",
+        "SELECT k1 FROM (SELECT k1, k2 AS s FROM t1 UNION ALL CORRESPONDING SELECT (SELECT k2 FROM t2) AS s, k1 FROM t1) q",
+        // A column that only one side names takes no part in the operation.
+        "SELECT k1 FROM (SELECT k1, k2 FROM t1 UNION CORRESPONDING SELECT (SELECT k2 FROM t2) AS s, k1 FROM t1) q",
+        "WITH q AS (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1) SELECT a.k1 FROM q a JOIN q b ON a.k1 = b.k1",
+        "WITH q AS (SELECT (SELECT k2 FROM t2) AS s) SELECT k1 FROM t1",
+        "SELECT q.k1 FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1) q CROSS JOIN LATERAL (SELECT q.s AS x) l",
+        // Only an unread column reads the result.
+        "SELECT k1 FROM (SELECT k1, row_number() OVER (ORDER BY s) AS n FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1) q) r",
+        "SELECT k1 FROM (SELECT k1, max((SELECT k2 FROM t2)) AS m FROM t1 GROUP BY k1) q",
+        "SELECT k1 FROM (SELECT k1, (SELECT max((SELECT k2 FROM t2)) FROM t1) AS s FROM t1) q",
+        "SELECT k1 FROM t1 WHERE EXISTS (SELECT (SELECT k2 FROM t2) FROM t1 x)",
+        // Every kind of subquery.
+        "SELECT k1 FROM (SELECT k1, EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k1) AS e FROM t1) q",
+        "SELECT k1 FROM (SELECT k1, k2 IN (SELECT k2 FROM t2) AS m FROM t1) q",
+        "SELECT k1 FROM (SELECT k1, k2 NOT IN (SELECT k2 FROM t2 WHERE t2.k1 = t1.k1) AS m FROM t1) q",
+        "SELECT k1 FROM (SELECT k1, k2 > ALL (SELECT k2 FROM t2) AS m FROM t1) q",
+        "SELECT k1 FROM (SELECT k1, (SELECT ROW(k1, k2) FROM t2) AS s FROM t1) q",
+        "SELECT k1 FROM (SELECT k1, (SELECT k1, k2 FROM t2) AS s FROM t1) q",
+        "SELECT k1 FROM (SELECT k1, CASE k2 WHEN (SELECT max(k1) FROM t2) THEN 1 WHEN (SELECT min(k1) FROM t2) THEN 2 END AS c FROM t1) q",
+        // The first membership test also computes the operand of the CASE.
+        "SELECT k1 FROM (SELECT k1, CASE k2 WHEN IN (SELECT k1 FROM t2) THEN 1 WHEN IN (SELECT k2 FROM t2) THEN 2 END AS c FROM t1) q",
+    ] {
+        let plan = plan_subqueries(sql, &Default::default());
+        assert!(!plans_subquery(&plan), "{sql}");
+        assert_projections_are_bound(sql, &plan);
+    }
+}
+
+#[test]
+fn a_read_subquery_is_planned_at_every_consumer() {
+    let derived = "(SELECT k1, (SELECT k2 FROM t2) AS s FROM t1) q";
+    for sql in [
+        format!("SELECT s FROM {derived}"),
+        format!("SELECT k1 FROM {derived} WHERE s > 1"),
+        format!("SELECT x.k1 FROM t1 x JOIN {derived} ON x.k1 = q.s"),
+        format!("SELECT k1 FROM {derived} ORDER BY s"),
+        format!("SELECT count(*) FROM {derived} GROUP BY s"),
+        format!("SELECT n FROM (SELECT s, count(*) AS n FROM {derived} GROUP BY ROLLUP (s)) r"),
+        format!("SELECT k1 FROM (SELECT k1, max(s) AS m FROM {derived} GROUP BY k1) r WHERE m > 1"),
+        "SELECT n FROM (SELECT (SELECT k2 FROM t2) AS s, count(*) AS n FROM t1 GROUP BY 1) q".into(),
+        "SELECT k1 FROM t1 GROUP BY k1 HAVING k1 > (SELECT k2 FROM t2)".into(),
+        "SELECT t1.k2 FROM t1 JOIN (SELECT (SELECT k2 FROM t2) AS k1) q USING (k1)".into(),
+        "SELECT k1 FROM (SELECT k1, x FROM t1 CROSS JOIN UNNEST(ARRAY[(SELECT k2 FROM t2)]) AS u(x)) q".into(),
+        "SELECT m FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1) MATCH_RECOGNIZE (PARTITION BY s ORDER BY k1 MEASURES LAST(A.k1) AS m PATTERN (A) DEFINE A AS true)".into(),
+        "SELECT m FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1) MATCH_RECOGNIZE (ORDER BY k1 MEASURES LAST(A.k1) AS m PATTERN (A) DEFINE A AS A.s > 1)".into(),
+        // Both sides of a comparison are read.
+        format!("SELECT k1 FROM {derived} WHERE s IN (SELECT k1 FROM t1)"),
+        format!("SELECT k1 FROM {derived} WHERE s > ALL (SELECT k1 FROM t1)"),
+        "SELECT k1 FROM t1 WHERE k1 IN (SELECT (SELECT k2 FROM t2) FROM t1 x)".into(),
+        "SELECT k1 FROM t1 WHERE EXISTS (SELECT 1 FROM t1 x WHERE x.k1 = (SELECT k2 FROM t2))".into(),
+        // These compare or count whole rows.
+        "SELECT k1 FROM (SELECT DISTINCT k1, (SELECT k2 FROM t2) AS s FROM t1) q".into(),
+        "SELECT k1 FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1 UNION SELECT k1, k2 FROM t1) q".into(),
+        "SELECT k1 FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1 INTERSECT SELECT k1, k2 FROM t1) q".into(),
+        "SELECT k1 FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1 INTERSECT ALL SELECT k1, k2 FROM t1) q".into(),
+        "SELECT k1 FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1 EXCEPT SELECT k1, k2 FROM t1) q".into(),
+        "SELECT k1 FROM (SELECT k1, k2 FROM t1 EXCEPT ALL SELECT k1, (SELECT k2 FROM t2) FROM t1) q".into(),
+        "WITH RECURSIVE r(n, s) AS (SELECT k1, (SELECT k2 FROM t2) FROM t1 UNION ALL SELECT n, s FROM r WHERE n < 0) SELECT n FROM r".into(),
+        "SELECT s FROM (SELECT k1, k2 AS s FROM t1 UNION ALL CORRESPONDING SELECT (SELECT k2 FROM t2) AS s, k1 FROM t1) q".into(),
+        "SELECT k1 FROM (SELECT k1, k2 AS s FROM t1 UNION CORRESPONDING SELECT (SELECT k2 FROM t2) AS s, k1 FROM t1) q".into(),
+        // One reference of a WITH query reads the column.
+        "WITH q AS (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1) SELECT a.k1, b.s FROM q a JOIN q b ON a.k1 = b.k1".into(),
+        "WITH q AS (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1), r AS (SELECT k1, s FROM q) SELECT s FROM r".into(),
+        format!("SELECT q.k1 FROM {derived} CROSS JOIN LATERAL (SELECT q.s AS x WHERE q.s > 0) l"),
+        format!("SELECT l.x FROM {derived} CROSS JOIN LATERAL (WITH w AS (SELECT q.s AS x) SELECT x FROM w) l"),
+        // An order that selects rows reads its keys.
+        "SELECT k1 FROM (SELECT k1 FROM t1 ORDER BY (SELECT k2 FROM t2) LIMIT 1) q".into(),
+        "SELECT k1 FROM (SELECT (SELECT k2 FROM t2) AS s, k1 FROM t1 ORDER BY 1 LIMIT 1) q".into(),
+        "SELECT k1 FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1 ORDER BY (SELECT max(x.k1) FROM t1 x WHERE x.k2 = s) LIMIT 1) q".into(),
+        "SELECT k1 FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1 ORDER BY s IN (SELECT x.k1 FROM t1 x) LIMIT 1) q".into(),
+    ] {
+        let plan = plan_subqueries(&sql, &Default::default());
+        assert!(plans_subquery(&plan), "{sql}");
+    }
+}
+
+#[test]
+fn a_skipped_order_reads_its_subquery_only_when_it_is_kept() {
+    for sql in [
+        "SELECT k1 FROM (SELECT k1 FROM t1 ORDER BY (SELECT k2 FROM t2)) q",
+        "SELECT k1 FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1 ORDER BY s) q",
+        "SELECT k1 FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1 ORDER BY 2) q",
+    ] {
+        let skipped = plan_subqueries(sql, &Default::default());
+        assert!(!plans_subquery(&skipped), "{sql}");
+        let kept = plan_subqueries(sql, &kept_query_orders());
+        assert!(plans_subquery(&kept), "{sql}");
+    }
+}

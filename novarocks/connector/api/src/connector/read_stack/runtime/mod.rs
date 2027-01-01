@@ -1338,16 +1338,11 @@ pub trait ConnectorSplitSource: Send {
         super::SplitSourceProfile::default()
     }
 
-    /// A connector may ask the coordinator to wait briefly for an initial
-    /// dynamic-filter snapshot before it expands its first file.  The
-    /// coordinator owns the actual cap and fairness policy; zero means this
-    /// source must start immediately.
-    fn initial_dynamic_filter_wait_request(&self) -> std::time::Duration {
-        std::time::Duration::ZERO
-    }
-    /// Applied only when the coordinator has no explicit override.
-    fn default_initial_wait_cap(&self) -> Option<std::time::Duration> {
-        Some(std::time::Duration::from_secs(1))
+    /// Which of the requested columns this source can prune by, and how long
+    /// its first batch may wait for them. The coordinator delivers no other
+    /// column's filter, and answering must not read any data.
+    fn dynamic_filter_targets(&self) -> super::DynamicFilterTargets<ConnectorReadColumnHandle> {
+        super::DynamicFilterTargets::none()
     }
 
     fn next_batch(

@@ -17,8 +17,8 @@
 
 //! Runtime-filter consumers of a compiled LocalProgram node.
 //!
-//! The shared consumer state owns bindings, subscriptions, the gate and row
-//! masks independently of compiled key evaluation.
+//! The shared consumer state owns bindings, subscriptions and row masks
+//! independently of compiled key evaluation.
 //! Each binding's key is the node's `RuntimeFilter { binding }` root, and every
 //! driver evaluates it through its own `CompiledExpressionInstance`. The root
 //! reads exactly its frozen input port, so a chunk is filtered as it arrives:
@@ -101,7 +101,7 @@ impl CompiledRuntimeFilterConsumers {
         })
     }
 
-    /// The original membership gate/state is retained; only this direct
+    /// The shared membership state is retained; only this direct
     /// ordered-scan route uses controlled row matching and source custody.
     pub(crate) fn driver_keys_controlled(
         &self,

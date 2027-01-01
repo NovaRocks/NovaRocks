@@ -462,7 +462,6 @@ async fn run_original(scenario: Scenario) {
         original.bootstrap.process.clone(),
         original.bootstrap.fixture.dispatcher.executor(),
         novarocks_attempt::config::TaskUpdateRetryPolicy::default(),
-        Some(Duration::from_millis(1)),
         Default::default(),
         Arc::new(CoordinatorLifecycleDiagnostics::default()),
         original.bootstrap.clock.clone(),

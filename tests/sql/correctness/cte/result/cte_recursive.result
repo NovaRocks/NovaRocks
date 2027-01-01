@@ -186,3 +186,9 @@ n
 -- query 19
 -- types	integer
 n
+
+-- query 27
+-- types	integer	integer
+a	b
+1	2
+4	3

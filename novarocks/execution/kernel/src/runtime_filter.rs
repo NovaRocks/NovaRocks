@@ -404,23 +404,6 @@ impl RuntimeFilterContribution {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterLateApplyGranularity {
-    Row,
-    Batch,
-    RowGroup,
-    Split,
-    File,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ConsumerActivation {
-    BlockingSnapshot,
-    NonBlockingLive {
-        late_apply: RuntimeFilterLateApplyGranularity,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeFilterContractViolationKind {
     MissingSession,
     UnauthorizedBinding,
@@ -594,77 +577,26 @@ impl RuntimeFilterProducerContract {
     }
 }
 
+/// One consumer binding. Its contract decides how it consumes: a membership
+/// binding applies the one complete set, an ordered binding each tighter
+/// bound. Both apply from the next batch and never hold input back.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimeFilterConsumerContract {
     binding_id: RuntimeFilterBindingId,
     channel_id: RuntimeFilterChannelId,
-    activation: ConsumerActivation,
     contract: RuntimeFilterExecutionContract,
 }
 impl RuntimeFilterConsumerContract {
-    pub fn membership_blocking(
+    pub const fn new(
         binding_id: RuntimeFilterBindingId,
         channel_id: RuntimeFilterChannelId,
         contract: RuntimeFilterExecutionContract,
-    ) -> Result<Self, RuntimeFilterContractViolation> {
-        Self::for_activation(
+    ) -> Self {
+        Self {
             binding_id,
             channel_id,
-            ConsumerActivation::BlockingSnapshot,
             contract,
-            RuntimeFilterProducerKind::Membership,
-        )
-    }
-
-    pub fn membership_live(
-        binding_id: RuntimeFilterBindingId,
-        channel_id: RuntimeFilterChannelId,
-        late_apply: RuntimeFilterLateApplyGranularity,
-        contract: RuntimeFilterExecutionContract,
-    ) -> Result<Self, RuntimeFilterContractViolation> {
-        Self::for_activation(
-            binding_id,
-            channel_id,
-            ConsumerActivation::NonBlockingLive { late_apply },
-            contract,
-            RuntimeFilterProducerKind::Membership,
-        )
-    }
-
-    pub fn ordered_live(
-        binding_id: RuntimeFilterBindingId,
-        channel_id: RuntimeFilterChannelId,
-        late_apply: RuntimeFilterLateApplyGranularity,
-        contract: RuntimeFilterExecutionContract,
-    ) -> Result<Self, RuntimeFilterContractViolation> {
-        Self::for_activation(
-            binding_id,
-            channel_id,
-            ConsumerActivation::NonBlockingLive { late_apply },
-            contract,
-            RuntimeFilterProducerKind::OrderedBound,
-        )
-    }
-
-    fn for_activation(
-        binding_id: RuntimeFilterBindingId,
-        channel_id: RuntimeFilterChannelId,
-        activation: ConsumerActivation,
-        contract: RuntimeFilterExecutionContract,
-        producer: RuntimeFilterProducerKind,
-    ) -> Result<Self, RuntimeFilterContractViolation> {
-        if contract.producer_kind() != producer {
-            return Err(RuntimeFilterContractViolation::new(
-                RuntimeFilterContractViolationKind::RoleMismatch,
-                "runtime-filter consumer role does not match its execution contract",
-            ));
         }
-        Ok(Self {
-            binding_id,
-            channel_id,
-            activation,
-            contract,
-        })
     }
 
     pub const fn binding_id(&self) -> RuntimeFilterBindingId {
@@ -672,9 +604,6 @@ impl RuntimeFilterConsumerContract {
     }
     pub const fn channel_id(&self) -> RuntimeFilterChannelId {
         self.channel_id
-    }
-    pub const fn activation(&self) -> ConsumerActivation {
-        self.activation
     }
     pub const fn contract(&self) -> &RuntimeFilterExecutionContract {
         &self.contract
@@ -728,11 +657,6 @@ pub enum UnavailableReason {
     ProducerFailed,
     MaterializationFailed,
     RouteUnavailable,
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ArtifactUnsupportedReason {
-    RangeDeferred,
-    NoAcceptedRepresentation,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LiveTerminal {
@@ -812,14 +736,6 @@ impl RuntimeFilterSnapshot {
     }
 }
 
-#[derive(Clone)]
-pub enum SnapshotAcquireOutcome {
-    Published(Arc<RuntimeFilterSnapshot>),
-    Unsupported(ArtifactUnsupportedReason),
-    Unavailable(UnavailableReason),
-    Cancelled,
-    TimedOut,
-}
 pub enum LivePollOutcome {
     Updated {
         snapshot: Arc<RuntimeFilterSnapshot>,
@@ -831,33 +747,15 @@ pub enum LivePollOutcome {
     },
 }
 
-/// A consumer's subscription to one snapshot that its input waits for.
-///
-/// Nothing here blocks: the consumer's gate asks for the outcome, parks on
-/// the outcome observable while it is pending, and decides itself when it
-/// stops waiting.
-pub trait BlockingSnapshotSubscription: Send + Sync {
-    /// The published outcome, or `None` while the snapshot is still pending.
-    /// Never `TimedOut`: only the consumer decides that it stopped waiting.
-    fn try_outcome(&self) -> Option<SnapshotAcquireOutcome>;
-    /// Notified once when the outcome is published. Its identity is stable
-    /// for the subscription's lifetime.
-    fn outcome_observable(&self) -> Arc<crate::runtime::observable::Observable>;
-    /// Records the outcome the consumer finally acted on: the published one,
-    /// or `TimedOut` when its wait ended first. Only the first record counts.
-    fn record_consumer_outcome(&self, outcome: &SnapshotAcquireOutcome);
-    fn snapshot(&self) -> Option<Arc<RuntimeFilterSnapshot>>;
-}
-pub trait NonBlockingLiveSubscription: Send + Sync {
+/// A consumer's view of what its channel published. Nothing here blocks or
+/// wakes: a consumer polls it before each batch it filters.
+pub trait RuntimeFilterSubscription: Send + Sync {
     fn snapshot(&self) -> Option<Arc<RuntimeFilterSnapshot>>;
     fn poll_after(&self, observed: Option<LogicalVersion>) -> LivePollOutcome;
 }
 /// Holds the exact subscription state and any charged snapshot retained by it.
 /// Publication, cancellation, and terminal outcomes use their explicit paths.
-pub enum RuntimeFilterSubscriptionPin {
-    Blocking(Arc<dyn BlockingSnapshotSubscription>),
-    Live(Arc<dyn NonBlockingLiveSubscription>),
-}
+pub type SharedRuntimeFilterSubscription = Arc<dyn RuntimeFilterSubscription>;
 
 pub trait RuntimeFilterProducer: Send + Sync {
     /// Only ordinary Join bindings own a complete partition domain.
@@ -936,7 +834,7 @@ pub trait RuntimeFilterSession: Send + Sync {
         &self,
         request: RuntimeFilterSubscriptionRequest,
     ) -> Result<
-        RuntimeFilterBindOutcome<RuntimeFilterSubscriptionPin>,
+        RuntimeFilterBindOutcome<SharedRuntimeFilterSubscription>,
         RuntimeFilterContractViolation,
     >;
 }
@@ -1064,7 +962,7 @@ mod tests {
             &self,
             request: RuntimeFilterSubscriptionRequest,
         ) -> Result<
-            RuntimeFilterBindOutcome<RuntimeFilterSubscriptionPin>,
+            RuntimeFilterBindOutcome<SharedRuntimeFilterSubscription>,
             RuntimeFilterContractViolation,
         > {
             if request.contract().binding_id().get() == 99 {
@@ -1172,12 +1070,11 @@ mod tests {
                     ),
                 ).is_ok()
         ));
-        let consumer = RuntimeFilterConsumerContract::membership_blocking(
+        let consumer = RuntimeFilterConsumerContract::new(
             RuntimeFilterBindingId::new(99),
             RuntimeFilterChannelId::new(2),
             membership(),
-        )
-        .unwrap();
+        );
         assert!(matches!(
             session.subscribe(RuntimeFilterSubscriptionRequest::new(consumer)),
             Ok(RuntimeFilterBindOutcome::Unavailable(

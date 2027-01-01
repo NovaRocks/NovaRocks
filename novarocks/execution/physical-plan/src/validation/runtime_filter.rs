@@ -24,7 +24,7 @@ use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 
 pub(crate) mod required_scope;
 
-use crate::{Fragment, FragmentId, NodeId, NodeKind, PhysicalPlan, RuntimeFilterEndpoint, ValueId};
+use crate::{Fragment, FragmentId, NodeId, NodeKind, PhysicalPlan, RuntimeFilterEndpoint};
 
 pub(crate) fn validate_runtime_filters(
     plan: &PhysicalPlan,
@@ -123,7 +123,7 @@ pub(crate) fn validate_runtime_filters(
             if let Some(fragment) = plan.fragments().get(&consumer.endpoint.fragment) {
                 validate_runtime_filter_consumer_semantics(
                     fragment,
-                    Some((&filter.producer.endpoint, filter.producer.target)),
+                    Some(filter.producer.target),
                     &filter.domain,
                     consumer,
                     &mut indexes,
@@ -147,7 +147,7 @@ pub(crate) fn validate_runtime_filters(
     work.flush()
 }
 
-/// Check the actual frozen activations and CTE delivery modes using the same
+/// Check the actual required waits and CTE delivery modes using the same
 /// dependency author as planning. An active cycle rejects the frozen plan.
 pub(crate) fn validate_runtime_filter_wait_graph_in(
     plan: &PhysicalPlan,
@@ -169,7 +169,7 @@ pub(crate) fn validate_runtime_filter_wait_graph_in(
             if cycles.filter {
                 errors.push(ValidationError::new(
                     "runtime_filters",
-                    "blocking runtime-filter waits form a cycle with physical execution dependencies",
+                    "required runtime-filter waits form a cycle with physical execution dependencies",
                 ));
             }
             if cycles.data {
@@ -322,17 +322,6 @@ pub(crate) fn validate_runtime_filter_matrix(
                 "runtime filter consumer capabilities differ from its domain",
             ));
         }
-        if matches!(filter.domain, crate::RuntimeFilterDomain::Ordered { .. })
-            && !matches!(
-                consumer.activation,
-                crate::RuntimeFilterConsumerActivation::NonBlockingLive { .. }
-            )
-        {
-            errors.push(ValidationError::new(
-                path,
-                "ordered-bound runtime-filter consumer requires non-blocking live-update activation",
-            ));
-        }
     }
 }
 
@@ -436,35 +425,6 @@ pub(crate) fn validate_apply_point_in_fragment(
                 "runtime filter apply point is invalid for its node",
             )),
         }
-    }
-}
-
-/// The direct value one side of a hash-join equality key reads.
-fn join_key_value(
-    fragment: &Fragment,
-    join: NodeId,
-    key_ordinal: u32,
-    side: crate::JoinSide,
-) -> Option<ValueId> {
-    let NodeKind::HashJoin { condition, .. } = &fragment.nodes().get(&join)?.kind else {
-        return None;
-    };
-    let key = condition.keys().get(usize::try_from(key_ordinal).ok()?)?;
-    crate::expression_value(
-        fragment,
-        join,
-        match side {
-            crate::JoinSide::Left => key.left,
-            crate::JoinSide::Right => key.right,
-        },
-    )
-}
-
-/// The build side of the hash join at `join`.
-fn join_build_side(fragment: &Fragment, join: NodeId) -> Option<crate::JoinSide> {
-    match &fragment.nodes().get(&join)?.kind {
-        NodeKind::HashJoin { build_side, .. } => Some(*build_side),
-        _ => None,
     }
 }
 
@@ -703,64 +663,23 @@ pub(crate) fn validate_runtime_filter_producer_target(
 
 pub(crate) fn validate_runtime_filter_consumer_semantics(
     fragment: &Fragment,
-    producer: Option<(&RuntimeFilterEndpoint, crate::RuntimeFilterProducerTarget)>,
+    producer: Option<crate::RuntimeFilterProducerTarget>,
     domain: &crate::RuntimeFilterDomain,
     consumer: &crate::RuntimeFilterConsumer,
     indexes: &mut RuntimeFilterIndexes,
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    if let crate::RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete { late_apply }
-    | crate::RuntimeFilterConsumerActivation::NonBlockingLive { late_apply } =
-        consumer.activation
-    {
-        // What a filter can be applied at follows from what it decides, not
-        // from where it is applied. A membership set decides which rows
-        // survive, so it is applied to the rows as they come, a batch at a
-        // time, by the scan reading them just as by the join probing them. An
-        // ordered bound decides what is worth reading at all, so at a scan it
-        // reaches the units a connector reads in.
-        let supported = match domain {
-            crate::RuntimeFilterDomain::Membership { .. } => matches!(
-                late_apply,
-                crate::LateApplyGranularity::Row | crate::LateApplyGranularity::Batch
-            ),
-            crate::RuntimeFilterDomain::Ordered { .. } => match consumer.target {
-                crate::RuntimeFilterConsumerTarget::RequiredScopeScan => false,
-                crate::RuntimeFilterConsumerTarget::JoinProbeKey => matches!(
-                    late_apply,
-                    crate::LateApplyGranularity::Row | crate::LateApplyGranularity::Batch
-                ),
-                crate::RuntimeFilterConsumerTarget::ScanField
-                | crate::RuntimeFilterConsumerTarget::AggregateTopNScan
-                | crate::RuntimeFilterConsumerTarget::ContentDemandScan => matches!(
-                    late_apply,
-                    crate::LateApplyGranularity::Batch
-                        | crate::LateApplyGranularity::RowGroup
-                        | crate::LateApplyGranularity::Split
-                        | crate::LateApplyGranularity::File
-                ),
-            },
-        };
-        if !supported {
-            errors.push(ValidationError::new(
-                path,
-                "runtime filter late-apply granularity is unsupported at its consumer target",
-            ));
-        }
-    }
-
     // A fragment sees only its own endpoints, so a scan there may have no
-    // visible producer. A join probe always shares its producer's join.
+    // visible producer.
     let producer_matches = match producer {
-        Some((_, target)) => matches!(
+        Some(target) => matches!(
             (&consumer.target, target),
             (
                 crate::RuntimeFilterConsumerTarget::RequiredScopeScan,
                 crate::RuntimeFilterProducerTarget::JoinBuildPresence
             ) | (
-                crate::RuntimeFilterConsumerTarget::JoinProbeKey
-                    | crate::RuntimeFilterConsumerTarget::ScanField,
+                crate::RuntimeFilterConsumerTarget::ScanField,
                 crate::RuntimeFilterProducerTarget::JoinBuildKey { .. }
             ) | (
                 crate::RuntimeFilterConsumerTarget::AggregateTopNScan,
@@ -787,23 +706,6 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
                         )
                     })
         }
-        crate::RuntimeFilterConsumerTarget::JoinProbeKey => match producer {
-            Some((endpoint, crate::RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal }))
-                if endpoint.fragment == consumer.endpoint.fragment
-                    && endpoint.node == consumer.endpoint.node =>
-            {
-                join_build_side(fragment, consumer.endpoint.node).is_some_and(|build_side| {
-                    let probe_side = build_side.opposite();
-                    consumer.apply_point
-                        == (crate::RuntimeFilterApplyPoint::NodeInput {
-                            input_ordinal: probe_side.input_ordinal(),
-                        })
-                        && join_key_value(fragment, consumer.endpoint.node, key_ordinal, probe_side)
-                            .is_some_and(|value| consumer.endpoint.values.as_ref() == [value])
-                })
-            }
-            _ => false,
-        },
         crate::RuntimeFilterConsumerTarget::ScanField
         | crate::RuntimeFilterConsumerTarget::AggregateTopNScan
         | crate::RuntimeFilterConsumerTarget::ContentDemandScan => {
@@ -837,8 +739,7 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
             crate::RuntimeFilterConsumerTarget::ContentDemandScan => {
                 "runtime filter content demand consumer must name the corresponding target scan field"
             }
-            crate::RuntimeFilterConsumerTarget::JoinProbeKey
-            | crate::RuntimeFilterConsumerTarget::ScanField => {
+            crate::RuntimeFilterConsumerTarget::ScanField => {
                 "runtime filter consumer does not match its producer's join key"
             }
         };

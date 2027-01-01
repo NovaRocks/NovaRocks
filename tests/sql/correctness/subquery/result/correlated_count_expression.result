@@ -47,3 +47,38 @@ k	a	n
 1	["1"]	0
 1	NULL	0
 2	["2"]	1
+
+-- query 10
+-- types	integer	bigint	double	bigint	integer
+id	n	average	inner_reads_outer	first_v
+1	2	1.5	2	2
+2	0	NULL	0	NULL
+3	0	NULL	0	NULL
+
+-- query 11
+-- types	integer	bigint	integer
+id	n	below
+1	4	NULL
+2	1	2
+3	0	2
+
+-- query 12
+-- types	integer	boolean	boolean
+id	found	present
+1	true	true
+2	true	true
+3	NULL	false
+
+-- query 13
+-- types	integer	bigint
+id	n
+1	4
+2	NULL
+3	NULL
+
+-- query 14
+-- types	integer	bigint	boolean	bigint
+id	n	present	next_n
+1	2	true	0
+2	0	true	0
+3	0	false	NULL

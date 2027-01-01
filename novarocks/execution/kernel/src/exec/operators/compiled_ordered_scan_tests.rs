@@ -117,7 +117,7 @@ pub(in crate::exec::operators) struct Cursor {
     pub(in crate::exec::operators) script: Mutex<VecDeque<rf::LivePollOutcome>>,
     pub(in crate::exec::operators) observed: Mutex<Vec<Option<rf::LogicalVersion>>>,
 }
-impl rf::NonBlockingLiveSubscription for Cursor {
+impl rf::RuntimeFilterSubscription for Cursor {
     fn snapshot(&self) -> Option<Arc<rf::RuntimeFilterSnapshot>> {
         panic!("the live driver must poll its explicit cursor")
     }
@@ -130,27 +130,11 @@ impl rf::NonBlockingLiveSubscription for Cursor {
             .expect("missing explicit live outcome")
     }
 }
-pub(in crate::exec::operators) struct Blocking;
-impl rf::BlockingSnapshotSubscription for Blocking {
-    fn try_outcome(&self) -> Option<rf::SnapshotAcquireOutcome> {
-        panic!("invalid subscription must not be queried")
-    }
-    fn outcome_observable(&self) -> Arc<crate::runtime::observable::Observable> {
-        panic!("invalid subscription must not be observed")
-    }
-    fn record_consumer_outcome(&self, _: &rf::SnapshotAcquireOutcome) {
-        panic!("invalid subscription must not be used")
-    }
-    fn snapshot(&self) -> Option<Arc<rf::RuntimeFilterSnapshot>> {
-        panic!("invalid subscription must not be queried")
-    }
-}
 #[derive(Clone, Copy)]
 pub(in crate::exec::operators) enum Bind {
     Live,
     Unavailable,
     Closed,
-    Blocking,
 }
 pub(in crate::exec::operators) struct ScanSession {
     pub(in crate::exec::operators) expected: rf::RuntimeFilterConsumerContract,
@@ -172,7 +156,7 @@ impl rf::RuntimeFilterSession for ScanSession {
         &self,
         request: rf::RuntimeFilterSubscriptionRequest,
     ) -> Result<
-        rf::RuntimeFilterBindOutcome<rf::RuntimeFilterSubscriptionPin>,
+        rf::RuntimeFilterBindOutcome<rf::SharedRuntimeFilterSubscription>,
         rf::RuntimeFilterContractViolation,
     > {
         assert_eq!(
@@ -182,18 +166,13 @@ impl rf::RuntimeFilterSession for ScanSession {
         );
         self.requests.lock().unwrap().push(request);
         match self.mode {
-            Bind::Live => Ok(rf::RuntimeFilterBindOutcome::Bound(
-                rf::RuntimeFilterSubscriptionPin::Live(self.cursor.clone()),
-            )),
+            Bind::Live => Ok(rf::RuntimeFilterBindOutcome::Bound(self.cursor.clone())),
             Bind::Unavailable => Ok(rf::RuntimeFilterBindOutcome::Unavailable(
                 rf::UnavailableReason::ResourceLimit,
             )),
             Bind::Closed => Err(rf::RuntimeFilterContractViolation::new(
                 rf::RuntimeFilterContractViolationKind::SessionClosed,
                 "fixture session is closed",
-            )),
-            Bind::Blocking => Ok(rf::RuntimeFilterBindOutcome::Bound(
-                rf::RuntimeFilterSubscriptionPin::Blocking(Arc::new(Blocking)),
             )),
         }
     }
@@ -269,13 +248,11 @@ impl Consumer {
             ordered.next().is_none(),
             "exactly one original ordered binding"
         );
-        let expected = rf::RuntimeFilterConsumerContract::ordered_live(
+        let expected = rf::RuntimeFilterConsumerContract::new(
             rf::RuntimeFilterBindingId::new(spec.binding_id()),
             rf::RuntimeFilterChannelId::new(spec.channel_id()),
-            rf::RuntimeFilterLateApplyGranularity::Batch,
             producer.expected.contract().clone(),
-        )
-        .unwrap();
+        );
         drop(producer);
         let session = Arc::new(ScanSession {
             expected,
@@ -526,23 +503,7 @@ fn compiled_ordered_scan_terminal_without_artifact_unavailable_and_closed_pass_t
 }
 
 #[test]
-fn compiled_ordered_scan_refuses_invalid_subscription_binding_and_digest_with_first_cause() {
-    let mut c = Consumer::new(Bind::Blocking);
-    let error = c.evaluator.bind(&c.state).unwrap_err();
-    contract_error(
-        &error,
-        "compiled ordered Scan received a non-live subscription",
-    );
-    c.state
-        .error_state()
-        .set_error(KernelFailure::DeadlineExceeded);
-    assert_eq!(
-        c.evaluator.bind(&c.state).unwrap_err().cause(),
-        error.cause()
-    );
-    assert_eq!(c.apply().unwrap_err().cause(), error.cause());
-    assert!(c.effects.0.lock().unwrap().is_empty());
-    c.finish();
+fn compiled_ordered_scan_refuses_invalid_snapshot_binding_and_digest_with_first_cause() {
     for wrong_binding in [true, false] {
         let mut c = Consumer::new(Bind::Live);
         let query = LiteralQuery::new();

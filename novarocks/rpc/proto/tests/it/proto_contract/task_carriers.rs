@@ -114,8 +114,6 @@ fn query_options() -> novarocks::QueryOptions {
         task_concurrency: Some(8),
         max_drivers_per_task: Some(3),
         query_memory_limit_per_node_bytes: Some(512 << 20),
-        runtime_filter_scan_wait_time_ms: Some(1500),
-        runtime_filter_wait_timeout_ms: Some(3000),
         runtime_profile_report_interval: 7,
         enable_join_runtime_bitset_filter: Some(true),
         global_runtime_filter_build_max_size: 1 << 20,
@@ -141,7 +139,7 @@ fn query_options_runtime_consumed_fields_use_tags() {
 
     assert_eq!(
         fields,
-        [3, 7, 8, 23, 24, 25, 26, 30, 31, 33, 34],
+        [3, 23, 24, 25, 26, 30, 31, 33, 34],
         "QueryOptions must preserve the RPC tags and skip retired fields"
     );
     let pool = prost_reflect::DescriptorPool::decode(novarocks_proto::FILE_DESCRIPTOR_SET).unwrap();

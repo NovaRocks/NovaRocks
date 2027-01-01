@@ -19,6 +19,7 @@
 
 pub(super) mod node;
 mod query;
+mod scans;
 mod stage;
 mod task;
 

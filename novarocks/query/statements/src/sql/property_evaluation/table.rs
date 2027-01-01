@@ -32,7 +32,7 @@ use crate::{
     api::CatalogTablePropertyBinding,
     session_error::QueryServiceError,
     sql::{
-        dml_admission::DmlAdmissionError, lower_command_literal, lower_object_name, lower_sql_type,
+        dml_admission::DmlAdmissionError, lower_default_literal, lower_object_name, lower_sql_type,
         validate_bounded_varchar_default,
     },
 };
@@ -213,10 +213,7 @@ fn lower_table_column(
         None => None,
         Some(Expr::Literal(literal)) => {
             validate_bounded_varchar_default(source, literal, &data_type, control)?;
-            Some(
-                lower_command_literal(literal)
-                    .map_err(|message| unsupported(source, literal.span, message))?,
-            )
+            Some(lower_default_literal(source, literal)?)
         }
         Some(_) => {
             return Err(invariant(

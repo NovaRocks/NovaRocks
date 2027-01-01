@@ -41,7 +41,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use crate::connector_scan_filter::ConnectorScanLiveDynamicFilterFactory;
 use crate::connector_scan_source::ConnectorScanSource;
 use crate::{ConnectorReadDescriptor, ConnectorScanRuntime};
 use novarocks_connector_api::ConnectorReadProgramRecipe;
@@ -57,10 +56,6 @@ use novarocks_execution::exec::chunk::ChunkSchema;
 use novarocks_execution::exec::node::scan::ScanSource;
 use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution::runtime::task::scan::CompiledScanSources;
-use novarocks_execution::runtime_filter::{
-    RuntimeFilterConsumerContract, RuntimeFilterContractViolation,
-    RuntimeFilterContractViolationKind, RuntimeFilterSessionRef,
-};
 use novarocks_local_program::{FilterConsumerAtExpr, LocalProgram, ProgramNodeKind, StaticLayout};
 use novarocks_resource_api::stop::StopToken;
 
@@ -495,8 +490,6 @@ pub(crate) fn bind_compiled_scan(
         scan_node,
         layout.slots().to_vec(),
         output_schema,
-        task.runtime.runtime_filter(),
-        Arc::new(NoLiveDynamicFilter),
         #[cfg(novarocks_dev_controls)]
         task.observation_controls
             .as_deref()
@@ -617,25 +610,6 @@ fn complete_all_dynamic_filter(
         .map(|assignment| assignment.column().clone())
         .collect();
     Arc::new(CompleteAllDynamicFilter::new(covered))
-}
-
-/// A compiled scan's connector subscribes to no live runtime filter: its
-/// consumers run in the compiled scan source, which records no connector
-/// consumer contract, so a build request is a contract violation. Connector
-/// pruning keyed by binding identity is a later milestone.
-struct NoLiveDynamicFilter;
-
-impl ConnectorScanLiveDynamicFilterFactory for NoLiveDynamicFilter {
-    fn build(
-        &self,
-        _session: Option<&RuntimeFilterSessionRef>,
-        _contracts: &BTreeMap<u32, RuntimeFilterConsumerContract>,
-    ) -> Result<Arc<ConnectorReadDynamicFilter>, RuntimeFilterContractViolation> {
-        Err(RuntimeFilterContractViolation::new(
-            RuntimeFilterContractViolationKind::ContractMismatch,
-            "a compiled scan subscribes to no live runtime filter",
-        ))
-    }
 }
 
 #[cfg(test)]

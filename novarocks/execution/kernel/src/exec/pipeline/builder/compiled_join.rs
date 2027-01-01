@@ -142,23 +142,6 @@ pub(super) fn build_hash_join(
 ) -> ExecutionResult<PipelineBuildResult> {
     // A refused node, or a refused runtime-filter producer, builds no driver.
     let plan = Arc::new(CompiledHashJoinPlan::try_new(program, id)?);
-    let ProgramNodeKind::Join {
-        runtime_filter_consumers,
-        ..
-    } = program.graph().nodes()[id.index()].kind()
-    else {
-        unreachable!()
-    };
-    let bindings = runtime_filter_consumers
-        .iter()
-        .map(|filter| novarocks_local_program::FilterConsumerAtExpr {
-            expr_id: filter.expr_id,
-            consumer: filter.consumer.clone(),
-        })
-        .collect::<Vec<_>>();
-    let consumers = super::compiled_runtime_filter_consumers(
-        "Join", "join", program, id, &bindings, ctx, error,
-    )?;
     let prompt = prompt
         && !matches!(
             program.graph().nodes()[id.index()].kind(),
@@ -171,12 +154,6 @@ pub(super) fn build_hash_join(
     let probe_build = build_node(program, probe, ctx, error, ordered, prompt)?;
     let build_build = build_node(program, build, ctx, error, ordered, false)?;
     let producers = compiled_join_producers(program, id, &plan, ctx, build_build.pipeline.dop)?;
-    let mut probe_build = probe_build;
-    if let Some(consumers) = consumers {
-        owner.push(&mut probe_build.pipeline, Box::new(
-            crate::exec::operators::runtime_filter::WorkerRuntimeFilterOperatorFactory::new_compiled(owner.id, consumers)
-        ));
-    }
     assemble(
         program,
         id,

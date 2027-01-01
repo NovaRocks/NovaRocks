@@ -130,6 +130,9 @@ fn catalog_file_layout_defaults_distinguish_unset_codec_from_uncompressed() {
     for (value, expected) in [
         ("", Compression::SNAPPY),
         ("uncompressed", Compression::UNCOMPRESSED),
+        // Trino keeps this spelling when a raw property sets the codec.
+        ("none", Compression::UNCOMPRESSED),
+        ("NONE", Compression::UNCOMPRESSED),
         ("snappy", Compression::SNAPPY),
         ("gzip", Compression::GZIP(Default::default())),
         ("zstd", Compression::ZSTD(Default::default())),

@@ -16,7 +16,6 @@
 // under the License.
 
 //! One real immutable owner for the installed approximate percentile aggregate identity.
-//! Original DISTINCT flags are preserved; no new deduplication is introduced.
 
 use super::{
     aggregate_approx_percentile::{ApproxPercentileKernel, validate_contract},

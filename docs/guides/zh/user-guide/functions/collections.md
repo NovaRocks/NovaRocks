@@ -270,7 +270,7 @@ T、E 表示输入的元素类型。返回空数组时类型仍存在。可用 `
 
 `sequence(bigint, bigint) → array(bigint)`、`sequence(bigint, bigint, bigint) → array(bigint)`、`sequence(date, date) → array(date)`、`sequence(date, date, interval day(q) to second(r)) → array(date)`、`sequence(date, date, interval year(q) to month) → array(date)`、`sequence(timestamp(p), timestamp(p), interval day(q) to second(r)) → array(timestamp(max(p,r)))`、`sequence(timestamp(p), timestamp(p), interval year(q) to month) → array(timestamp(p))`
 
-从起点向终点生成，恰好走到终点时包含它。整数和 DATE 默认按方向走一步或一天。显式步长须非零且方向正确。DATE 用整日或年月间隔，时间戳要给间隔。最多 10000 项。
+从起点向终点生成，恰好走到终点时包含它。整数和 DATE 默认按方向走一步或一天。显式步长须非零且方向正确。DATE 用整日或年月间隔，时间戳要给间隔。最多 10000 项。时间戳端点的精度不同时取较大者。起点写成未定型的 NULL 时按精度 3 参与推导，终点写成 NULL 时沿用起点的精度。
 
 `SELECT element_at(sequence(1,6,2),-1)` 得到 `5`。需要直接生成整数行时，使用 [FROM TABLE(sequence(...))](table.md#sequence-表函数)。两种形式的默认步长和长度约束不同。
 

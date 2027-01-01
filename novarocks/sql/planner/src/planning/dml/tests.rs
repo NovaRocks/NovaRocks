@@ -814,6 +814,7 @@ fn statistics_scan_with_type(
         namespace: "db".into(),
         table: "t".into(),
         version_ordinal: 42,
+        schema_id: 3,
         columns: vec![
             novarocks_connector_types::StatisticsScanColumn::try_new(0, "u", value_type).unwrap(),
         ],
@@ -844,6 +845,28 @@ fn statistics_connector_need_preserves_uuid_and_physical_fixed16_identity() {
         assert_eq!(need.columns()[0].engine_type(), &value_type);
         assert_eq!(need.columns()[0].connector_type(), connector_type);
     }
+}
+
+/// A schema change creates no snapshot, so the snapshot alone does not name the
+/// columns the collection selected.
+#[test]
+fn statistics_connector_need_names_the_selected_schema() {
+    use crate::compiler::{ConnectorReadRelationNeed, ConnectorReadVersionNeed};
+    let scan = statistics_scan_with_type(novarocks_scalar_types::FunctionValueType::new(
+        arrow::datatypes::DataType::Int64,
+        true,
+    ));
+    let need = super::statistics_connector_read_need(&scan).unwrap();
+    let ConnectorReadRelationNeed::Data { version, .. } = need.relation() else {
+        panic!("a statistics scan reads table data");
+    };
+    assert_eq!(
+        *version,
+        ConnectorReadVersionNeed::SnapshotInSchema {
+            snapshot_id: 42,
+            schema_id: 3,
+        }
+    );
 }
 
 #[test]
@@ -908,7 +931,10 @@ pub(super) fn statistics_final_context() -> super::DmlFinalPlanContext {
         sql_binding,
         crate::compiler::ConnectorReadRelationNeed::Data {
             relation: novarocks_catalog_types::naming::TableIdentity::new("iceberg", "db", "t"),
-            version: crate::compiler::ConnectorReadVersionNeed::Snapshot(42),
+            version: crate::compiler::ConnectorReadVersionNeed::SnapshotInSchema {
+                snapshot_id: 42,
+                schema_id: 3,
+            },
         },
         Box::from([crate::compiler::ConnectorReadColumnNeed::for_test(
             0,
@@ -1133,6 +1159,7 @@ fn analyze_root_preserves_manifest_order_independent_of_field_ids_and_scan_ordin
         namespace: "db".into(),
         table: "t".into(),
         version_ordinal: 42,
+        schema_id: 3,
         columns,
     };
     let physical = super::build_statistics_connector_physical(
@@ -1193,6 +1220,7 @@ fn analyze_statistics_uses_two_phase_aggregation_directly_at_the_result_sink() {
         namespace: "db".into(),
         table: "t".into(),
         version_ordinal: 42,
+        schema_id: 3,
         columns: vec![
             StatisticsScanColumn::try_new(
                 0,

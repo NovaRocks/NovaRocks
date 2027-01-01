@@ -19,11 +19,14 @@
 //!
 //! Channels and exact endpoint bindings, including the result of checking
 //! optional split feedback waits against the completed physical wait graph.
+//! The same graph decides which scans may wait for the build side of a join.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_physical_plan::wait_graph::{OperatorRef, WaitGraph, WaitGraphError};
+use novarocks_physical_plan::wait_graph::{
+    OperatorRef, SplitPredecessors, WaitGraph, WaitGraphError,
+};
 use novarocks_physical_plan::{
     FragmentId as PhysicalFragmentId, JoinDistribution, NodeId, NodeKind, PhysicalPlan,
     RuntimeFilter, RuntimeFilterId, RuntimeFilterProducerTarget as PhysicalProducerTarget,
@@ -31,19 +34,15 @@ use novarocks_physical_plan::{
 use novarocks_plan_codec::{PhysicalEncodeError, runtime_filter_comparator_digest};
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
+use crate::sql::session::ExecutionPolicy;
 use novarocks_coordination::runtime_filter::facts::*;
-#[cfg(test)]
-#[derive(Clone, Debug)]
-pub enum AttemptRuntimeFilterConsumerTarget {
-    DirectInput { input_ordinal: u32 },
-    SourceBoundary,
-}
 
 /// One plan's runtime filters, as the attempt that deploys them reads them.
 #[derive(Clone, Debug, Default)]
 pub struct AttemptRuntimeFilterFacts {
     channels: Vec<RuntimeFilterChannelFacts>,
     deployment_bindings: Vec<RuntimeFilterDeploymentBindingFacts>,
+    split_predecessors: SplitPredecessors,
 }
 
 impl AttemptRuntimeFilterFacts {
@@ -54,6 +53,7 @@ impl AttemptRuntimeFilterFacts {
     pub fn from_completed(
         plan: &PhysicalPlan,
         bindings: &[novarocks_physical_plan::RuntimeFilterBinding],
+        policy: ExecutionPolicy,
         control: &dyn PureCompileControl,
     ) -> Result<Self, PhysicalEncodeError> {
         let mut channels = Vec::with_capacity(plan.runtime_filters().len());
@@ -97,8 +97,7 @@ impl AttemptRuntimeFilterFacts {
                             })?;
                             Some(&value.ty)
                         }
-                        novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey
-                        | novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan => {
+                        novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan => {
                             None
                         }
                     };
@@ -128,11 +127,17 @@ impl AttemptRuntimeFilterFacts {
                 },
             });
         }
-        seal_split_feedback_waits(plan, &mut deployment_bindings, control)?;
+        let split_predecessors = seal_split_waits(plan, &mut deployment_bindings, policy, control)?;
         Ok(Self {
             channels,
             deployment_bindings,
+            split_predecessors,
         })
+    }
+
+    /// The scans whose splits must be placed before a scan takes any.
+    pub const fn split_predecessors(&self) -> &SplitPredecessors {
+        &self.split_predecessors
     }
 
     pub fn channels(&self) -> &[RuntimeFilterChannelFacts] {
@@ -290,12 +295,6 @@ fn validate_consumer_target(
     };
 
     match &consumer.target {
-        PhysicalConsumerTarget::JoinProbeKey => match consumer.apply_point {
-            PhysicalApplyPoint::NodeInput { .. } => Ok(()),
-            PhysicalApplyPoint::NodeOutput | PhysicalApplyPoint::ScanSource => {
-                Err("a join probe runtime filter applies to a named join input".to_string())
-            }
-        },
         PhysicalConsumerTarget::RequiredScopeScan => {
             if scan_type.is_some() || consumer.apply_point != PhysicalApplyPoint::ScanSource {
                 return Err(
@@ -316,55 +315,12 @@ fn validate_consumer_target(
     }
 }
 
-#[cfg(test)]
-fn consumer_target_facts(
-    consumer: &novarocks_physical_plan::RuntimeFilterConsumer,
-) -> AttemptRuntimeFilterConsumerTarget {
-    use novarocks_physical_plan::{
-        RuntimeFilterApplyPoint as PhysicalApplyPoint,
-        RuntimeFilterConsumerTarget as PhysicalConsumerTarget,
-    };
-
-    match &consumer.target {
-        PhysicalConsumerTarget::JoinProbeKey => match consumer.apply_point {
-            PhysicalApplyPoint::NodeInput { input_ordinal } => {
-                AttemptRuntimeFilterConsumerTarget::DirectInput { input_ordinal }
-            }
-            PhysicalApplyPoint::NodeOutput | PhysicalApplyPoint::ScanSource => {
-                unreachable!("consumer target validation requires a named join input")
-            }
-        },
-        PhysicalConsumerTarget::ScanField
-        | PhysicalConsumerTarget::ContentDemandScan
-        | PhysicalConsumerTarget::AggregateTopNScan
-        | PhysicalConsumerTarget::RequiredScopeScan => {
-            AttemptRuntimeFilterConsumerTarget::SourceBoundary
-        }
-    }
-}
-
 fn completed_consumer_role(
     consumer: &novarocks_physical_plan::RuntimeFilterConsumer,
     scan_type: Option<&novarocks_physical_plan::ValueType>,
 ) -> Result<RuntimeFilterBindingRoleFacts, String> {
-    use novarocks_physical_plan::{
-        LateApplyGranularity, RuntimeFilterArtifactCapability as PhysicalCapability,
-        RuntimeFilterConsumerActivation as PhysicalActivation,
-    };
+    use novarocks_physical_plan::RuntimeFilterArtifactCapability as PhysicalCapability;
 
-    let activation = match consumer.activation {
-        PhysicalActivation::BlockingSnapshot => RuntimeFilterConsumerActivation::BlockingSnapshot,
-        PhysicalActivation::NonBlockingLive { late_apply }
-        | PhysicalActivation::StartUnfilteredThenApplyComplete { late_apply } => {
-            RuntimeFilterConsumerActivation::NonBlockingLive(match late_apply {
-                LateApplyGranularity::Row => RuntimeFilterLateApplyGranularity::Row,
-                LateApplyGranularity::Batch => RuntimeFilterLateApplyGranularity::Batch,
-                LateApplyGranularity::RowGroup => RuntimeFilterLateApplyGranularity::RowGroup,
-                LateApplyGranularity::Split => RuntimeFilterLateApplyGranularity::Split,
-                LateApplyGranularity::File => RuntimeFilterLateApplyGranularity::File,
-            })
-        }
-    };
     validate_consumer_target(consumer, scan_type)?;
 
     Ok(RuntimeFilterBindingRoleFacts::Consumer {
@@ -377,30 +333,32 @@ fn completed_consumer_role(
                 PhysicalCapability::EmptyDomain => RuntimeFilterArtifactCapability::EmptyDomain,
             })
             .collect(),
-        activation,
-
         feedback_scan_type: scan_type.cloned(),
     })
 }
 
-fn seal_split_feedback_waits(
+fn seal_split_waits(
     plan: &PhysicalPlan,
     bindings: &mut [RuntimeFilterDeploymentBindingFacts],
+    policy: ExecutionPolicy,
     control: &dyn PureCompileControl,
-) -> Result<(), PhysicalEncodeError> {
-    if bindings.is_empty() {
-        return Ok(());
+) -> Result<SplitPredecessors, PhysicalEncodeError> {
+    if bindings.is_empty() && policy == ExecutionPolicy::AllAtOnce {
+        return Ok(SplitPredecessors::new());
     }
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
-    let result = seal_split_feedback_waits_observed(plan, bindings, &mut work);
+    let result = seal_split_waits_observed(plan, bindings, policy, &mut work);
     work.finish_result(result, PhysicalEncodeError::Control)
 }
 
-fn seal_split_feedback_waits_observed(
+/// Both kinds of waits go into one graph, so they never close a cycle
+/// together. Feedback waits come first and take precedence.
+fn seal_split_waits_observed(
     plan: &PhysicalPlan,
     bindings: &mut [RuntimeFilterDeploymentBindingFacts],
+    policy: ExecutionPolicy,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<(), PhysicalEncodeError> {
+) -> Result<SplitPredecessors, PhysicalEncodeError> {
     use novarocks_physical_plan::RuntimeFilterDomain;
 
     let mut by_filter = BTreeMap::<RuntimeFilterId, Vec<_>>::new();
@@ -411,9 +369,10 @@ fn seal_split_feedback_waits_observed(
             binding.feedback_wait = Some(CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible);
             continue;
         }
+        // A scan whose column has no feedback form keeps no other scan waiting.
         if matches!(&binding.role, RuntimeFilterBindingRoleFacts::Consumer {
             feedback_scan_type: Some(ty), ..
-        } if ty.value_type().temporal().is_none())
+        } if feedback_connector_type(ty).is_some())
         {
             by_filter
                 .entry(RuntimeFilterId::new(binding.channel_id))
@@ -428,33 +387,11 @@ fn seal_split_feedback_waits_observed(
         if !matches!(filter.domain, RuntimeFilterDomain::Membership { .. }) {
             continue;
         }
-        let mut supported = true;
-        for binding in &scans {
-            work.step()?;
-            if matches!(&binding.role, RuntimeFilterBindingRoleFacts::Consumer {
-                feedback_scan_type: Some(ty), ..
-            } if feedback_connector_type(ty).is_none())
-            {
-                supported = false;
-                break;
-            }
-        }
-        if !supported {
-            continue;
-        }
         // The placement may further narrow publisher eligibility. At seal
         // time each admitted scan contributes the wait of its exact operator.
         let graph = match &mut graph {
             Some(graph) => graph,
-            slot @ None => slot.insert(
-                WaitGraph::build_observed(
-                    plan.fragments(),
-                    plan.edges(),
-                    plan.runtime_filters().values(),
-                    work,
-                )
-                .map_err(wait_graph_error)?,
-            ),
+            slot @ None => slot.insert(wait_graph(plan, work)?),
         };
         let witness = graph
             .try_add_split_feedback_waits_observed(
@@ -477,7 +414,29 @@ fn seal_split_feedback_waits_observed(
             binding.feedback_wait = Some(eligibility.clone());
         }
     }
-    Ok(())
+    if policy == ExecutionPolicy::AllAtOnce {
+        return Ok(SplitPredecessors::new());
+    }
+    let mut graph = match graph {
+        Some(graph) => graph,
+        None => wait_graph(plan, work)?,
+    };
+    graph
+        .add_split_order_waits_observed(plan.fragments(), plan.edges(), work)
+        .map_err(wait_graph_error)
+}
+
+fn wait_graph(
+    plan: &PhysicalPlan,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<WaitGraph, PhysicalEncodeError> {
+    WaitGraph::build_observed(
+        plan.fragments(),
+        plan.edges(),
+        plan.runtime_filters().values(),
+        work,
+    )
+    .map_err(wait_graph_error)
 }
 
 fn wait_graph_error(error: WaitGraphError) -> PhysicalEncodeError {
@@ -517,43 +476,12 @@ mod tests {
             }
         );
         assert!(!feedback_supports_bounds(large));
-        assert_eq!(
-            feedback_connector_type(&typed(ValueLogicalType::Uuid)),
-            None
-        );
+        // The feedback orders these bytes as a signed number. UUID does not.
+        let uuid = feedback_connector_type(&typed(ValueLogicalType::Uuid)).unwrap();
+        assert_eq!(uuid, ConnectorValueType::Uuid);
+        assert!(!feedback_supports_bounds(uuid));
         assert!(!feedback_supports_bounds(ConnectorValueType::Boolean));
         assert!(feedback_supports_bounds(ConnectorValueType::Integer));
-    }
-
-    /// A probe-side consumer applies to one named join input. Applying it
-    /// anywhere else would filter rows the join never compares.
-    #[test]
-    fn a_join_probe_consumer_deploys_the_input_it_applies_to() {
-        let consumer = RuntimeFilterConsumer {
-            endpoint: RuntimeFilterEndpoint {
-                fragment: PhysicalFragmentId::new(1),
-                node: NodeId::new(7),
-                values: Box::from([ValueId::new(2)]),
-            },
-            apply_point: PhysicalApplyPoint::NodeInput { input_ordinal: 0 },
-            capabilities: Box::from([
-                novarocks_physical_plan::RuntimeFilterArtifactCapability::Membership,
-            ]),
-            activation: novarocks_physical_plan::RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey,
-        };
-        let role = completed_consumer_role(&consumer, None).expect("a probe key names its input");
-        let RuntimeFilterBindingRoleFacts::Consumer {
-            feedback_scan_type, ..
-        } = role
-        else {
-            panic!("a consumer binding has a consumer role");
-        };
-        assert!(matches!(
-            consumer_target_facts(&consumer),
-            AttemptRuntimeFilterConsumerTarget::DirectInput { input_ordinal: 0 }
-        ));
-        assert!(feedback_scan_type.is_none());
     }
 
     #[test]
@@ -568,7 +496,6 @@ mod tests {
             capabilities: Box::from([
                 novarocks_physical_plan::RuntimeFilterArtifactCapability::Membership,
             ]),
-            activation: novarocks_physical_plan::RuntimeFilterConsumerActivation::BlockingSnapshot,
             target: novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField,
         };
         let ty = novarocks_physical_plan::ValueType::new(DataType::Int32, true);
@@ -579,11 +506,68 @@ mod tests {
         else {
             panic!("a consumer binding has a consumer role");
         };
-        assert!(matches!(
-            consumer_target_facts(&consumer),
-            AttemptRuntimeFilterConsumerTarget::SourceBoundary
-        ));
         assert_eq!(feedback_scan_type, Some(ty));
+    }
+
+    #[test]
+    fn only_the_phased_policy_orders_scans_and_it_needs_no_filter() {
+        use novarocks_physical_plan::testkit::{
+            constant_fixture::{ConstantFixture, publish_plan},
+            plan::{dop, version},
+            runtime_filter_wait::{
+                EdgeEndpoints, add_edge, append_broadcast_join, append_exchange, append_key_scan,
+                broadcast,
+            },
+            unit_fixture::DefinitionFixture,
+        };
+        use novarocks_physical_plan::{
+            EdgeId, FragmentBuilder, FragmentSink, PlanBuilder, StagePlacementPolicy::Singleton,
+        };
+
+        let [source, target] = [1, 2].map(PhysicalFragmentId::new);
+        let edge = EdgeId::new(1);
+        let mut builder = FragmentBuilder::new(source);
+        let (build, sent) = append_key_scan(&mut builder, 1);
+        let build_fragment = builder
+            .finish_fixture_definition(build, FragmentSink::Stream { edge }, dop(), Singleton)
+            .unwrap();
+        let mut builder = FragmentBuilder::new(target);
+        let probe = append_key_scan(&mut builder, 2);
+        let received = append_exchange(&mut builder, edge, sent, broadcast());
+        let join = append_broadcast_join(&mut builder, probe, received);
+        let join_fragment = builder
+            .finish_fixture_definition(join, FragmentSink::Noop, dop(), Singleton)
+            .unwrap();
+        let mut plan = PlanBuilder::new(version());
+        plan.add_fragment(build_fragment).unwrap();
+        plan.add_fragment(join_fragment).unwrap();
+        let endpoints = EdgeEndpoints {
+            source_fragment: source,
+            source_value: sent,
+            destination_fragment: target,
+            destination_node: received.0,
+            destination_value: received.1,
+        };
+        add_edge(&mut plan, edge, endpoints, true);
+        let plan = publish_plan(plan, &ConstantFixture::new()).unwrap();
+        let [probe, build] = [(target, probe.0), (source, build)]
+            .map(|(fragment, node)| OperatorRef { fragment, node });
+
+        let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
+        let ordered = |policy| {
+            AttemptRuntimeFilterFacts::from_completed(&plan, &[], policy, &control)
+                .unwrap()
+                .split_predecessors()
+                .clone()
+        };
+        assert_eq!(
+            ordered(ExecutionPolicy::Phased),
+            SplitPredecessors::from([(probe, [build].into())])
+        );
+        assert_eq!(
+            ordered(ExecutionPolicy::AllAtOnce),
+            SplitPredecessors::new()
+        );
     }
 
     /// The numbered plan holds a partitioned and a broadcast join. Every other

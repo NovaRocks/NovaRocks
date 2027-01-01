@@ -216,16 +216,18 @@ fn a_skipped_order_still_shapes_its_query_body() {
     }
 }
 
+#[track_caller]
+fn rejection(sql: &str, skip: Option<bool>) -> AnalyzeError {
+    match try_compile(sql, skip) {
+        Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) => error,
+        Err(other) => panic!("{sql} {skip:?}: {other:?}"),
+        Ok(_) => panic!("{sql} {skip:?}: accepted"),
+    }
+}
+
 #[test]
 fn a_skipped_order_is_still_analyzed() {
     use AnalyzeErrorKind::{ExpressionNotAggregate, TypeMismatch};
-    let rejection = |sql: &str, skip| -> AnalyzeError {
-        match try_compile(sql, skip) {
-            Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) => error,
-            Err(other) => panic!("{sql} {skip:?}: {other:?}"),
-            Ok(_) => panic!("{sql} {skip:?}: accepted"),
-        }
-    };
     for (inner, kind) in [
         ("SELECT a FROM fixture.source ORDER BY missing", None),
         ("SELECT a FROM fixture.source ORDER BY 2", None),
@@ -251,6 +253,50 @@ fn a_skipped_order_is_still_analyzed() {
         if let Some(kind) = kind {
             assert_eq!(skipped.kind(), kind, "{sql}");
         }
+    }
+}
+
+#[test]
+fn a_sort_key_cannot_read_a_name_of_several_output_columns() {
+    // The last `x` of each statement is the ambiguous reference.
+    for sql in [
+        "SELECT a AS x, a AS x FROM fixture.source ORDER BY x",
+        "SELECT a AS x, b AS X FROM fixture.source ORDER BY x",
+        "SELECT * FROM (SELECT a AS x FROM fixture.source) l
+         CROSS JOIN (SELECT b AS x FROM fixture.source) r ORDER BY x",
+        "SELECT a AS x, b AS x FROM fixture.source UNION ALL SELECT 1, 2 ORDER BY x",
+        "(SELECT a AS x, b AS x FROM fixture.source) ORDER BY x",
+        "SELECT a AS x, b AS x FROM fixture.source ORDER BY 1 + x",
+        "SELECT a AS x, b AS x FROM fixture.source ORDER BY rank() OVER (ORDER BY x)",
+        "SELECT a AS x, a AS x FROM fixture.source GROUP BY a ORDER BY sum(x)",
+        "SELECT a AS x, b AS x FROM fixture.source ORDER BY (SELECT x)",
+    ] {
+        let error = rejection(sql, None);
+        assert_eq!(error.kind(), AnalyzeErrorKind::AmbiguousName, "{sql}");
+        assert_eq!(error.message(), "Column 'x' is ambiguous", "{sql}");
+        assert_eq!(
+            error.span().map(|span| span.start()),
+            sql.rfind('x'),
+            "{sql}"
+        );
+    }
+    // GROUPING keeps no position for its arguments, as in Trino.
+    let error = rejection(
+        "SELECT a AS x, a AS x FROM fixture.source GROUP BY a ORDER BY grouping(x)",
+        None,
+    );
+    assert_eq!(error.kind(), AnalyzeErrorKind::AmbiguousName);
+    assert_eq!(error.message(), "Column 'x' is ambiguous");
+    // Only a reference to the shared name is a problem.
+    for sql in [
+        "SELECT a, a FROM fixture.source t ORDER BY t.a",
+        "SELECT a, a FROM fixture.source ORDER BY 1",
+        "SELECT a, a, b FROM fixture.source ORDER BY b",
+        "SELECT a, a, rank() OVER (ORDER BY a) FROM fixture.source ORDER BY 3",
+        "SELECT a, a FROM fixture.source WINDOW w AS (ORDER BY a) ORDER BY rank() OVER w",
+        "SELECT a + 1 AS a FROM fixture.source ORDER BY a",
+    ] {
+        compile(sql, None);
     }
 }
 

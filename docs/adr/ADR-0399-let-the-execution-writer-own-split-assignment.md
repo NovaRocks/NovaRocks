@@ -5,6 +5,10 @@ domain: [distributed-query-lifecycle]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0480
+    scope: "Rule 3 only. Placing the last build scan ahead of a source is one more event."
+    link: "ADR-0480-order-scans-by-withholding-their-splits.md"
 partially-supersedes:
   - id: ADR-0370
     scope: "Only the sentence of decision 4 about a panicking fetch loop, whose originals were kept by the reaper and whose source close was recorded as unproven. Every other rule of decision 4 stays."

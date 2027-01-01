@@ -1636,7 +1636,7 @@ mod tests {
                 ]);
                 let request = SqlAnalyzeRequest::new(
                     SqlStatementInput::parsed_query(crate::completed_plan_fixture::parse_query(
-                        "WITH RECURSIVE numbers AS (\n                        SELECT CAST(1 AS BIGINT) AS n, CAST(1 AS BIGINT) AS category\n                        UNION SELECT n + 1, 1 FROM numbers WHERE n < 5\n                        UNION SELECT n, 2 FROM numbers\n                    ) SELECT DISTINCT n, category\n                      FROM numbers ORDER BY n, category",
+                        "WITH RECURSIVE numbers(n, category) AS (\n                        SELECT CAST(1 AS BIGINT), CAST(1 AS BIGINT)\n                        UNION SELECT n + 1, 1 FROM numbers WHERE n < 5\n                        UNION SELECT n, 2 FROM numbers\n                    ) SELECT DISTINCT n, category\n                      FROM numbers ORDER BY n, category",
                     )),
                     SqlCompileIntent::Query,
                     SqlSessionContext {

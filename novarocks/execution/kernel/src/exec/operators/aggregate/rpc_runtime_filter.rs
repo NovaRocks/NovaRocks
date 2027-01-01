@@ -948,7 +948,7 @@ pub(crate) mod tests {
             &self,
             _: execution::RuntimeFilterSubscriptionRequest,
         ) -> Result<
-            execution::RuntimeFilterBindOutcome<execution::RuntimeFilterSubscriptionPin>,
+            execution::RuntimeFilterBindOutcome<execution::SharedRuntimeFilterSubscription>,
             execution::RuntimeFilterContractViolation,
         > {
             Err(execution::RuntimeFilterContractViolation::new(

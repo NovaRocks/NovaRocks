@@ -126,10 +126,12 @@ impl Scenario for IcebergComplexDefaults {
             format!("CREATE SCHEMA {CATALOG}.defaults"),
             format!("CREATE TABLE {TABLE} (id INTEGER, name VARCHAR) WITH (format_version = 3)"),
             format!("INSERT INTO {TABLE} VALUES (1, 'alice'), (2, 'bob')"),
-            format!("ALTER TABLE {TABLE} ADD COLUMN tags ARRAY<INT> DEFAULT '[]'"),
-            format!("ALTER TABLE {TABLE} ADD COLUMN counts MAP<VARCHAR, INT> DEFAULT '{{}}'"),
         ] {
             sql.execute(&statement).with_context(|| statement)?;
+        }
+        {
+            let active = self.catalog.lock().unwrap();
+            add_collection_defaults(active.as_ref().context("missing REST fixture")?)?;
         }
         let select = format!("SELECT id, name, tags, counts FROM {TABLE} ORDER BY id");
         let expected_row = |id, name: &str| {
@@ -226,6 +228,7 @@ impl Scenario for IcebergComplexDefaults {
     }
 }
 
+const SAMPLES_PATH: &str = "/v1/namespaces/defaults/tables/samples";
 const MAPPED_PATH: &str = "/v1/namespaces/defaults/tables/mapped";
 const MAPPED: &str = "iceberg_complex_defaults.defaults.mapped";
 const MAPPING: &str = "schema.name-mapping.default";
@@ -246,7 +249,7 @@ async fn external_append(catalog: &RestTestCatalog, id: i64) -> Result<serde_jso
     use std::sync::Arc;
     let (_, metadata) = catalog.load_table("defaults", "mapped").await;
     let columns: Vec<(&str, ArrayRef)> = if id == 1 {
-        vec![("a", Arc::new(Int32Array::from(vec![7])))]
+        vec![("A", Arc::new(Int32Array::from(vec![7])))]
     } else {
         vec![
             ("b", Arc::new(Int32Array::from(vec![8]))),
@@ -313,11 +316,49 @@ async fn external_append(catalog: &RestTestCatalog, id: i64) -> Result<serde_jso
     Ok(request)
 }
 
-async fn commit_external(catalog: &RestTestCatalog, request: &serde_json::Value) -> Result<u16> {
+/// SQL has no literal for a collection default, so another writer adds them.
+fn add_collection_defaults(catalog: &RestTestCatalog) -> Result<()> {
+    use serde_json::json;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let (_, metadata) = runtime.block_on(catalog.load_table("defaults", "samples"));
+    let mut schema = serde_json::to_value(metadata.current_schema().as_ref())?;
+    let next = metadata.last_column_id() + 1;
+    let empty_map = json!({"keys": [], "values": []});
+    schema["fields"]
+        .as_array_mut()
+        .context("schema fields")?
+        .extend([
+            json!({"id": next, "name": "tags", "required": false,
+                "type": {"type": "list", "element-id": next + 1, "element": "int",
+                    "element-required": false},
+                "initial-default": [], "write-default": []}),
+            json!({"id": next + 2, "name": "counts", "required": false,
+                "type": {"type": "map", "key-id": next + 3, "key": "string",
+                    "value-id": next + 4, "value": "int", "value-required": false},
+                "initial-default": empty_map, "write-default": empty_map}),
+        ]);
+    let request = json!({
+        "requirements": [{"type": "assert-current-schema-id",
+            "current-schema-id": metadata.current_schema_id()}],
+        "updates": [{"action": "add-schema", "schema": schema},
+            {"action": "set-current-schema", "schema-id": -1}],
+    });
+    let status = runtime.block_on(commit_external(catalog, SAMPLES_PATH, &request))?;
+    ensure!(status == 200, "adding collection defaults: {status}");
+    Ok(())
+}
+
+async fn commit_external(
+    catalog: &RestTestCatalog,
+    path: &str,
+    request: &serde_json::Value,
+) -> Result<u16> {
     Ok(reqwest::Client::builder()
         .no_proxy()
         .build()?
-        .post(format!("{}{MAPPED_PATH}", catalog.uri()))
+        .post(format!("{}{path}", catalog.uri()))
         .json(request)
         .send()
         .await?
@@ -347,7 +388,7 @@ fn verify_mapped_defaults(
             let stmt = &statement;
             let waiting = scope.spawn(move || session.execute(stmt));
             runtime.block_on(barrier.reached());
-            let result = runtime.block_on(commit_external(catalog, &append));
+            let result = runtime.block_on(commit_external(catalog, MAPPED_PATH, &append));
             barrier.release();
             ensure!(result? == 200, "external append {id} failed");
             let failure = waiting
@@ -371,6 +412,16 @@ fn verify_mapped_defaults(
             "lost external snapshot {id}"
         );
         if id == 1 {
+            // The external writer supplied only the lowercase alias for physical A.
+            for predicate in ["", " WHERE a = 7"] {
+                let rows = sql
+                    .execute(format!("SELECT a FROM {MAPPED}{predicate}"))?
+                    .rows;
+                ensure!(
+                    rows == [vec![TrinoValue::Integer(7)]],
+                    "external Parquet binding: {rows:?}"
+                );
+            }
             sql.execute(format!("ALTER TABLE {MAPPED} EXECUTE create_tag(name => 'before_rename', replace => false, if_not_exists => false)"))?;
             sql.execute(format!("CREATE BRANCH retained IN TABLE {MAPPED}"))?;
             sql.execute(&statement)?;
@@ -398,7 +449,7 @@ fn verify_mapped_defaults(
     let stale = runtime.block_on(external_append(catalog, 3))?;
     sql.execute(format!("ALTER TABLE {MAPPED} ADD COLUMN fee INTEGER"))?;
     ensure!(
-        runtime.block_on(commit_external(catalog, &stale))? == 409,
+        runtime.block_on(commit_external(catalog, MAPPED_PATH, &stale))? == 409,
         "append prepared against an earlier schema was accepted"
     );
     let rows = sql.execute(format!("SELECT b,fee FROM {MAPPED} ORDER BY b"))?;

@@ -318,7 +318,7 @@ fn connector_failure() -> ConnectorError {
 pub(crate) struct ScriptedSource {
     pub(crate) turns: VecDeque<Turn>,
     pub(crate) log: Arc<SourceLog>,
-    pub(crate) first_wait: Duration,
+    pub(crate) targets: read::DynamicFilterTargets<read::ConnectorReadColumnHandle>,
     pub(crate) close: CloseResult,
     /// Holds the close call open.
     pub(crate) close_gate: Option<Arc<HoldGate>>,
@@ -331,7 +331,7 @@ impl ScriptedSource {
         Self {
             turns: turns.into_iter().collect(),
             log: Arc::default(),
-            first_wait: Duration::ZERO,
+            targets: read::DynamicFilterTargets::none(),
             close: CloseResult::Closed,
             close_gate: None,
             profile: read::SplitSourceProfile {
@@ -383,8 +383,10 @@ impl read::ConnectorSplitSource for ScriptedSource {
     ) -> Result<read::ConnectorSplitBatch<read::ConnectorReadSplit>, ConnectorError> {
         unreachable!("split assignment polls its sources")
     }
-    fn initial_dynamic_filter_wait_request(&self) -> Duration {
-        self.first_wait
+    fn dynamic_filter_targets(
+        &self,
+    ) -> read::DynamicFilterTargets<read::ConnectorReadColumnHandle> {
+        self.targets.clone()
     }
     fn profile_snapshot(&self) -> read::SplitSourceProfile {
         assert!(!self.profile_panics, "{PRIVATE_TEXT}");
@@ -511,7 +513,18 @@ pub(crate) fn admit_empty_filter(
         .unwrap();
 }
 
-/// A scan source that waits for the awaited channel.
+/// The filtered column, for a source that wants to wait for it this long.
+pub(crate) fn filter_targets(
+    wait: Duration,
+) -> read::DynamicFilterTargets<read::ConnectorReadColumnHandle> {
+    let column = crate::query_execution::package_reads::runtime_filter_test_column();
+    read::DynamicFilterTargets {
+        columns: [column].into(),
+        wait,
+    }
+}
+
+/// A scan source bound to the awaited channel.
 pub(crate) fn filtered_source(
     scan: ScanNodeKey,
     source: Box<dyn read::ConnectorSplitSource>,

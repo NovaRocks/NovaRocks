@@ -39,25 +39,6 @@ pub(crate) struct RuntimeStateInputs {
     pub(crate) exchange_test_observer: Option<Arc<dyn crate::runtime::exchange::TestEventObserver>>,
 }
 
-pub(crate) fn apply_query_option_overrides(
-    mut query_options: Option<QueryOptions>,
-    execution_runtime: Option<&ExecutionRuntime>,
-) -> Option<QueryOptions> {
-    if let Some(opts) = query_options.as_mut() {
-        if let Some(ms) = execution_runtime
-            .and_then(|runtime| runtime.config().runtime_filter_scan_wait_time_ms_override)
-        {
-            opts.runtime_filter_scan_wait_time_ms = Some(ms);
-        }
-        if let Some(ms) = execution_runtime
-            .and_then(|runtime| runtime.config().runtime_filter_wait_timeout_ms_override)
-        {
-            opts.runtime_filter_wait_timeout_ms = Some(i32::try_from(ms).unwrap_or(i32::MAX));
-        }
-    }
-    query_options
-}
-
 pub(crate) fn build_runtime_state(
     inputs: RuntimeStateInputs,
 ) -> super::ExecutionResult<Arc<RuntimeState>> {

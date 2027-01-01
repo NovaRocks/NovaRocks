@@ -16,62 +16,34 @@
 // under the License.
 //! Required presence outcomes for deferred aggregate-repair scans.
 
-//! What split assignment asks of dynamic filter feedback about one scan.
+//! Whether a deferred scan has anything to read.
 //!
-//! Answering decodes filter domains, so the job that admits a feedback answers
-//! afterwards. A resolved answer never goes back to pending.
+//! The job that admits a feedback answers afterwards. A resolved answer never
+//! goes back to pending.
 
 use std::sync::Arc;
 
-use novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle;
-
 use super::feedback::AttemptScopePresence;
-use super::feedback::RuntimeFilterFeedbackState;
 use novarocks_coordination::split::ScanNodeKey;
-use novarocks_coordination::split::supply::InitialSplitFeedbackWait;
 
 #[derive(Clone)]
 pub struct ScanInquiry {
     scan: ScanNodeKey,
-    bindings: Arc<[u32]>,
-    /// Only a deferred scan asks whether it has anything to read.
-    presence: Option<Arc<dyn AttemptScopePresence>>,
+    presence: Arc<dyn AttemptScopePresence>,
 }
 
 use novarocks_coordination::split::supply::ScanAnswer;
 impl ScanInquiry {
-    pub fn new(
-        scan: ScanNodeKey,
-        bindings: &[(u32, ConnectorReadColumnHandle)],
-        presence: Option<Arc<dyn AttemptScopePresence>>,
-    ) -> Self {
-        Self {
-            scan,
-            bindings: bindings.iter().map(|(id, _)| *id).collect(),
-            presence,
-        }
+    pub fn new(scan: ScanNodeKey, presence: Arc<dyn AttemptScopePresence>) -> Self {
+        Self { scan, presence }
     }
 
-    pub const fn scan(&self) -> ScanNodeKey {
-        self.scan
-    }
-
-    pub fn is_unfiltered(&self) -> bool {
-        self.bindings.is_empty()
-    }
-
-    pub fn wait(&self, feedback: &RuntimeFilterFeedbackState) -> InitialSplitFeedbackWait {
-        feedback.initial_split_feedback_wait(self.scan, self.bindings.iter().copied())
-    }
-
-    pub fn answer(&self, feedback: &RuntimeFilterFeedbackState) -> ScanAnswer {
+    pub fn answer(&self) -> ScanAnswer {
         ScanAnswer {
             scan: self.scan,
-            wait: self.wait(feedback),
             presence: self
                 .presence
-                .as_ref()
-                .and_then(|scope| scope.presence())
+                .presence()
                 .map(|res| res.map_err(|cause| open_failure(self.scan, cause))),
         }
     }

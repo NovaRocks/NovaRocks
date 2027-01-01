@@ -179,14 +179,14 @@ impl Parser<'_> {
             if precedence < minimum {
                 break;
             }
-            self.bump();
+            let operator_start = self.bump().span;
             let distinct = if self.eat_keyword(Keyword::All).is_some() {
                 false
             } else {
                 self.eat_keyword(Keyword::Distinct);
                 true
             };
-            let corresponding = if let Some(start) = self.eat_keyword(Keyword::Corresponding) {
+            let corresponding = if self.eat_keyword(Keyword::Corresponding).is_some() {
                 let columns = if self.eat_keyword(Keyword::By).is_some() {
                     self.parse_column_aliases()?
                 } else {
@@ -194,7 +194,7 @@ impl Parser<'_> {
                 };
                 Some(Corresponding {
                     columns,
-                    span: self.span_since(start),
+                    span: self.span_since(operator_start),
                 })
             } else {
                 None

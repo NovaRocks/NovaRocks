@@ -31,7 +31,6 @@ use crate::runtime::task::ExecutionResult;
 
 use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::dependency::DependencyHandle;
-use crate::exec::pipeline::schedule::observer::Observable;
 use crate::runtime::profile::OperatorProfiles;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::io::TaskEventSink;
@@ -189,22 +188,6 @@ pub trait OperatorLifecycle: Send {
 /// asynchronous owners implement their own step contract directly.
 pub trait Operator: OperatorLifecycle + super::shape::StepOperator {}
 impl<T: OperatorLifecycle + super::shape::StepOperator + ?Sized> Operator for T {}
-
-/// Forwards readiness transitions without retaining the target observable.
-///
-/// Composite operators use this once during construction to keep their public
-/// observable identity stable while covering every child readiness source.
-pub(crate) fn forward_observable(source: &Arc<Observable>, target: &Arc<Observable>) {
-    if Arc::ptr_eq(source, target) {
-        return;
-    }
-    let target = Arc::downgrade(target);
-    source.add_observer(Arc::new(move || {
-        if let Some(target) = target.upgrade() {
-            target.notify_observers();
-        }
-    }));
-}
 
 /// The installed consumer's encoding contract. Preparation borrows this
 /// declaration from the same receiver that will execute the prepared input.
@@ -734,10 +717,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        Chunk, InputEncodingPolicy, dictionary_carrier_stats, forward_observable,
-        hydrate_for_downstream_with_factory,
+        Chunk, InputEncodingPolicy, dictionary_carrier_stats, hydrate_for_downstream_with_factory,
     };
-    use crate::exec::pipeline::schedule::observer::Observable;
     use arrow::array::{Array, ArrayRef, DictionaryArray, StringArray};
     use arrow::datatypes::{DataType, Int32Type};
     use novarocks_local_program::SlotId;
@@ -965,18 +946,5 @@ mod tests {
         assert_eq!(stats.hydrated_rows, 4);
         assert_eq!(stats.hydrated_columns, 1);
         assert_eq!(stats.unsupported_columns, 1);
-    }
-
-    #[test]
-    fn observable_forwarding_does_not_retain_the_target() {
-        let source = Arc::new(Observable::new());
-        let target = Arc::new(Observable::new());
-        let target_weak = Arc::downgrade(&target);
-        forward_observable(&source, &target);
-
-        drop(target);
-        source.notify_observers();
-
-        assert!(target_weak.upgrade().is_none());
     }
 }

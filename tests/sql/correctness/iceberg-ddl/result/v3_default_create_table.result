@@ -3,3 +3,25 @@
 a	b
 1	5
 2	7
+
+-- query 6
+-- types	boolean	integer	bigint	real	double	decimal(10, 2)	varchar	date	time(6)	timestamp(6)	timestamp(6) with time zone	uuid	varbinary
+c_bool	c_int	c_bigint	c_real	c_double	c_decimal	c_varchar	c_date	c_time	c_timestamp	c_zoned	c_uuid	c_binary
+true	-3	4	1.5	2.25	3.10	it's	2024-01-01	01:02:03.123456	2024-01-01 00:00:00.123456	2024-01-01 00:00:00.123456 UTC	406caec7-68b9-4778-81b2-a12ece70c8b1	AP8=
+
+-- query 7
+-- types	integer	boolean	integer	bigint	real	double	decimal(10, 2)	varchar	date	time(6)	timestamp(6)	timestamp(6) with time zone	uuid	varbinary
+id	c_bool	c_int	c_bigint	c_real	c_double	c_decimal	c_varchar	c_date	c_time	c_timestamp	c_zoned	c_uuid	c_binary
+2	true	-3	4	1.5	2.25	3.10	it's	2024-01-01	01:02:03.123456	2024-01-01 00:00:00.123456	2024-01-01 00:00:00.123456 UTC	406caec7-68b9-4778-81b2-a12ece70c8b1	AP8=
+
+-- query 9
+-- types	integer	row(a integer, b date)
+id	r
+1	[10,null]
+2	NULL
+3	[30,null]
+
+-- query 10
+-- types	integer	date
+id	d
+4	2024-02-29

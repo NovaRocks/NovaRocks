@@ -48,7 +48,6 @@ fn plan(source: ScriptedSource, data: &CoordinatorDataRuntime) -> RoundSplitAssi
     RoundSplitAssignmentPlan::new(
         Default::default(),
         vec![source],
-        Duration::ZERO,
         data.connector_blocking_io().clone(),
     )
 }
@@ -97,6 +96,7 @@ async fn release_awaits_dormant_split_before_dropping_captures_and_waits_for_nod
         Default::default(),
         Default::default(),
         &data,
+        None,
         None,
     );
     let credentials = QueryCredentialLeases::empty().into_storage();

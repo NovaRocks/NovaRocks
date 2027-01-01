@@ -69,16 +69,6 @@ impl TaskNodeExecutionFacts for ClosedPreparationFacts {
         ))
     }
 
-    fn runtime_filter_session(
-        &self,
-        _: QueryExecutionId,
-        _: UniqueId,
-        expects_bindings: bool,
-    ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError> {
-        assert!(!expects_bindings);
-        Ok(None)
-    }
-
     fn runtime_filter_session_for_bindings(
         &self,
         _: QueryExecutionId,

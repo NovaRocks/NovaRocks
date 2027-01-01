@@ -24,7 +24,7 @@ DROP TABLE IF EXISTS ${case_db}.t;
 CREATE TABLE ${case_db}.t (id INT, name VARCHAR) WITH (format_version = 3);
 INSERT INTO ${case_db}.t VALUES ROW(1, 'alice'), ROW(2, 'bob');
 
-ALTER TABLE ${case_db}.t ADD COLUMN payload VARBINARY DEFAULT 'abc';
+ALTER TABLE ${case_db}.t ADD COLUMN payload VARBINARY DEFAULT X'616263';
 
 SELECT id, name, payload FROM ${case_db}.t ORDER BY id;
 
