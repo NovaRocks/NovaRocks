@@ -8,6 +8,22 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_hive_metastore::Parameters;
 
+#[test]
+fn partition_split_size_survives_cloning_and_wire_decode() {
+    let mut batch = Batch::new([2; 16], MetadataTable::Partitions, &[0]);
+    for value in ["007", "7", "8"] {
+        batch.append(&[value.to_owned()]).unwrap();
+    }
+    batch.columns.reserve(10);
+    batch.columns[0].values.reserve(10);
+    batch.columns[0].values[0].reserve(10);
+    let split = Split::Metadata(batch);
+    let size = split.retained_size_in_bytes();
+    assert_eq!(split.clone().retained_size_in_bytes(), size);
+    let decoded: Split = serde_json::from_slice(&serde_json::to_vec(&split).unwrap()).unwrap();
+    assert_eq!(decoded.retained_size_in_bytes(), size);
+}
+
 struct Ledger;
 struct Reservation(u64);
 

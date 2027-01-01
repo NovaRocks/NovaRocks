@@ -127,13 +127,14 @@ impl Batch {
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
-        self.columns.capacity() * size_of::<Column>()
+        // Split facts cross the wire. Spare capacity is local to each allocation.
+        self.columns.len() * size_of::<Column>()
             + self
                 .columns
                 .iter()
                 .map(|column| {
-                    column.values.capacity() * size_of::<String>()
-                        + column.values.iter().map(String::capacity).sum::<usize>()
+                    column.values.len() * size_of::<String>()
+                        + column.values.iter().map(String::len).sum::<usize>()
                 })
                 .sum::<usize>()
     }
