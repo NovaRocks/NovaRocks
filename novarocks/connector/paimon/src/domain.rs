@@ -160,402 +160,129 @@ impl ConnectorTableHandle for PaimonTable {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PaimonReadView {
-    table_location: Arc<str>,
-    snapshot_id: Option<i64>,
-    schema_id: i64,
-    schema_fingerprint: [u8; 32],
-    read_recipe_digest: [u8; 32],
-    sequence_field_id: Option<i32>,
-}
+pub use crate::recipe::PaimonReadView;
 
-impl PaimonReadView {
-    pub fn try_new(
-        table_location: impl AsRef<str>,
-        snapshot_id: Option<i64>,
-        schema_id: i64,
-        schema_fingerprint: [u8; 32],
-        read_recipe_digest: [u8; 32],
-        sequence_field_id: Option<i32>,
-    ) -> Result<Self, ConnectorError> {
-        if snapshot_id.is_some_and(|id| id < 0)
-            || schema_id < 0
-            || sequence_field_id.is_some_and(|id| id < 0)
-        {
-            return Err(invalid("Paimon frozen view has a negative identity"));
-        }
-        Ok(Self {
-            table_location: bounded_location(table_location.as_ref())?,
-            snapshot_id,
-            schema_id,
-            schema_fingerprint,
-            read_recipe_digest,
-            sequence_field_id,
-        })
-    }
-
-    pub fn table_location(&self) -> &str {
-        &self.table_location
-    }
-    pub const fn snapshot_id(&self) -> Option<i64> {
-        self.snapshot_id
-    }
-    pub const fn schema_id(&self) -> i64 {
-        self.schema_id
-    }
-    pub const fn schema_fingerprint(&self) -> &[u8; 32] {
-        &self.schema_fingerprint
-    }
-    pub const fn read_recipe_digest(&self) -> &[u8; 32] {
-        &self.read_recipe_digest
-    }
-    pub const fn sequence_field_id(&self) -> Option<i32> {
-        self.sequence_field_id
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PaimonBinaryTableStats {
-    min_values: Arc<[u8]>,
-    max_values: Arc<[u8]>,
-    null_counts: Arc<[Option<i64>]>,
-}
-
-impl PaimonBinaryTableStats {
-    pub fn try_new(
-        min_values: Vec<u8>,
-        max_values: Vec<u8>,
-        null_counts: Vec<Option<i64>>,
-    ) -> Result<Self, ConnectorError> {
-        if null_counts.iter().flatten().any(|count| *count < 0) {
-            return Err(invalid("Paimon binary table statistics are invalid"));
-        }
-        Ok(Self {
-            min_values: Arc::from(min_values),
-            max_values: Arc::from(max_values),
-            null_counts: Arc::from(null_counts),
-        })
-    }
-    pub fn min_values(&self) -> &[u8] {
-        &self.min_values
-    }
-    pub fn max_values(&self) -> &[u8] {
-        &self.max_values
-    }
-    pub fn null_counts(&self) -> &[Option<i64>] {
-        &self.null_counts
-    }
-    fn retained_size(&self) -> usize {
-        size_of::<Self>()
-            .saturating_add(self.min_values.len())
-            .saturating_add(self.max_values.len())
-            .saturating_add(
-                self.null_counts
-                    .len()
-                    .saturating_mul(size_of::<Option<i64>>()),
-            )
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PaimonDataFileFacts {
-    pub file_name: String,
-    pub file_size: u64,
-    pub row_count: u64,
-    pub min_key: Vec<u8>,
-    pub max_key: Vec<u8>,
-    pub key_stats: PaimonBinaryTableStats,
-    pub value_stats: PaimonBinaryTableStats,
-    pub min_sequence_number: i64,
-    pub max_sequence_number: i64,
-    pub schema_id: i64,
-    pub level: i32,
-    pub extra_files: Vec<String>,
-    pub creation_time_millis: Option<i64>,
-    pub delete_row_count: Option<u64>,
-    pub embedded_index: Option<Vec<u8>>,
-    pub file_source: Option<i32>,
-    pub value_stats_cols: Option<Vec<String>>,
-    pub external_path: Option<String>,
-    pub first_row_id: Option<i64>,
-    pub write_cols: Option<Vec<String>>,
-    pub compression: PaimonDataCompression,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PaimonDataFile {
-    facts: PaimonDataFileFacts,
-}
-
-impl PaimonDataFile {
-    pub fn try_new(facts: PaimonDataFileFacts) -> Result<Self, ConnectorError> {
-        if facts.file_name.is_empty()
-            || facts.file_size > i64::MAX as u64
-            || facts.row_count > i64::MAX as u64
-            || facts.schema_id < 0
-            || facts.level < 0
-            || facts.min_sequence_number < 0
-            || facts.max_sequence_number < facts.min_sequence_number
-            || facts
-                .delete_row_count
-                .is_some_and(|count| count > facts.row_count || count > i64::MAX as u64)
-            || facts.first_row_id.is_some_and(|id| id < 0)
-            || facts
-                .key_stats
-                .null_counts()
-                .iter()
-                .flatten()
-                .any(|count| *count as u64 > facts.row_count)
-            || facts
-                .value_stats
-                .null_counts()
-                .iter()
-                .flatten()
-                .any(|count| *count as u64 > facts.row_count)
-        {
-            return Err(invalid("Paimon data file facts are invalid"));
-        }
-        validate_strings(&facts.extra_files)?;
-        validate_optional_strings(&facts.value_stats_cols)?;
-        validate_optional_strings(&facts.write_cols)?;
-        if let Some(path) = &facts.external_path {
-            bounded_location(path)?;
-        }
-        Ok(Self { facts })
-    }
-    pub fn facts(&self) -> &PaimonDataFileFacts {
-        &self.facts
-    }
-    pub fn file_name(&self) -> &str {
-        &self.facts.file_name
-    }
-    pub const fn file_size(&self) -> u64 {
-        self.facts.file_size
-    }
-    pub const fn schema_id(&self) -> i64 {
-        self.facts.schema_id
-    }
-    pub const fn level(&self) -> i32 {
-        self.facts.level
-    }
-    pub const fn min_sequence_number(&self) -> i64 {
-        self.facts.min_sequence_number
-    }
-    pub const fn max_sequence_number(&self) -> i64 {
-        self.facts.max_sequence_number
-    }
-    pub const fn row_count(&self) -> u64 {
-        self.facts.row_count
-    }
-    pub const fn compression(&self) -> PaimonDataCompression {
-        self.facts.compression
-    }
-    fn retained_size(&self) -> usize {
-        let facts = &self.facts;
-        size_of::<Self>()
-            .saturating_add(facts.file_name.len())
-            .saturating_add(facts.min_key.len())
-            .saturating_add(facts.max_key.len())
-            .saturating_add(facts.key_stats.retained_size())
-            .saturating_add(facts.value_stats.retained_size())
-            .saturating_add(strings_retained(&facts.extra_files))
-            .saturating_add(facts.embedded_index.as_ref().map_or(0, Vec::len))
-            .saturating_add(optional_strings_retained(&facts.value_stats_cols))
-            .saturating_add(facts.external_path.as_ref().map_or(0, String::len))
-            .saturating_add(optional_strings_retained(&facts.write_cols))
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PaimonDeletionFile {
-    path: Arc<str>,
-    offset: u64,
-    length: u64,
-    cardinality: Option<u64>,
-}
-
-impl PaimonDeletionFile {
-    pub fn try_new(
-        path: impl AsRef<str>,
-        offset: u64,
-        length: u64,
-        cardinality: Option<u64>,
-    ) -> Result<Self, ConnectorError> {
-        if length == 0 {
-            return Err(invalid("Paimon deletion file length must be positive"));
-        }
-        if offset > i64::MAX as u64
-            || length > i64::MAX as u64
-            || cardinality.is_some_and(|value| value > i64::MAX as u64)
-        {
-            return Err(invalid(
-                "Paimon deletion file facts exceed the SDK integer domain",
-            ));
-        }
-        Ok(Self {
-            path: bounded_location(path.as_ref())?,
-            offset,
-            length,
-            cardinality,
-        })
-    }
-    pub fn path(&self) -> &str {
-        &self.path
-    }
-    pub const fn offset(&self) -> u64 {
-        self.offset
-    }
-    pub const fn length(&self) -> u64 {
-        self.length
-    }
-    pub const fn cardinality(&self) -> Option<u64> {
-        self.cardinality
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PaimonRowRange {
-    from: i64,
-    to: i64,
-}
-impl PaimonRowRange {
-    pub fn try_new(from: i64, to: i64) -> Result<Self, ConnectorError> {
-        if from > to {
-            return Err(invalid("Paimon row range start exceeds end"));
-        }
-        Ok(Self { from, to })
-    }
-    pub const fn from(&self) -> i64 {
-        self.from
-    }
-    pub const fn to(&self) -> i64 {
-        self.to
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct PaimonSplit {
-    snapshot_id: i64,
-    schema_id: i64,
-    partition_arity: i32,
-    partition: Arc<[u8]>,
-    bucket: i32,
-    bucket_path: Arc<str>,
-    total_buckets: i32,
-    files: Arc<[PaimonDataFile]>,
-    data_deletion_files: Option<Arc<[Option<PaimonDeletionFile>]>>,
-    row_ranges: Option<Arc<[PaimonRowRange]>>,
-    raw_convertible: bool,
-    contains_delete_rows: bool,
+    pub(crate) id: [u8; 32],
+    pub(crate) unit: Arc<paimon::DataSplit>,
+    pub(crate) encoded: bytes::Bytes,
     weight: SplitWeight,
+    retained: u64,
+}
+
+impl std::fmt::Debug for PaimonSplit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaimonSplit")
+            .field("snapshot", &self.unit.snapshot_id())
+            .field("files", &self.unit.data_files().len())
+            .finish_non_exhaustive()
+    }
+}
+
+// The SDK intentionally skips live grants. Reject any representation needing
+// one, including an unrestricted response and a grant-less authorization mark.
+#[derive(serde::Deserialize)]
+struct Modes {
+    #[serde(default)]
+    query_auth_required: bool,
+    query_auth_response: Option<serde::de::IgnoredAny>,
+    object_location: Option<serde::de::IgnoredAny>,
+}
+
+fn check_unit(unit: &paimon::DataSplit, raw: &[u8]) -> Result<(), ConnectorError> {
+    let modes: Modes = serde_json::from_slice(raw).map_err(|_| crate::recipe::invalid())?;
+    if modes.query_auth_required
+        || modes.query_auth_response.is_some()
+        || modes.object_location.is_some()
+        || unit.is_streaming()
+        || unit.has_query_auth_rules()
+        || unit
+            .scores()
+            .is_some_and(|scores| scores.iter().any(|v| !v.is_finite()))
+    {
+        return Err(unsupported("Paimon split requires unsupported state"));
+    }
+    if unit.snapshot_id() <= 0
+        || unit.bucket_path().is_empty()
+        || unit.partition().arity() < 0
+        || unit.data_files().is_empty()
+        || unit
+            .data_files()
+            .iter()
+            .any(|f| f.file_name.is_empty() || f.schema_id < 0 || f.file_size < 0)
+        || unit.data_deletion_files().is_some_and(|list| {
+            list.len() != unit.data_files().len()
+                || list.iter().flatten().any(|d| {
+                    d.path().is_empty()
+                        || d.offset() < 0
+                        || d.length() <= 0
+                        || d.offset().checked_add(d.length()).is_none()
+                })
+        })
+        || unit
+            .row_ranges()
+            .is_some_and(|ranges| ranges.iter().any(|r| r.from() > r.to()))
+    {
+        return Err(crate::recipe::invalid());
+    }
+    Ok(())
 }
 
 impl PaimonSplit {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The public constructor validates the frozen PAI-1 split facts individually; a wrapper would add a public request type without changing that contract"
-    )]
-    pub fn try_new(
-        snapshot_id: i64,
-        schema_id: i64,
-        partition_arity: i32,
-        partition: Vec<u8>,
-        bucket: i32,
-        bucket_path: impl AsRef<str>,
-        total_buckets: i32,
-        files: Vec<PaimonDataFile>,
-        data_deletion_files: Option<Vec<Option<PaimonDeletionFile>>>,
-        row_ranges: Option<Vec<PaimonRowRange>>,
-        raw_convertible: bool,
-        contains_delete_rows: bool,
-        weight: SplitWeight,
+    pub(crate) fn freeze(id: [u8; 32], unit: paimon::DataSplit) -> Result<Self, ConnectorError> {
+        if unit
+            .scores()
+            .is_some_and(|v| v.iter().any(|s| !s.is_finite()))
+        {
+            return Err(unsupported("non-finite Paimon index score"));
+        }
+        let encoded = serde_json::to_vec(&unit).map_err(|_| crate::recipe::invalid())?;
+        Self::new(id, unit, encoded.into())
+    }
+
+    pub(crate) fn decode(id: [u8; 32], encoded: bytes::Bytes) -> Result<Self, ConnectorError> {
+        let unit = serde_json::from_slice(&encoded).map_err(|_| crate::recipe::invalid())?;
+        Self::new(id, unit, encoded)
+    }
+
+    fn new(
+        id: [u8; 32],
+        unit: paimon::DataSplit,
+        encoded: bytes::Bytes,
     ) -> Result<Self, ConnectorError> {
-        if snapshot_id == -1
-            || schema_id < 0
-            || partition_arity < 0
-            || bucket < 0
-            || total_buckets == 0
-            || total_buckets < -1
-            || (total_buckets > 0 && bucket >= total_buckets)
-        {
-            return Err(invalid("Paimon split facts are invalid"));
-        }
-        let minimum_partition_bytes = (((i64::from(partition_arity) + 71) / 64) * 8)
-            .saturating_add(i64::from(partition_arity).saturating_mul(8));
-        if !(partition_arity == 0 && partition.is_empty())
-            && i64::try_from(partition.len()).unwrap_or(i64::MAX) < minimum_partition_bytes
-        {
-            return Err(invalid("Paimon partition BinaryRow body is truncated"));
-        }
-        if data_deletion_files.is_some() {
-            return Err(unsupported(
-                "Paimon deletion-vector reads are unsupported in PAI-1",
-            ));
-        }
-        if row_ranges.is_some() {
-            return Err(unsupported(
-                "Paimon row-range reads are unsupported in PAI-1",
-            ));
-        }
-        if !contains_delete_rows
-            && files
-                .iter()
-                .any(|file| file.facts.delete_row_count.is_some_and(|count| count > 0))
-        {
-            return Err(invalid("Paimon split contradicts its delete-row summary"));
-        }
+        check_unit(&unit, &encoded)?;
+        // A standard split is 128 MiB of input. Estimate the SDK graph from
+        // the serialized variable data plus the concrete inline arrays.
+        let weight = SplitWeight::from_proportion(
+            (unit.total_size() as f64 / 134217728.0).clamp(0.01, 1.0),
+        )?;
+        let retained = size_of::<Self>()
+            .saturating_add(size_of::<paimon::DataSplit>())
+            .saturating_add(encoded.len().saturating_mul(2))
+            .saturating_add(std::mem::size_of_val(unit.data_files()))
+            .saturating_add(std::mem::size_of_val(
+                unit.data_deletion_files().unwrap_or_default(),
+            ))
+            .saturating_add(std::mem::size_of_val(unit.row_ranges().unwrap_or_default()))
+            .saturating_add(std::mem::size_of_val(unit.scores().unwrap_or_default()));
         Ok(Self {
-            snapshot_id,
-            schema_id,
-            partition_arity,
-            partition: Arc::from(partition),
-            bucket,
-            bucket_path: bounded_location(bucket_path.as_ref())?,
-            total_buckets,
-            files: Arc::from(files),
-            data_deletion_files: data_deletion_files.map(Arc::from),
-            row_ranges: row_ranges.map(Arc::from),
-            raw_convertible,
-            contains_delete_rows,
+            id,
+            unit: Arc::new(unit),
+            encoded,
             weight,
+            retained: retained as u64,
         })
     }
-    pub const fn snapshot_id(&self) -> i64 {
-        self.snapshot_id
+
+    pub fn recipe_id(&self) -> [u8; 32] {
+        self.id
     }
-    pub const fn schema_id(&self) -> i64 {
-        self.schema_id
+    pub fn snapshot_id(&self) -> i64 {
+        self.unit.snapshot_id()
     }
-    pub const fn partition_arity(&self) -> i32 {
-        self.partition_arity
-    }
-    pub fn partition(&self) -> &[u8] {
-        &self.partition
-    }
-    pub const fn bucket(&self) -> i32 {
-        self.bucket
-    }
-    pub fn bucket_path(&self) -> &str {
-        &self.bucket_path
-    }
-    pub const fn total_buckets(&self) -> i32 {
-        self.total_buckets
-    }
-    pub fn files(&self) -> &[PaimonDataFile] {
-        &self.files
-    }
-    pub fn data_deletion_files(&self) -> Option<&[Option<PaimonDeletionFile>]> {
-        self.data_deletion_files.as_deref()
-    }
-    pub fn row_ranges(&self) -> Option<&[PaimonRowRange]> {
-        self.row_ranges.as_deref()
-    }
-    pub const fn raw_convertible(&self) -> bool {
-        self.raw_convertible
-    }
-    pub const fn contains_delete_rows(&self) -> bool {
-        self.contains_delete_rows
+    pub fn file_count(&self) -> usize {
+        self.unit.data_files().len()
     }
 }
 
@@ -564,28 +291,7 @@ impl ConnectorSplit for PaimonSplit {
         self.weight
     }
     fn retained_size_in_bytes(&self) -> u64 {
-        let mut retained = size_of::<Self>()
-            .saturating_add(self.partition.len())
-            .saturating_add(self.bucket_path.len());
-        retained = self.files.iter().fold(retained, |sum, file| {
-            sum.saturating_add(file.retained_size())
-        });
-        if let Some(deletions) = &self.data_deletion_files {
-            retained = retained.saturating_add(
-                deletions
-                    .len()
-                    .saturating_mul(size_of::<Option<PaimonDeletionFile>>()),
-            );
-            retained = deletions
-                .iter()
-                .flatten()
-                .fold(retained, |sum, file| sum.saturating_add(file.path.len()));
-        }
-        if let Some(ranges) = &self.row_ranges {
-            retained =
-                retained.saturating_add(ranges.len().saturating_mul(size_of::<PaimonRowRange>()));
-        }
-        u64::try_from(retained).unwrap_or(u64::MAX)
+        self.retained
     }
 }
 
@@ -596,31 +302,6 @@ impl TypedConnectorReadTypes for PaimonReadTypes {
     type Column = PaimonColumn;
     type ReadView = PaimonReadView;
     type Split = PaimonSplit;
-}
-
-fn validate_strings(values: &[String]) -> Result<(), ConnectorError> {
-    if values.iter().any(|value| value.is_empty()) {
-        return Err(invalid("Paimon string vector is invalid"));
-    }
-    Ok(())
-}
-
-fn validate_optional_strings(values: &Option<Vec<String>>) -> Result<(), ConnectorError> {
-    if let Some(values) = values {
-        validate_strings(values)?;
-    }
-    Ok(())
-}
-
-fn strings_retained(values: &[String]) -> usize {
-    values.iter().fold(
-        values.len().saturating_mul(size_of::<String>()),
-        |sum, value| sum.saturating_add(value.len()),
-    )
-}
-
-fn optional_strings_retained(values: &Option<Vec<String>>) -> usize {
-    values.as_ref().map_or(0, |values| strings_retained(values))
 }
 
 fn bounded_location(value: &str) -> Result<Arc<str>, ConnectorError> {

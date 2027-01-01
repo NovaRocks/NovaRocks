@@ -184,7 +184,7 @@ impl Catalog {
         Ok(binding)
     }
 
-    async fn capture(&self, request: ConnectorTableRequest) -> Result<Binding> {
+    pub(super) async fn capture(&self, request: ConnectorTableRequest) -> Result<Binding> {
         let session = self.session(&request.table.catalog_name, &request.context)?;
         if matches!(
             request.resolution,

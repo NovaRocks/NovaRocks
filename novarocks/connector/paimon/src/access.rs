@@ -121,6 +121,10 @@ impl Installation {
         })
     }
 
+    pub(crate) fn handle(&self) -> &CatalogHandle {
+        &self.handle
+    }
+
     pub(crate) fn warehouse(&self) -> &Warehouse {
         &self.storage.warehouse
     }

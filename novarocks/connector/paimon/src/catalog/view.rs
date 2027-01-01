@@ -63,7 +63,7 @@ pub(super) fn unsupported() -> Error {
     )
 }
 
-fn check_schema(schema: &TableSchema) -> Result<()> {
+pub(crate) fn check_schema(schema: &TableSchema) -> Result<()> {
     if schema.id() < 0 || schema.fields().is_empty() {
         return Err(invalid());
     }
