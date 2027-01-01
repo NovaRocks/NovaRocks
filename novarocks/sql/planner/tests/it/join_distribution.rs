@@ -452,3 +452,84 @@ fn broadcast_transports_keys_and_live_payload_but_no_filter_only_columns() {
         .into()
     );
 }
+
+#[test]
+fn nearest_ranks_the_same_trade_instance_after_broadcasting_the_smaller_input() {
+    use novarocks_expression_types::ExprKind;
+    use novarocks_physical_plan::ValueOrigin;
+
+    let compiled = try_sql_source_with_optimizer_in(
+        installed![Numeric, Value, Aggregate, Conversion, Window],
+        "SELECT t.ts, q.price FROM (VALUES (1, 7), (1, 7)) t(sym, ts)
+         JOIN NEAREST (FROM quotes q WHERE t.sym = q.symbol
+                       MATCH q.quote_time <= t.ts) ON TRUE",
+        &["symbol", "quote_time", "price"].map(|name| Field::new(name, DataType::Int64, false)),
+        Default::default(),
+        SessionOptimizerSettings {
+            enable_materialized_view_rewrite: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let plan = compiled.plan();
+    let broadcast = plan
+        .edges()
+        .values()
+        .find(|edge| edge.partitioning.source == Distribution::Broadcast)
+        .expect("known small trades should become the build input");
+    let source = &plan.fragments()[&broadcast.source.fragment];
+    let mut uuid = Vec::new();
+    for (&sent, &(value, received)) in broadcast
+        .source
+        .projection
+        .iter()
+        .zip(&broadcast.destination.receive_mapping)
+    {
+        assert_eq!(sent, value);
+        if let ValueOrigin::Expr { node, root } = source.values()[&sent].origin
+            && let ExprKind::FunctionCall { function, .. } =
+                &source.root_expression(node, root).unwrap().kind
+            && function
+                .function_id
+                .as_str()
+                .starts_with("builtin.scalar/uuid/")
+        {
+            uuid.push(received);
+        }
+    }
+    let [instance] = uuid.as_slice() else {
+        panic!("the broadcast must carry one projected UUID")
+    };
+    let pairs = &plan.fragments()[&broadcast.destination.fragment];
+    assert!(
+        pairs
+            .nodes()
+            .values()
+            .any(|node| matches!(node.kind, NodeKind::Scan { .. }))
+    );
+    assert!(pairs.nodes().values().any(|node| matches!(&node.kind,
+        NodeKind::HashJoin { distribution: JoinDistribution::BroadcastBuild,
+            condition: HashJoinCondition::Ordinary {keys, residual: Some(_)}, .. }
+        if keys.len() == 1 && node.output.columns.contains(instance))));
+    let repartition = plan
+        .edges()
+        .values()
+        .find(|edge| {
+            edge.source.fragment == broadcast.destination.fragment
+                && matches!(&edge.partitioning.source, Distribution::Hash { keys, .. }
+                if keys.as_ref() == [*instance])
+        })
+        .expect("all candidates of the original trade must meet again");
+    let imported = repartition
+        .destination
+        .receive_mapping
+        .iter()
+        .find(|(value, _)| value == instance)
+        .unwrap()
+        .1;
+    let ranked = &plan.fragments()[&repartition.destination.fragment];
+    assert!(ranked.nodes().values().any(|node| matches!(&node.kind,
+        NodeKind::Window(window) if window.partition_by.len() == 1
+            && expression_value(ranked, node.id, window.partition_by[0].expr) == Some(imported))));
+    assert_eq!(plan.result_port().unwrap().fields.len(), 2);
+}

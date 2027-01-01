@@ -281,6 +281,25 @@ impl PaimonSplit {
     pub fn snapshot_id(&self) -> i64 {
         self.unit.snapshot_id()
     }
+    /// Physical observations only. Neither a level nor a non-empty deletion
+    /// list in isolation determines the SDK reader's merge strategy.
+    #[cfg(feature = "testkit")]
+    pub fn file_observations(&self) -> Vec<(i32, Option<i64>, bool)> {
+        let deletions = self.unit.data_deletion_files().unwrap_or_default();
+        self.unit
+            .data_files()
+            .iter()
+            .enumerate()
+            .map(|(i, file)| {
+                (
+                    file.level,
+                    file.delete_row_count,
+                    deletions.get(i).is_some_and(Option::is_some),
+                )
+            })
+            .collect()
+    }
+
     pub fn file_count(&self) -> usize {
         self.unit.data_files().len()
     }

@@ -108,20 +108,20 @@ fn rule_summaries(detail: &Value) -> Result<Vec<&Value>> {
     Ok(rules.iter().collect())
 }
 
-/// A statement that a rewrite rule refuses keeps what the optimizer recorded
-/// up to that point.
+/// Leave VALUES without a physical implementation for this statement only.
+/// The failed search must retain the rules recorded before it stopped.
 fn failed_planning(actor: &TrinoClient) -> Result<()> {
     let pages = actor.execute(
-        "SELECT count(*) FROM TABLE(sequence(1, 3)) AS t(a) \
-         WHERE a > (SELECT sum(b) FROM TABLE(sequence(1, 3)) AS u(b) WHERE b < a)",
+        "WITH SESSION novarocks_disable_optimizer_rules = 'ValuesToPhysical' \
+         SELECT sum(x) FROM (VALUES 1, 2, 3) t(x)",
     )?;
     let query = actor.bind_query_details(pages.first().context("missing failed POST")?)?;
     let page = super::terminal(&pages)?.json()?;
     ensure!(
         page["error"]["message"]
             .as_str()
-            .is_some_and(|message| message.contains("non-EQ correlated predicate")),
-        "a correlated range predicate no longer fails in the optimizer: {page}"
+            .is_some_and(|message| message.contains("no feasible plan for group")),
+        "disabling the VALUES implementation did not fail physical search: {page}"
     );
     let detail = super::require_detail_error(&query, &page)?;
     ensure!(

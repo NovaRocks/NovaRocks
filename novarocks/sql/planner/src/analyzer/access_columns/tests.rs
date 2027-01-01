@@ -62,7 +62,13 @@ fn names(values: &[&str]) -> Names {
 
 #[test]
 fn wildcard_keeps_visible_names_and_count_keeps_the_empty_read() {
-    for sql in ["SELECT * FROM t1", "SELECT a.* FROM t1 a", "TABLE t1"] {
+    for sql in [
+        "SELECT * FROM t1",
+        "SELECT a.* FROM t1 a",
+        "SELECT db.t1.* FROM db.t1",
+        "TABLE t1",
+        "TABLE db.t1 ORDER BY db.t1.k1",
+    ] {
         let result = reads(sql);
         assert_eq!(result.len(), 1);
         assert_eq!(
@@ -100,10 +106,74 @@ fn references_survive_pruning_join_and_nested_scopes() {
 fn file_is_a_separate_explicit_column_in_all_clauses() {
     for sql in [
         "SELECT _file FROM t1",
+        "SELECT db.t1._file FROM db.t1",
+        "SELECT db.t1._file FROM cat.db.t1",
+        "SELECT cat.db.t1._file FROM cat.db.t1",
         "SELECT 1 FROM t1 WHERE _file IS NOT NULL",
         "SELECT 1 FROM t1 t ORDER BY t._file",
     ] {
         assert_eq!(reads(sql)[0].relation().unwrap().columns, names(&["_file"]));
+    }
+}
+
+#[test]
+fn nearest_preserves_qualified_reads_when_table_names_overlap() {
+    let functions = sql_catalog![Value, Window, Numeric, Collection];
+    for (sql, left, right) in [
+        (
+            "SELECT a.t1.k1, b.t1._file FROM a.t1 CROSS JOIN b.t1",
+            names(&["k1"]),
+            names(&["_file"]),
+        ),
+        (
+            "SELECT a.t1.v1, b.t1._file FROM a.t1 LEFT JOIN NEAREST (
+                FROM b.t1 MATCH b.t1.k1 <= a.t1.k1
+            ) ON TRUE",
+            names(&["k1", "v1"]),
+            names(&["k1", "_file"]),
+        ),
+        (
+            "SELECT a.db.t1.k1, b.db.t1.k2 FROM a.db.t1 CROSS JOIN b.db.t1",
+            names(&["k1"]),
+            names(&["k2"]),
+        ),
+    ] {
+        let (_, _, mut factory) = analyze(functions, &parse_query(sql).unwrap(), &WithFile, "db")
+            .unwrap_or_else(|error| panic!("{sql}: {error}"));
+        let reads = factory.access.take();
+        let mut tables = reads.iter().filter_map(AccessRecord::relation);
+        assert_eq!(tables.next().unwrap().columns, left, "{sql}");
+        assert_eq!(tables.next().unwrap().columns, right, "{sql}");
+    }
+}
+
+#[test]
+fn nearest_respects_ambiguous_suffixes_and_nearer_row_bases() {
+    use crate::analyze_error::AnalyzeErrorKind;
+
+    let functions = sql_catalog![Value, Window, Numeric, Collection];
+    for (sql, expected) in [
+        (
+            "SELECT t1.k1 FROM a.t1 CROSS JOIN b.t1",
+            AnalyzeErrorKind::AmbiguousName,
+        ),
+        (
+            "SELECT db.t1.k1 FROM a.db.t1 CROSS JOIN b.db.t1",
+            AnalyzeErrorKind::AmbiguousName,
+        ),
+        (
+            "SELECT db.t1._file FROM db.t1 AS t1",
+            AnalyzeErrorKind::UnknownColumn,
+        ),
+        (
+            "SELECT 1 FROM a.t1 CROSS JOIN NEAREST (
+                FROM (VALUES 1) a(t1) MATCH a.t1.k1 <= 2
+            )",
+            AnalyzeErrorKind::TypeMismatch,
+        ),
+    ] {
+        let error = analyze(functions, &parse_query(sql).unwrap(), &WithFile, "db").unwrap_err();
+        assert_eq!(error.kind(), expected, "{sql}");
     }
 }
 
@@ -213,9 +283,11 @@ fn mutation_scan_keeps_only_source_references_and_explicit_target_uses() {
         panic!("table")
     };
     table.name.span = SYNTHETIC;
+    let target_alias = target.alias.clone();
     select.projection[0] = build::qualified_wildcard(vec![build::ident("t", false)]).unwrap();
+    // MERGE reuses the original target alias on an internal column.
     select.projection[1] = build::item(
-        build::column(build::ident("t", false), build::ident("_file", false)),
+        build::column(target_alias, build::ident("_file", false)),
         None,
     );
     let (_, _, mut factory) = analyze_with_write_assignments_and_sql_semantics(
@@ -809,4 +881,67 @@ fn a_materialized_view_that_serves_the_read_is_the_only_reference() {
     };
     let access = chain.bind("alice", "SELECT x FROM daily");
     assert_eq!(described(&access.references).0, [("daily", "-", true)]);
+}
+
+/// Check private occurrence IDs and source names after renaming the right input.
+#[test]
+fn nearest_predicates_register_the_original_columns_without_exposing_lineage() {
+    let functions = sql_catalog![Value, Window, Numeric, Collection];
+    for (projection, alias, expected) in [
+        ("1", "best(ts, sym, px)", vec!["k1", "k2"]),
+        ("best.px", "best(ts, sym, px)", vec!["k1", "k2", "v2"]),
+        ("best.*", "best", vec!["k1", "k2", "v2"]),
+        ("best._file", "best", vec!["k1", "k2", "_file"]),
+    ] {
+        let sql = format!(
+            "SELECT {projection} FROM t1 t LEFT JOIN NEAREST (FROM t2 q WHERE q.k2 = t.k2 MATCH q.k1 <= t.k1) {alias} ON TRUE"
+        );
+        let (_, _, mut factory) =
+            analyze(functions, &parse_query(&sql).unwrap(), &WithFile, "db").unwrap();
+        let reads = factory.access.take();
+        let columns = |table| {
+            reads
+                .iter()
+                .filter_map(|item| item.relation())
+                .find(|read| read.relation.table == table)
+                .unwrap()
+                .columns
+                .clone()
+        };
+        assert_eq!(columns("t1"), names(&["k1", "k2"]), "{sql}");
+        assert_eq!(columns("t2"), names(&expected), "{sql}");
+    }
+    let sql = "SELECT best._file FROM t1 t LEFT JOIN NEAREST (FROM t2 q MATCH q.k1 <= t.k1) best(ts,sym,px) ON TRUE";
+    let error = analyze(functions, &parse_query(sql).unwrap(), &WithFile, "db").unwrap_err();
+    assert_eq!(
+        error.kind(),
+        crate::analyze_error::AnalyzeErrorKind::UnknownColumn
+    );
+}
+
+/// The qualified outer name and the shadowing ROW base have different
+/// source IDs, even though both appear in the text as t.id.
+#[test]
+fn nearest_registers_the_local_row_for_predicates_and_the_outer_column_for_projection() {
+    let functions = sql_catalog![Value, Numeric, Window, Collection];
+    for clauses in ["WHERE t.id = 1 MATCH q.v <= 2", "MATCH t.id <= 2"] {
+        for projection in ["1", "t.id"] {
+            let sql = format!(
+                "SELECT {projection} FROM t1 t(id,b,c) LEFT JOIN NEAREST (FROM iv_orders q(v,a,b,t) {clauses}) ON TRUE"
+            );
+            let (_, _, mut factory) =
+                analyze(functions, &parse_query(&sql).unwrap(), &TestCatalog, "db")
+                    .unwrap_or_else(|e| panic!("{sql}: {e}"));
+            let reads = factory.access.take();
+            let table = |name| {
+                reads
+                    .iter()
+                    .filter_map(|item| item.relation())
+                    .find(|r| r.relation.table == name)
+                    .unwrap()
+            };
+            assert_eq!(table("t1").columns.contains("k1"), projection == "t.id");
+            assert!(table("iv_orders").columns.contains("details"));
+        }
+    }
 }

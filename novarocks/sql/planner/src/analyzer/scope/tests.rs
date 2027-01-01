@@ -168,3 +168,31 @@ fn select_star_does_not_expose_row_lineage_pseudo_columns() {
         .collect();
     assert_eq!(names, vec!["id"]);
 }
+
+#[test]
+fn compound_names_stop_at_the_nearest_column_prefix() {
+    let factory = test_factory();
+    let ty = FunctionValueType::new(DataType::Int32, false);
+    let t = novarocks_sql_parser::build::ident("t", false);
+    let k = novarocks_sql_parser::build::ident("k", false);
+    let mut outer = AnalyzerScope::new(factory.clone());
+    let outer_id = outer.add_column(Some("t"), "k", ty.clone());
+    let mut local = AnalyzerScope::new(factory.clone());
+    let local_id = local.add_column(Some("q"), "t", ty.clone());
+    local.bind_enclosing(&outer);
+    assert_eq!(local.compound_base(&[&t, &k]).unwrap().0, 0);
+    assert_eq!(local.level(local_id), 0);
+    assert_eq!(local.level(outer_id), 1);
+    assert_eq!(local.iter_columns().count(), 1);
+    let mut inner = AnalyzerScope::new(factory.clone());
+    inner.include_outer(&local);
+    assert_eq!(inner.compound_base(&[&t, &k]).unwrap().0, 0);
+    let mut peer = AnalyzerScope::new(factory);
+    peer.add_column(Some("t"), "k", ty);
+    peer.add_column(
+        Some("q"),
+        "t",
+        FunctionValueType::new(DataType::Int64, false),
+    );
+    assert_eq!(peer.compound_base(&[&t, &k]).unwrap().0, 1);
+}

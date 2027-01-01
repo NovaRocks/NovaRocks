@@ -24,9 +24,22 @@ INSERT INTO orders VALUES (1, 10, DATE '2026-12-30'), (2, NULL, DATE '2026-12-30
 INSERT INTO orders VALUES (1, 10, DATE '2026-12-30'), (3, 50, DATE '2026-12-30'),
   (4, 10, DATE '2026-12-31');
 
+CREATE TABLE orders_limit (order_id INT, amount INT, dt DATE) PARTITIONED BY (dt)
+TBLPROPERTIES ('file.format'='parquet', 'write-only'='true',
+  'source.split.target-size'='1 mb', 'source.split.open-file-cost'='1 mb');
+INSERT INTO orders_limit VALUES (1,50,DATE '2026-12-30'),(2,NULL,DATE '2026-12-30');
+INSERT INTO orders_limit VALUES (3,10,DATE '2026-12-30'),(4,10,DATE '2026-12-30');
+
+CREATE TABLE orders_wide (order_id INT, payload STRING, dt DATE) PARTITIONED BY (dt)
+TBLPROPERTIES ('file.format'='parquet', 'file.compression'='uncompressed', 'write-only'='true');
+INSERT INTO orders_wide SELECT CAST(id + 1 AS INT), repeat(sha2(CAST(id AS STRING), 256), 4096),
+  IF(id < 2,DATE '2026-12-30',DATE '2026-12-31') FROM range(4);
+
 CREATE TABLE append_rename (id INT, old_name STRING)
 TBLPROPERTIES ('file.format' = 'parquet', 'write-only' = 'true');
 INSERT INTO append_rename VALUES (1, 'before-a'), (2, 'before-b');
+
+CALL {{CATALOG}}.sys.create_tag(table => '{{DATABASE}}.append_rename', tag => 'before_rename');
 
 CREATE TABLE split_scale (id BIGINT, shard INT) PARTITIONED BY (shard)
 TBLPROPERTIES ('file.format' = 'parquet', 'write-only' = 'true');
@@ -299,6 +312,29 @@ TBLPROPERTIES (
 );
 INSERT INTO unsupported_multi_sequence VALUES (1, 1, 1, 'multi-sequence');
 
+CREATE TABLE orders_change (id INT, amount INT)
+TBLPROPERTIES ('primary-key'='id','bucket'='1','file.format'='parquet','write-only'='true','deletion-vectors.enabled'='false');
+INSERT INTO orders_change VALUES (1,10),(2,10),(3,10);
+
+CREATE TABLE pk_first (id INT, value STRING)
+TBLPROPERTIES ('primary-key'='id','bucket'='1','merge-engine'='first-row','write-only'='true');
+INSERT INTO pk_first VALUES (1,'first');
+
+CREATE TABLE pk_partial (id INT, a INT, b INT)
+TBLPROPERTIES ('primary-key'='id','bucket'='1','merge-engine'='partial-update','write-only'='true');
+INSERT INTO pk_partial VALUES (1,11,20);
+
+CREATE TABLE pk_history (id INT, seq BIGINT)
+TBLPROPERTIES ('primary-key'='id','bucket'='1','sequence.field'='seq','write-only'='true');
+INSERT INTO pk_history SELECT 1, id FROM range(32768);
+
+CREATE TABLE mixed_append (id BIGINT)
+TBLPROPERTIES ('file.format'='parquet','write-only'='true');
+INSERT INTO mixed_append VALUES (-1);
+
+CREATE TABLE negative_time (id INT, t TIMESTAMP_NTZ) TBLPROPERTIES ('file.format'='parquet');
+INSERT INTO negative_time VALUES (1,TIMESTAMP '1969-12-31 23:59:59.999999'), (2,NULL);
+
 SELECT concat('NR_ORACLE|s1|append_none|', to_json(named_struct('id', id, 'value', value)))
 FROM append_none ORDER BY id;
 SELECT concat('NR_ORACLE|s1|append_snappy|', to_json(named_struct('id', id, 'value', value)))
@@ -364,3 +400,15 @@ SELECT concat('NR_ORACLE|s1|append_rename|', to_json(named_struct('id', id, 'old
 FROM append_rename ORDER BY id;
 SELECT concat('NR_ORACLE|s1|pk_sequence_late_lower|', to_json(named_struct('count', count(*))))
 FROM pk_sequence WHERE id = 5 AND value = 'late-lower';
+
+SELECT concat('NR_ORACLE|s1|orders_change|', to_json(named_struct('id', id, 'amount', amount))) FROM orders_change ORDER BY id;
+SELECT concat('NR_ORACLE|s1|pk_first|', to_json(named_struct('id', id, 'value', value))) FROM pk_first ORDER BY id;
+SELECT concat('NR_ORACLE|s1|pk_partial|', to_json(named_struct('id', id, 'a', a, 'b', b))) FROM pk_partial ORDER BY id;
+SELECT concat('NR_ORACLE|s1|pk_history|', to_json(named_struct('id', id, 'seq', seq))) FROM pk_history ORDER BY id;
+SELECT concat('NR_ORACLE|s1|mixed_append|', to_json(named_struct('n', count(*), 'total', sum(id), 'distinct', count(DISTINCT id)))) FROM mixed_append;
+SELECT concat('NR_ORACLE|s1|negative_time|', to_json(named_struct('id', id,'t', coalesce(CAST(t AS STRING),'null')))) FROM negative_time ORDER BY id;
+
+SELECT concat('NR_ORACLE|s1|orders_limit|', to_json(named_struct('order_id', order_id,
+  'amount', amount, 'dt', CAST(dt AS STRING)))) FROM orders_limit ORDER BY order_id;
+SELECT concat('NR_ORACLE|s1|orders_wide|', to_json(named_struct('order_id', order_id,
+  'length', length(payload), 'dt', CAST(dt AS STRING)))) FROM orders_wide ORDER BY order_id;

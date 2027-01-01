@@ -57,6 +57,7 @@ pub(crate) use expression_typing::negation_for_test;
 #[cfg(test)]
 mod load_op_column;
 mod logical_output;
+mod nearest;
 mod order_by;
 #[allow(
     dead_code,
@@ -2610,7 +2611,13 @@ impl<'a> AnalyzerContext<'a> {
                 let mut left = self.new_scope();
                 self.collect_relation_scope(&join_rel.left, &mut left)?;
                 let mut right = self.new_scope();
-                self.collect_relation_scope(&join_rel.right, &mut right)?;
+                if let Some(nearest) = &join_rel.nearest
+                    && let Some(alias) = &nearest.alias
+                {
+                    right.add_aliased_fields(alias, &nearest.output);
+                } else {
+                    self.collect_relation_scope(&join_rel.right, &mut right)?;
+                }
                 scope.merge(&AnalyzerScope::join(
                     left,
                     right,

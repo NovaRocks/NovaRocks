@@ -129,3 +129,47 @@ grp	a	b	rka	rkb
 grp	a	b	rka	rkb
 1	10	4	4	1
 1	20	3	3	2
+
+-- query 47
+-- types	integer	integer
+k	x
+1	2
+2	1
+
+-- query 48
+-- types	integer	bigint
+k	n
+1	1
+2	1
+
+-- query 51
+-- types	integer	integer
+k	x
+1	2
+2	1
+
+-- query 52
+-- types	integer	bigint
+k	n
+1	1
+2	1
+
+-- query 53
+-- types	integer	integer
+k	x
+1	2
+2	1
+
+-- query 54
+-- types	integer	integer
+k	x
+1	2
+2	1
+
+-- query 57
+
+-- query 59
+-- types	integer	integer
+k	x
+1	2
+2	1

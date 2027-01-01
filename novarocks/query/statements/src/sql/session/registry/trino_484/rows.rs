@@ -136,7 +136,7 @@ pub(super) const SYSTEM: &[StandardProperty] = &[
     property!("non_estimatable_predicate_approximation_enabled", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Approximate the cost of filters which cannot be accurately estimated even with complete statistics"),
     property!("optimize_duplicate_insensitive_joins", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Optimize duplicate insensitive joins"),
     property!("optimize_metadata_queries", Kind::Boolean, false, Domain::Any, Effect::QuerySemantics, "Enable optimization for metadata queries"),
-    property!("optimize_top_n_ranking", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Use top N ranking optimization"),
+    property!("optimize_top_n_ranking", Kind::Boolean, false, Domain::Any, Effect::Applied, "Use top N ranking optimization"),
     property!("output_pages_validation_enabled", Kind::Boolean, true, Domain::Any, Effect::QuerySemantics, "Runtime validation of blocks in source pages"),
     property!("page_partitioning_buffer_pool_size", Kind::Integer, true, Domain::Any, Effect::Tuning, "Maximum number of free buffers in the per task partitioned page buffer pool. Setting this to zero effectively disables the pool"),
     property!("pre_aggregate_case_aggregations_enabled", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Pre-aggregate rows before GROUP BY with multiple CASE aggregations on same column"),

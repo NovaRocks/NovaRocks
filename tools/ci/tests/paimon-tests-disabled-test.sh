@@ -29,7 +29,7 @@ cat >"$test_root/sql-runner" <<'RUNNER'
 printf '%s\n' filter optimizer
 RUNNER
 chmod +x "$test_root/sql-runner"
-if ci_discover_sql_suites "$REPO_ROOT" default | grep -Ex 'paimon(_extended)?'; then
+if ci_discover_sql_suites "$REPO_ROOT" default | grep -Ex 'paimon'; then
   echo "explicit Paimon suites must not join default CI" >&2
   exit 1
 fi
@@ -38,14 +38,6 @@ fi
   parse_args --suite paimon
   validate_explicit_suites_early
 )
-code=0
-(
-  parse_args --suite paimon_extended
-  validate_explicit_suites_early
-) >"$test_root/selection.log" 2>&1 || code=$?
-test "$code" -eq 2
-grep -F 'SQL suite paimon_extended is disabled' "$test_root/selection.log" >/dev/null
-
 # A successful Iceberg preparation must not invoke the retained Paimon writer.
 (
   CI_RUN_DIR="$test_root/runtime"

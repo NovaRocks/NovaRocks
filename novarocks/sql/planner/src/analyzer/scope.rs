@@ -40,6 +40,13 @@ pub(super) type ScopedField = (
     Option<String>,
 );
 
+// Keep identifier boundaries: a quoted "a.b" is not the path a.b.
+type QualifiedName = (Rc<[String]>, String);
+
+fn short_name(qualifier: &str, name: String) -> QualifiedName {
+    (Rc::from([qualifier.to_lowercase()]), name)
+}
+
 /// Tracks column names and types visible at the current query level.
 /// Similar to `ExprScope` in `resolve.rs` but without physical binding
 /// (no tuple_id / slot_id).
@@ -47,8 +54,8 @@ pub(super) type ScopedField = (
 pub(super) struct AnalyzerScope {
     /// Shared factory for allocating globally unique ColumnIds.
     factory: Rc<RefCell<ColumnRefFactory>>,
-    /// (qualifier_lower, col_name_lower) -> (ColumnId, FunctionValueType)
-    qualified: HashMap<(String, String), (ColumnId, FunctionValueType)>,
+    /// Each visible suffix of an unaliased relation has its own binding.
+    qualified: HashMap<QualifiedName, (ColumnId, FunctionValueType)>,
     /// col_name_lower -> (ColumnId, FunctionValueType)
     unqualified: HashMap<String, (ColumnId, FunctionValueType)>,
     /// Ordered columns for SELECT * expansion:
@@ -57,10 +64,12 @@ pub(super) struct AnalyzerScope {
     /// Relation names are sequences of identifiers. A dot inside quotes is data.
     relation_paths: HashMap<ColumnId, Rc<[String]>>,
     outer_levels: HashMap<ColumnId, usize>,
+    /// Preserve the original reference for join kinds that disallow correlation.
+    first_parent_read: Cell<Option<Span>>,
     /// Keep ambiguity with the binding at the nearest query level. A name
     /// can be ambiguous without a qualifier and unique with one.
     ambiguous_names: HashSet<String>,
-    ambiguous_qualified: HashSet<(String, String)>,
+    ambiguous_qualified: HashSet<QualifiedName>,
     lambda_frames: RefCell<Vec<Vec<LambdaParam>>>,
     next_lambda_slot: Rc<Cell<i32>>,
     pattern: PatternContext,
@@ -90,6 +99,7 @@ impl AnalyzerScope {
             ordered: Vec::new(),
             relation_paths: HashMap::new(),
             outer_levels: HashMap::new(),
+            first_parent_read: Cell::default(),
             ambiguous_names: HashSet::new(),
             ambiguous_qualified: HashSet::new(),
             lambda_frames: RefCell::default(),
@@ -374,7 +384,7 @@ impl AnalyzerScope {
     ) {
         let name = name.to_lowercase();
         if let Some(qualifier) = qualifier {
-            let key = (qualifier.to_lowercase(), name.clone());
+            let key = short_name(qualifier, name.clone());
             if self
                 .qualified
                 .insert(key.clone(), (column_id, value_type.clone()))
@@ -467,7 +477,7 @@ impl AnalyzerScope {
         if let Some(q) = qualifier {
             return self
                 .qualified
-                .get(&(q.to_lowercase(), name_lower))
+                .get(&short_name(q, name_lower))
                 .cloned()
                 .ok_or_else(|| {
                     reserved_name_error(name)
@@ -493,8 +503,92 @@ impl AnalyzerScope {
         let resolved = self
             .resolve_value_type(qualifier, name)
             .map_err(|message| AnalyzeError::unknown_column(message, span))?;
-        self.factory.borrow_mut().access.reference(resolved.0, span);
+        self.record_reference(resolved.0, span, span);
         Ok(resolved)
+    }
+
+    fn record_reference(&self, id: ColumnId, reference_span: Span, column_span: Span) {
+        if self.level(id) == 1
+            && self
+                .first_parent_read
+                .get()
+                .is_none_or(|first| reference_span.start() < first.start())
+        {
+            self.first_parent_read.set(Some(reference_span));
+        }
+        // A generated MERGE target column can carry a user-authored
+        // qualifier. Only the column token identifies the access origin.
+        self.factory.borrow_mut().access.reference(id, column_span);
+    }
+
+    pub(super) fn has_fields(&self) -> bool {
+        !self.ordered.is_empty() || !self.unqualified.is_empty()
+    }
+
+    pub(super) fn first_parent_read(&self) -> Option<Span> {
+        self.first_parent_read.get()
+    }
+
+    /// Prefer the nearest query level, then its longest column prefix.
+    /// Any remaining identifiers dereference ROW fields on that column.
+    pub(super) fn compound_base(
+        &self,
+        parts: &[&ast::Ident],
+    ) -> Result<(usize, TypedExpr), AnalyzeError> {
+        let first = parts[0];
+        let name = first.value.to_lowercase();
+        let mut nearest = self.unqualified.get(&name).map(|(id, _)| self.level(*id));
+        let mut selected = None;
+        for index in 1..parts.len().min(4) {
+            let key: QualifiedName = (
+                parts[..index]
+                    .iter()
+                    .map(|part| part.value.to_lowercase())
+                    .collect(),
+                parts[index].value.to_lowercase(),
+            );
+            let Some(binding) = self.qualified.get(&key) else {
+                continue;
+            };
+            let level = self.level(binding.0);
+            if nearest.is_none_or(|depth| level <= depth) {
+                nearest = Some(level);
+                selected = Some((key, binding));
+            }
+        }
+        let (index, qualifier, column, (column_id, value_type)) =
+            if let Some((key, binding)) = selected {
+                let index = key.0.len();
+                let span = first.span.cover(parts[index].span);
+                if self.ambiguous_qualified.contains(&key) {
+                    return Err(AnalyzeError::ambiguous_name(
+                        format!("Column '{}' is ambiguous", parts[index].value),
+                        span,
+                    ));
+                }
+                self.record_reference(binding.0, span, parts[index].span);
+                (index, key.0.last().cloned(), key.1, binding.clone())
+            } else if let Some(parameter) = self.lambda_parameter(&first.value) {
+                return Ok((0, parameter));
+            } else {
+                (
+                    0,
+                    None,
+                    name,
+                    self.resolve_at(None, &first.value, first.span)?,
+                )
+            };
+        Ok((
+            index,
+            TypedExpr {
+                kind: ExprKind::ColumnRef {
+                    column_id,
+                    qualifier,
+                    column,
+                },
+                value_type,
+            },
+        ))
     }
 
     /// Star expansion retains every occurrence. Only singular lookup must
@@ -510,7 +604,7 @@ impl AnalyzerScope {
                 !self.ambiguous_qualified.is_empty()
                     && self
                         .ambiguous_qualified
-                        .contains(&(q.to_lowercase(), name.to_lowercase()))
+                        .contains(&short_name(q, name.to_lowercase()))
             }
             None => {
                 !self.ambiguous_names.is_empty()
@@ -545,7 +639,7 @@ impl AnalyzerScope {
                 ty.clone(),
             );
             self.qualified.insert(
-                (qualifier.to_lowercase(), col.name.to_lowercase()),
+                short_name(qualifier, col.name.to_lowercase()),
                 (id, ty.clone()),
             );
             self.unqualified.insert(col.name.to_lowercase(), (id, ty));
@@ -575,7 +669,7 @@ impl AnalyzerScope {
         for (col, &id) in columns.iter().zip(column_ids) {
             let ty = super::helpers::column_value_type(col, control)?;
             self.qualified.insert(
-                (qualifier.to_lowercase(), col.name.to_lowercase()),
+                short_name(qualifier, col.name.to_lowercase()),
                 (id, ty.clone()),
             );
             self.unqualified.insert(col.name.to_lowercase(), (id, ty));
@@ -626,13 +720,6 @@ impl AnalyzerScope {
 
     fn extend_bindings(&mut self, other: &AnalyzerScope, source: ScopeSource) {
         self.extend_names(other, source);
-        self.relation_paths.extend(other.relation_paths.clone());
-        for (_, _, id, _, _) in &other.ordered {
-            let level = other.level(*id) + usize::from(matches!(source, ScopeSource::Outer));
-            if level > 0 {
-                self.outer_levels.insert(*id, level);
-            }
-        }
         self.ordered.extend_from_slice(&other.ordered);
     }
 
@@ -654,6 +741,19 @@ impl AnalyzerScope {
                     ambiguous.insert(key.clone());
                 }
             }
+        }
+        // Compare the levels of *different* lookup keys too: a local ROW
+        // prefix can hide a complete qualified name from the parent.
+        self.relation_paths.extend(other.relation_paths.clone());
+        if matches!(source, ScopeSource::Outer) {
+            for (id, _) in other.qualified.values().chain(other.unqualified.values()) {
+                self.outer_levels.insert(*id, other.level(*id) + 1);
+            }
+            for (_, _, id, _, _) in &other.ordered {
+                self.outer_levels.insert(*id, other.level(*id) + 1);
+            }
+        } else {
+            self.outer_levels.extend(&other.outer_levels);
         }
         extend(
             &mut self.qualified,
@@ -716,6 +816,50 @@ impl AnalyzerScope {
         fields
     }
 
+    /// Include explicitly addressable fields even when their unqualified
+    /// name was hidden by another input of the same join.
+    pub(super) fn relation_fields(&self) -> Vec<crate::analysis::AnalyzedOutputField> {
+        let mut fields: Vec<_> = self
+            .policy_fields()
+            .into_iter()
+            .map(|(mut field, hidden)| {
+                field.is_internal = hidden;
+                field
+            })
+            .collect();
+        let mut seen: HashSet<_> = fields.iter().map(|f| f.column_id).collect();
+        for ((_, name), (id, ty)) in &self.qualified {
+            if seen.insert(*id) {
+                fields.push(crate::analysis::AnalyzedOutputField {
+                    aliased: false,
+                    name: name.clone(),
+                    field_name: Some(name.clone()),
+                    column_id: *id,
+                    value_type: ty.clone(),
+                    is_internal: true,
+                });
+            }
+        }
+        fields[self.ordered.len()..].sort_by_key(|f| f.column_id.0);
+        fields
+    }
+
+    /// A relation alias replaces every former qualifier. A column list
+    /// also removes explicitly addressable hidden fields from that relation.
+    pub(super) fn add_aliased_fields(
+        &mut self,
+        alias: &str,
+        fields: &[crate::analysis::AnalyzedOutputField],
+    ) {
+        for field in fields {
+            if field.is_internal {
+                self.add_hidden_field(alias, field);
+            } else {
+                self.add_field(Some(alias), field);
+            }
+        }
+    }
+
     pub(super) fn iter_columns(
         &self,
     ) -> impl Iterator<
@@ -739,6 +883,25 @@ impl AnalyzerScope {
         for (_, _, id, _, _) in &self.ordered {
             self.relation_paths.insert(*id, path.clone());
         }
+        // Index all explicitly readable columns, including hidden ones. Do
+        // this before joining scopes so a short-name collision cannot erase
+        // either relation's longer names.
+        let fields = std::mem::take(&mut self.qualified);
+        for length in 2..=path.len() {
+            let suffix = if length == path.len() {
+                path.clone()
+            } else {
+                Rc::from(&path[path.len() - length..])
+            };
+            for (key, binding) in &fields {
+                let qualified = (suffix.clone(), key.1.clone());
+                if self.ambiguous_qualified.contains(key) {
+                    self.ambiguous_qualified.insert(qualified.clone());
+                }
+                self.qualified.insert(qualified, binding.clone());
+            }
+        }
+        self.qualified.extend(fields);
     }
 
     pub(super) fn level(&self, id: ColumnId) -> usize {

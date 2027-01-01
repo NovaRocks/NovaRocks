@@ -38,7 +38,7 @@ pub(super) struct RelationAlias<'r> {
     pub(super) span: novarocks_sql_parser::Span,
 }
 impl<'r> RelationAlias<'r> {
-    fn from_node(node: &'r ast::AliasedRelation) -> Result<Self, AnalyzeError> {
+    pub(super) fn from_node(node: &'r ast::AliasedRelation) -> Result<Self, AnalyzeError> {
         if node.column_names.as_ref().is_some_and(Vec::is_empty) {
             return Err(AnalyzeError::unsupported_query_shape(
                 "empty relation column aliases are not supported",
@@ -337,6 +337,7 @@ impl<'a> super::AnalyzerContext<'a> {
             condition,
             using,
             lateral,
+            nearest: None,
         }));
 
         Ok((current_rel, current_scope))
@@ -581,6 +582,9 @@ impl<'a> super::AnalyzerContext<'a> {
                         join.span,
                     ));
                 }
+                if let Some((nearest, alias)) = super::nearest::right_input(&join.right) {
+                    return self.analyze_nearest_join(join, outer_scope, nearest, alias);
+                }
                 let (left, scope) = self.analyze_from_with_outer(&join.left, outer_scope)?;
                 self.analyze_join_after_left(join, left, scope)
             }
@@ -607,10 +611,7 @@ impl<'a> super::AnalyzerContext<'a> {
             ast::Relation::Sampled(node) => self.analyze_sampled_relation(node, alias),
             ast::Relation::Pivot(node) => self.analyze_pivot(node, alias),
             ast::Relation::PatternRecognition(node) => self.analyze_row_pattern(node, alias),
-            ast::Relation::Nearest(_) => Err(AnalyzeError::unsupported_expression(
-                "relation profile is not supported",
-                factor.span(),
-            )),
+            ast::Relation::Nearest(node) => Err(super::nearest::invalid_position(node)),
         }
     }
 
@@ -1844,7 +1845,7 @@ impl<'a> super::AnalyzerContext<'a> {
     }
 }
 
-fn is_true_literal(expression: &ast::Expr) -> bool {
+pub(super) fn is_true_literal(expression: &ast::Expr) -> bool {
     matches!(
         expression,
         ast::Expr::Literal(ast::Literal {
