@@ -1209,7 +1209,14 @@ def verify_manifest(output_dir: Path, digest: str) -> dict[str, Any]:
         for name in ("objects", "formats"):
             if manifest.get(name + "_sha256") != sha256_file(output_dir / f"{name}.json"):
                 raise FixtureError(name + " digest mismatch")
-        expected_objects(output_dir)
+        inventory = expected_objects(output_dir)
+        for stage in STAGES[:stage_number(manifest["last_stage"]) + 1]:
+            receipt = read_json(output_dir / "stages" / f"{stage}.json")["publication"]
+            if (receipt["stage"] != stage or receipt["image_id"] != manifest["writer"]["image_id"]
+                    or receipt["sql_sha256"] != sha256_file(output_dir / "rendered" / f"{stage}.sql")):
+                raise FixtureError("stage receipt differs from manifest")
+        if receipt["objects"] != inventory or receipt["formats"] != read_json(output_dir / "formats.json"):
+            raise FixtureError("final stage inventory or formats differ")
     if manifest.get("secret_scan") != "passed":
         raise FixtureError("manifest does not record a successful secret scan")
     return manifest
@@ -1416,6 +1423,7 @@ def publish_stage(output_dir, runtime, scope, versions, definition, writer, stag
             atomic_write(history / name, (output_dir / name).read_bytes())
         ready.unlink()
 
+    objects = None
     try:
         write_json(output_dir / "state.json", state)
         sql = render_stage(stage)
@@ -1454,9 +1462,14 @@ def publish_stage(output_dir, runtime, scope, versions, definition, writer, stag
     except Exception as error:
         failure = {**state, "error": sanitize_output(str(error), runtime)}
         # Never replay a partial INSERT. Preserve evidence and require explicit cleanup.
-        with contextlib.suppress(FixtureError):
-            failure["objects"] = collect_objects(runtime, scope.warehouse_uri, allow_empty=True)
+        if objects is not None:
+            # Never adopt a changed inventory after detecting drift at publication.
+            failure["objects"] = objects
+        else:
+            with contextlib.suppress(FixtureError):
+                failure["objects"] = collect_objects(runtime, scope.warehouse_uri, allow_empty=True)
         write_json(output_dir / "FAILED.json", failure)
+        atomic_write(output_dir / "FAILED.sha256", sha256_file(output_dir / "FAILED.json").encode())
         raise FixtureError(failure["error"]) from None
 
 
@@ -1475,8 +1488,12 @@ def execute_cleanup(args: argparse.Namespace) -> int:
         elif pending.is_file():
             record = verify_manifest(root, pending.read_text().strip().removeprefix("sha256:"))
         else:
+            if not (root / "FAILED.sha256").is_file() or (
+                sha256_file(root / "FAILED.json") != (root / "FAILED.sha256").read_text()
+            ):
+                raise FixtureError("unverified failure record, manual review required")
             record = read_json(root / "FAILED.json")
-            if not isinstance(record.get("objects"), list):
+            if record.get("publication_version") != 2 or not isinstance(record.get("objects"), list):
                 raise FixtureError("missing failure inventory, manual review required")
         if record.get("run_id") != args.run_id:
             raise FixtureError("run id mismatch")

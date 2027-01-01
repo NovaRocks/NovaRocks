@@ -630,10 +630,18 @@ class FixtureContractTest(unittest.TestCase):
                 self.assertNotIn("test-secret", (output_dir / "FAILED.json").read_text())
                 with self.assertRaisesRegex(fixture.FixtureError, "not READY"):
                     fixture.execute_prepare(args)
+                inventory.side_effect = [
+                    [{"key": "foreign", "etag": "changed", "size": 1}], [], []
+                ]
                 with mock.patch.object(fixture, "cleanup_prefix") as remove:
                     with self.assertRaisesRegex(fixture.FixtureError, "inventory drift"):
                         fixture.execute_cleanup(args)
                     remove.assert_not_called()
+                    self.assertEqual(fixture.execute_cleanup(args), 0)
+                    remove.assert_called_once()
+                    self.assertTrue((output_dir / "CLEANED").is_file())
+                    with self.assertRaisesRegex(fixture.FixtureError, "already cleaned"):
+                        fixture.execute_cleanup(args)
 
     def test_lock_is_shared_between_distinct_directories(self):
         first = fixture.make_scope("one", "env", "definition")
