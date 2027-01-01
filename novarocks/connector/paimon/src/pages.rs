@@ -29,7 +29,10 @@ use arrow::{
 };
 use novarocks_connector_api::connector::read_stack::{PageOutputCustody, SourcePage};
 use novarocks_connector_types::ConnectorError as Error;
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 pub(crate) mod stream;
 #[cfg(test)]
@@ -87,15 +90,26 @@ fn page(
     let mut fresh = None;
     let mut exact = 0u64;
     let mut channels = Vec::<ArrayRef>::with_capacity(keys.len());
+    // Definition ordinals remain stable across projected SDK batches.
+    let positions: HashMap<_, _> = columns
+        .iter()
+        .enumerate()
+        .map(|(position, key)| (key.field_id(), position))
+        .collect();
+    let mut emitted = HashMap::<i32, usize>::new();
     for key in keys {
         resources.checkpoint()?;
         let array: ArrayRef = if key.name() == COUNT {
             grow(resources, &mut fresh, (rows as u64).saturating_mul(4))?;
             Arc::new(Int32Array::from_iter_values(std::iter::repeat_n(1, rows)))
         } else {
-            let index = key.output_ordinal() as usize;
+            let index = *positions.get(&key.field_id()).ok_or_else(invalid)?;
             if columns.get(index) != Some(key) {
                 return Err(invalid());
+            }
+            if let Some(prior) = emitted.insert(key.field_id(), channels.len()) {
+                channels.push(channels[prior].clone());
+                continue;
             }
             let a = batch.column(index);
             if let Some(strings) = a.as_any().downcast_ref::<StringArray>() {

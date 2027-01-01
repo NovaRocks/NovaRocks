@@ -51,6 +51,7 @@ pub(crate) struct Recipe {
     pub(crate) schema: TableSchema,
     pub(crate) snapshot: Option<Snapshot>,
     pub(crate) projection: Vec<i32>,
+    pub(crate) choices: crate::pushdown::Choices,
 }
 
 #[derive(Clone)]
@@ -80,6 +81,7 @@ pub(crate) fn invalid() -> Error {
 impl Recipe {
     pub(crate) fn validate(&self) -> Result<(), Error> {
         check_schema(&self.schema)?;
+        self.choices.check(&self.schema)?;
         if !ordinary(&self.database)
             || !ordinary(&self.name)
             || self.branch != "main"
@@ -97,7 +99,6 @@ impl Recipe {
         let ids: BTreeSet<_> = self.schema.fields().iter().map(|f| f.id()).collect();
         if ids.len() != self.schema.fields().len()
             || self.projection.iter().any(|id| !ids.contains(id))
-            || self.projection.iter().collect::<BTreeSet<_>>().len() != self.projection.len()
         {
             return Err(invalid());
         }
@@ -161,6 +162,7 @@ impl PaimonReadView {
             schema: t.schema.as_ref().clone(),
             snapshot: view.snapshot.as_deref().cloned(),
             projection,
+            choices: Default::default(),
         })
     }
     pub(crate) fn encode(recipe: Recipe) -> Result<Self, Error> {
@@ -206,6 +208,10 @@ impl PaimonReadView {
     }
     pub fn project(&self, columns: Vec<i32>) -> Result<Self, Error> {
         Self::encode(Recipe {
+            choices: crate::pushdown::Choices {
+                narrow: !columns.is_empty(),
+                ..self.recipe.choices.clone()
+            },
             projection: columns,
             ..self.recipe.as_ref().clone()
         })
@@ -231,8 +237,17 @@ impl PaimonReadView {
         Ok(table.copy_with_pinned_snapshot(r.snapshot.as_ref()))
     }
     pub(crate) fn builder<'a>(&self, table: &'a Table) -> Result<ReadBuilder<'a>, Error> {
-        // Keep every predicate input in the SDK batch. Only the page
-        // boundary selects output channels until projection is negotiated.
-        Ok(table.new_read_builder())
+        let mut builder = self.projected_builder(table)?;
+        crate::pushdown::configure(&mut builder, self.recipe.choices.filter.clone(), None);
+        Ok(builder)
+    }
+    pub(crate) fn projected_builder<'a>(&self, table: &'a Table) -> Result<ReadBuilder<'a>, Error> {
+        let mut builder = table.new_read_builder();
+        if self.recipe.choices.narrow && !self.projection().is_empty() {
+            let inputs = self.inputs()?;
+            let names: Vec<_> = inputs.iter().map(|k| k.name()).collect();
+            builder.with_projection(&names).map_err(sdk_error)?;
+        }
+        Ok(builder)
     }
 }

@@ -25,6 +25,7 @@ pub mod domain;
 mod file_io;
 mod options;
 mod pages;
+mod pushdown;
 mod read;
 mod read_compiler;
 pub use read::read_io_geometry;

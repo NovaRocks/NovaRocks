@@ -159,6 +159,7 @@ fn wire_contract_preserves_complete_units_and_refuses_bad_envelopes() {
 
 fn recipe() -> Recipe {
     Recipe{
+        choices:Default::default(),
         catalog:"lake".into(),generation:[1;32],origin:[7;32],database:"db".into(),name:"t".into(),
         location:"s3://lake/root/db.db/t".into(),branch:"main".into(),
         schema:serde_json::from_value(serde_json::json!({
@@ -173,7 +174,16 @@ fn wire_contract_rejects_wrong_owner_and_credentials_and_keeps_empty_explicit() 
     let view = PaimonReadView::encode(recipe()).unwrap();
     assert!(view.snapshot_id().is_none());
     assert_ne!(view.id, view.project(vec![0, 4]).unwrap().id);
-    assert!(view.project(vec![0, 0]).is_err());
+    let repeat = view.project(vec![4, 4, 0]).unwrap();
+    assert_eq!(repeat.keys().unwrap().len(), 3);
+    assert_eq!(repeat.inputs().unwrap(), view.keys().unwrap());
+    let narrow = view.project(vec![4]).unwrap();
+    assert_eq!(narrow.inputs().unwrap()[0].field_id(), 4);
+    assert_eq!(narrow.inputs().unwrap().len(), 1);
+    assert_eq!(
+        view.project(vec![]).unwrap().inputs().unwrap(),
+        view.columns().unwrap()
+    );
     assert!(view.project(vec![9]).is_err());
     let codec = PaimonReadWireCodec;
     let bytes = codec.encode_private(&view).unwrap();

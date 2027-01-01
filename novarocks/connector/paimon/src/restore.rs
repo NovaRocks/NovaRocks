@@ -149,3 +149,49 @@ pub async fn sdk_reference(
         })
         .boxed())
 }
+
+/// Check actual SDK Split order and early stop on the two-commit fixture.
+#[cfg(feature = "testkit")]
+pub async fn check_limit_inputs(
+    installation: &Arc<Installation>,
+    request: ConnectorRequestContext,
+    view: &PaimonReadView,
+) -> Result<(), Error> {
+    let io = installation.open(request, None)?;
+    let table = view.table(installation, &io)?;
+    let mut builder = table.new_read_builder();
+    let plan = builder.new_scan().plan().await.map_err(sdk_error)?;
+    if plan.splits().len() != 2 || plan.stats().final_splits != 2 {
+        return Err(invalid());
+    }
+    let read = builder.new_read().map_err(sdk_error)?;
+    for (unit, expected) in plan.splits().iter().zip([[1, 2], [3, 4]]) {
+        let mut stream = read
+            .to_arrow(std::slice::from_ref(unit))
+            .map_err(sdk_error)?;
+        let mut ids = Vec::new();
+        while let Some(batch) = stream.next().await {
+            let batch = batch.map_err(sdk_error)?;
+            let column = batch
+                .column_by_name("order_id")
+                .and_then(|a| a.as_any().downcast_ref::<arrow::array::Int32Array>())
+                .ok_or_else(invalid)?;
+            for id in column.iter() {
+                ids.push(id.ok_or_else(invalid)?);
+            }
+        }
+        ids.sort_unstable();
+        if ids != expected {
+            return Err(invalid());
+        }
+    }
+    builder.with_limit(2);
+    let hinted = builder.new_scan().plan().await.map_err(sdk_error)?;
+    if !hinted.stats().limit_early_stopped
+        || hinted.stats().final_splits != 1
+        || hinted.splits() != &plan.splits()[..1]
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}

@@ -51,6 +51,8 @@ MARKERS = ("ORACLE", "SNAPSHOT", "SCHEMA", "FILE", "MANIFEST")
 FIXTURE_KIND = "novarocks-paimon-read-v1"
 ALL_TABLES = (
     "orders",
+    "orders_limit",
+    "orders_wide",
     "orders_change",
     "pk_first",
     "pk_partial",
@@ -669,6 +671,13 @@ def validate_layout(output_dir, stage, markers, formats):
         raise FixtureError("mixed_append active formats differ from the stage")
     check_sequence(stage, file_map(markers, "pk_sequence"), formats["sequence_rows"],
                    file_map(previous, "pk_sequence") if previous else {})
+    limit = file_map(markers, "orders_limit")
+    if len(limit) != 2 or any(f["record_count"] != 2 for f in limit.values()):
+        raise FixtureError("orders_limit requires two two-row files before SDK plan validation")
+    wide = file_map(markers, "orders_wide")
+    if len({f["partition"] for f in wide.values()}) != 2 or not all(
+            formats["wide_chunks"].get(name) for name in wide):
+        raise FixtureError("orders_wide requires two partitions and separate payload chunks")
     orders = file_map(markers, "orders")
     if sum(formats["order_copies"].get(name, 0) == 1 for name in orders) != 2:
         raise FixtureError("duplicate order must occur once in each of two files")
@@ -1042,7 +1051,7 @@ def inspect_object_formats(
     manifest_codecs: dict[str, set[str]] = {}
     inspected: list[dict[str, str]] = []
     rename_schemas, order_copies, sequence_rows = {}, {}, {}
-    change_rows, stripes = {}, {}
+    change_rows, stripes, wide_chunks = {}, {}, {}
     for item in objects:
         key = str(item["key"])
         table = object_table(key)
@@ -1071,6 +1080,17 @@ def inspect_object_formats(
                         row == {"id": 1, "amount": 10}
                         for row in data.read(columns=["id", "amount"]).to_pylist()
                     )
+                if table == "orders_wide":
+                    for group in range(metadata.num_row_groups):
+                        block = metadata.row_group(group)
+                        for index in range(block.num_columns):
+                            col = block.column(index)
+                            if col.path_in_schema == "payload" and col.total_compressed_size > 0:
+                                offsets = (col.data_page_offset, col.dictionary_page_offset)
+                                wide_chunks.setdefault(basename, []).append({
+                                    "start": min(n for n in offsets if n is not None and n >= 0),
+                                    "length": col.total_compressed_size,
+                                })
                 if table == "orders_change":
                     change_rows[basename] = [(r["id"], r["amount"])
                                              for r in data.read(columns=["id", "amount"]).to_pylist()]
@@ -1139,6 +1159,7 @@ def inspect_object_formats(
         },
         "inspected": inspected,
         "rename_schemas": rename_schemas, "order_copies": order_copies,
+        "wide_chunks": wide_chunks,
         "sequence_rows": sequence_rows, "change_rows": change_rows, "orc": stripes,
     }
 
