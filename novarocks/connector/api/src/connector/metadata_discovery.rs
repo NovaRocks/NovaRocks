@@ -85,6 +85,8 @@ pub struct DiscoveryProjection {
 
 #[derive(Debug)]
 pub struct DiscoveredColumn {
+    /// Static connector annotation for information_schema.columns.extra_info.
+    pub extra_info: Option<&'static str>,
     pub name: Arc<str>,
     pub data_type: Option<FunctionValueType>,
     pub nullable: bool,
@@ -94,6 +96,8 @@ pub struct DiscoveredColumn {
 
 #[derive(Debug)]
 pub struct DiscoveredRelation {
+    /// A verified table in the same schema supplying connector column grants.
+    pub connector_column_source: Option<Arc<str>>,
     pub identity: ConnectorTableIdentity,
     pub kind: DiscoveryRelationKind,
     pub columns: Vec<DiscoveredColumn>,

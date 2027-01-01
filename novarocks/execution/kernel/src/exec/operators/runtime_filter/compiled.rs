@@ -41,6 +41,60 @@ use crate::runtime_filter as execution;
 use crate::runtime_filter::RuntimeFilterExecutionContract;
 use novarocks_expression::CompiledExpressionInstance;
 
+/// The exact membership consumers of one scan, without access to bind,
+/// publish, wait or evaluate expressions. A connector sees direct inputs only.
+/// Design: ADR-0503 (docs/adr/ADR-0503-reuse-scan-membership-at-file-open.md)
+pub struct ScanRuntimeFilters {
+    state: RuntimeFilterConsumerState,
+    inputs: Vec<Option<usize>>,
+    error: Arc<RuntimeErrorState>,
+}
+
+impl ScanRuntimeFilters {
+    /// Visit each completed set, including multiple channels on the same
+    /// input. The scan lock is released before any artifact is queried.
+    /// Return whether all bindings have settled, even those without a set.
+    pub fn visit(
+        &self,
+        mut read: impl FnMut(
+            usize,
+            &dyn execution::MembershipBatchQuery,
+        ) -> Result<(), execution::RuntimeFilterArtifactQueryError>,
+    ) -> bool {
+        use execution::RuntimeFilterArtifactQueryError as Failure;
+        let sets = match self.state.active_snapshots() {
+            Ok(sets) => sets,
+            Err(error) => {
+                self.error.set_error(error);
+                return false;
+            }
+        };
+        for (index, snapshot) in sets.active {
+            let Some(ordinal) = self.inputs[index] else {
+                continue;
+            };
+            let query = match snapshot.membership() {
+                Ok(query) => query,
+                Err(error) => {
+                    self.error.set_error(error);
+                    return false;
+                }
+            };
+            match read(ordinal, query) {
+                Ok(()) | Err(Failure::Unsupported | Failure::ResourceUnavailable) => {}
+                Err(Failure::ContractViolation) => {
+                    self.error.set_error(super::contract_failure(format!(
+                        "invalid scan membership for runtime filter binding {}",
+                        snapshot.binding_id().get()
+                    )));
+                    return false;
+                }
+            }
+        }
+        sets.complete
+    }
+}
+
 /// The runtime-filter consumers of one compiled node, shared by its drivers:
 /// the consumer state and the key root of every binding, in binding order.
 pub(crate) struct CompiledRuntimeFilterConsumers {
@@ -110,6 +164,19 @@ impl CompiledRuntimeFilterConsumers {
         let mut keys = self.driver_keys();
         keys.controlled_host = Some(host);
         keys
+    }
+
+    pub(crate) fn scan_filters(&self) -> ScanRuntimeFilters {
+        use crate::exec::operators::compiled_expression::direct_input_ordinal;
+        ScanRuntimeFilters {
+            state: self.state.clone(),
+            inputs: self
+                .sites
+                .iter()
+                .map(|site| direct_input_ordinal(&self.program, *site))
+                .collect(),
+            error: self.error.clone(),
+        }
     }
 
     /// The consumer state every driver of the node shares.

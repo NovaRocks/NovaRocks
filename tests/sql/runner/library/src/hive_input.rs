@@ -138,11 +138,12 @@ impl PreparedInput {
             .expect("installed Hive pair")
     }
 
-    pub(crate) fn table_locations(&self, alias: &str) -> [(&'static str, &str); 3] {
+    pub(crate) fn table_locations(&self, alias: &str) -> [(&'static str, &str); 4] {
         let catalog = &self.receipt.catalogs[alias];
         [
             ("orders", &catalog.orders.location),
             ("flat_orders", &catalog.flat_orders.location),
+            ("scalar_orders", &catalog.scalar_orders.location),
             ("projected_orders", &catalog.projected_orders.location),
         ]
     }
@@ -181,6 +182,9 @@ impl PreparedInput {
             ("s3.aws-secret-key".into(), format!("${{ENV:{secret}}}")),
         ]);
         let (hive, iceberg) = self.pair(alias);
+        if alias == hive {
+            properties.insert("hive.parquet.time-zone".into(), "UTC".into());
+        }
         if alias == iceberg {
             properties.insert("connector.name".into(), "iceberg".into());
             properties.remove("hive.security");

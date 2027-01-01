@@ -521,6 +521,7 @@ impl CoordinatorSystemTableProvider {
                         name,
                         index,
                         ColumnRow {
+                            extra_info: None,
                             name: &column.name,
                             nullable: column.value_type.nullable(),
                             value_type: Some(column.value_type.value_type()),
@@ -1001,7 +1002,11 @@ impl ColumnBatch {
             .iter()
             .map(|relation| {
                 (
-                    TableName::new(schema, relation.identity.table.as_ref()),
+                    TableName::for_column_access(
+                        schema,
+                        relation.identity.table.as_ref(),
+                        relation.connector_column_source.as_deref(),
+                    ),
                     relation
                         .columns
                         .iter()
@@ -1013,7 +1018,11 @@ impl ColumnBatch {
         let columns = batches.listing().columns(actual, proposed).await?;
         for relation in self.relations.drain(..) {
             let name = relation.identity.table.as_ref();
-            let Some(names) = columns.get(&TableName::new(schema, name)) else {
+            let Some(names) = columns.get(&TableName::for_column_access(
+                schema,
+                name,
+                relation.connector_column_source.as_deref(),
+            )) else {
                 continue;
             };
             for (index, column) in relation
@@ -1059,6 +1068,7 @@ async fn emit_relation(
 }
 
 struct ColumnRow<'a> {
+    extra_info: Option<&'a str>,
     name: &'a str,
     nullable: bool,
     value_type: Option<&'a novarocks_scalar_types::ValueTypeRef>,
@@ -1073,6 +1083,7 @@ impl<'a> From<&'a DiscoveredColumn> for ColumnRow<'a> {
             nullable: column.nullable,
             value_type: column.data_type.as_ref().map(|ty| ty.value_type()),
             comment: column.comment.as_deref(),
+            extra_info: column.extra_info,
             default_expression: column.default_expression.as_deref(),
         }
     }
@@ -1128,6 +1139,7 @@ async fn emit_column(
         values[6] = nullable;
         values[7] = type_name;
         values[8] = column.comment.into();
+        values[9] = column.extra_info.into();
         values[10] = column.comment.into();
         batches.push_values(&values).await
     }

@@ -14,7 +14,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, ensure};
-use arrow_array::{Int64Array, RecordBatch};
+use arrow_array::{Int32Array, Int64Array, RecordBatch};
 use novarocks_cluster_harness::{RoleFile, RoleTarget, loopback_s3::LoopbackS3Object};
 use serde_json::{Value, json};
 use std::{
@@ -43,7 +43,7 @@ fn install(f: &Fixture) -> Result<()> {
     let rows = RecordBatch::try_from_iter([
         (
             "user_id",
-            Arc::new(Int64Array::from(vec![1, 2])) as arrow_array::ArrayRef,
+            Arc::new(Int32Array::from(vec![1, 2])) as arrow_array::ArrayRef,
         ),
         (
             "amount",
@@ -68,7 +68,13 @@ fn install(f: &Fixture) -> Result<()> {
         super::hive_scan_fixture::filtered_names(&[""], &["ds=2026-01-01"]),
         details(
             &["ds=2026-01-01"],
-            &[partition("2026-01-01", "s3a://current/day", FIELDS, true)],
+            // The policy needs user_id even when the SQL only names amount.
+            &[partition(
+                "2026-01-01",
+                "s3a://current/day",
+                &[("user_id", "int"), ("amount", "bigint")],
+                true,
+            )],
         ),
     ]);
     Ok(())

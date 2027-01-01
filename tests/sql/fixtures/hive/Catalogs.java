@@ -87,6 +87,19 @@ public final class Catalogs {
         if (name.equals("projected_orders")) {
             return storage(root + "/projected", false, false);
         }
+        if (name.equals("nested_orders")) {
+            StorageDescriptor sd = storage(root + "/nested", false, false);
+            sd.setCols(Arrays.asList(field("seq", "int"),
+                    field("customer", "struct<id:bigint,city:string>"),
+                    field("tags", "array<int>"), field("scores", "map<string,int>")));
+            return sd;
+        }
+        if (name.equals("scalar_orders")) {
+            StorageDescriptor sd = storage(root + "/scalar", false, false);
+            sd.setCols(Arrays.asList(field("amount", "bigint"), field("units", "bigint"),
+                    field("label", "varchar(2)"), field("event_at", "timestamp"), field("added", "date")));
+            return sd;
+        }
         JsonNode file = files.get(name);
         return storage(file.get("location").asText(), name.equals("flat_orders"),
                 file.get("format").asText().equals("orc"));
@@ -125,7 +138,7 @@ public final class Catalogs {
         Database db = new Database(database, "Read-only reference data", root + "/db", parameters("db"));
         db.setCatalogName(catalog);
         client.createDatabase(db);
-        for (String name : Arrays.asList("flat_orders", "orders", "projected_orders", "refunds")) {
+        for (String name : Arrays.asList("flat_orders", "orders", "projected_orders", "refunds", "scalar_orders", "nested_orders")) {
             Table table = new Table();
             table.setCatName(catalog);
             table.setDbName(database);
@@ -280,7 +293,7 @@ public final class Catalogs {
     private ObjectNode verify(JsonNode refund) throws Exception {
         checkDatabase();
         ObjectNode result = JSON.createObjectNode().put("catalog", catalog).put("schema", database);
-        for (String name : Arrays.asList("flat_orders", "orders", "projected_orders", "refunds")) {
+        for (String name : Arrays.asList("flat_orders", "orders", "projected_orders", "refunds", "scalar_orders", "nested_orders")) {
             Table table = table(name);
             ObjectNode fact = readStorage(name, table.getSd());
             result.set(name, fact);
@@ -343,7 +356,7 @@ public final class Catalogs {
             present = false;
         }
         if (present) {
-            for (String name : Arrays.asList("orders", "flat_orders", "projected_orders", "refunds")) {
+            for (String name : Arrays.asList("orders", "flat_orders", "projected_orders", "refunds", "scalar_orders", "nested_orders")) {
                 try {
                     table(name);
                 }

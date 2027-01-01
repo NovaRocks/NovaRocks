@@ -10,6 +10,7 @@ use crate::analysis::{
 use crate::planner::optimizer_bridge::scalar;
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorValue, PartitionFilter, PartitionPredicate,
+    SplitPredicate,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, DecimalOverflowPolicy};
 
@@ -20,11 +21,14 @@ impl Batch {
         arena: &ScalarArena,
         common: &FinalPlanCommon,
         policy: DecimalOverflowPolicy,
+        parent_eligible: bool,
         control: &SqlCompileControl,
     ) -> ResultOf<()> {
         control.check()?;
+        let eligible = common.session.optimizer_settings.metadata_queries_enabled()
+            && metadata::eligible(&node.op, parent_eligible, arena);
         for child in &mut node.children {
-            self.partitions(child, arena, common, policy, control)?;
+            self.partitions(child, arena, common, policy, eligible, control)?;
         }
         let Op::LogicalScan(scan) = &mut node.op else {
             return Ok(());
@@ -47,6 +51,19 @@ impl Batch {
             });
             return Ok(());
         }
+        let eligible = eligible
+            && !outputs.is_empty()
+            && !node
+                .required_output_columns
+                .as_ref()
+                .is_some_and(|needed| needed.is_empty())
+            && scan.predicates.iter().all(|&predicate| {
+                scalar_expr::all_column_refs_match(arena, predicate, |id, ty| {
+                    outputs
+                        .iter()
+                        .any(|column| column.column_id == id && column.value_type == *ty)
+                })
+            });
         let id = CompileNeedId::new(self.next);
         let relation = connector_relation_need_from_sql_scan(
             id,
@@ -112,12 +129,34 @@ impl Batch {
             .filter()
             .summary()
             .transform_keys(|slot| Some(read.columns()[*slot as usize].name().to_owned()));
+        let (predicate, split_predicate) = if residual.is_empty() {
+            (None, None)
+        } else {
+            let (plan, split) = evaluators(residual, outputs, common, policy, control.clone());
+            (Some(plan), Some(split))
+        };
         read.partition_filter = Some(PartitionFilter {
             summary,
-            predicate: (!residual.is_empty())
-                .then(|| evaluator(residual, outputs, common, policy, control.clone())),
+            predicate,
+            split_predicate,
         });
+        if eligible {
+            // A complete set covers the exact partition domains on this
+            // request. Pruning-only offers still need their SQL predicate.
+            let mut residuals = Vec::new();
+            for (index, &predicate) in scan.predicates.iter().enumerate() {
+                if !read
+                    .predicates()
+                    .iter()
+                    .any(|p| p.occurrence().get() as usize == index && p.exact_eligible())
+                {
+                    residuals.push(predicate);
+                }
+            }
+            self.residuals.insert(id, residuals);
+        }
         self.issue(RelationRequest::Base {
+            discrete_predicates: eligible,
             read: Box::new(read),
             estimate: RelationEstimate::default(),
         })?;
@@ -128,13 +167,21 @@ impl Batch {
     }
 }
 
-fn evaluator(
+struct SplitCancellation(Arc<dyn Fn() -> bool + Send + Sync>);
+impl crate::compiler::SqlCancellationObservation for SplitCancellation {
+    fn is_cancelled(&self) -> bool {
+        (self.0)()
+    }
+}
+
+// Share the immutable expressions, never the planning deadline or observers.
+fn evaluators(
     residual: Vec<TypedExpr>,
     outputs: Vec<OutputColumn>,
     common: &FinalPlanCommon,
     policy: DecimalOverflowPolicy,
     control: SqlCompileControl,
-) -> Arc<PartitionPredicate> {
+) -> (Arc<PartitionPredicate>, Arc<SplitPredicate>) {
     let functions = common.functions.clone();
     let sealed = common.sealed_functions.clone();
     let settings = common.session.optimizer_settings.clone();
@@ -143,72 +190,83 @@ fn evaluator(
         .into_iter()
         .map(|c| (c.column_id, c.name))
         .collect::<BTreeMap<_, _>>();
-    Arc::new(move |values| {
-        let evaluate = || -> ResultOf<bool> {
-            control.check()?;
-            let mut ctx = optimizer::rewrite::context::RewriteContext::for_query_with_settings(
-                settings.clone(),
-                policy,
-                &control,
-            );
-            ctx.set_function_catalog(functions.clone());
-            ctx.set_sealed_functions(sealed.clone());
-            ctx.set_fold_dependency_observer(control.fold_dependency_observer().cloned());
-            let mut arena = ScalarArena::with_constant_policy(constants);
-            arena.bind_effect_environment(functions.clone(), &control)?;
-            for expr in &residual {
-                let mut bound = expr.clone();
-                let mut missing = false;
-                rewrite_expression(&mut bound, &mut |node| {
-                    let ExprKind::ColumnRef { column_id, .. } = &node.kind else {
-                        return true;
-                    };
-                    let literal = match names.get(column_id).and_then(|name| values.get(name)) {
-                        Some(None) => LiteralValue::Null,
-                        Some(Some(ConnectorValue::Integer(n) | ConnectorValue::Date(n))) => {
-                            LiteralValue::Int(i64::from(*n))
-                        }
-                        Some(Some(ConnectorValue::BigInt(n))) => LiteralValue::Int(*n),
-                        Some(Some(ConnectorValue::Varchar(s))) => {
-                            LiteralValue::String(s.to_string())
-                        }
-                        _ => {
-                            missing = true;
-                            return false;
-                        }
-                    };
-                    node.kind = ExprKind::Literal(literal);
-                    false
-                });
-                if missing {
-                    continue;
+    let evaluate_values = Arc::new(
+        move |values: &BTreeMap<String, Option<ConnectorValue>>, control: &SqlCompileControl| {
+            let evaluate = || -> ResultOf<bool> {
+                control.check()?;
+                let mut ctx = optimizer::rewrite::context::RewriteContext::for_query_with_settings(
+                    settings.clone(),
+                    policy,
+                    control,
+                );
+                ctx.set_function_catalog(functions.clone());
+                ctx.set_sealed_functions(sealed.clone());
+                ctx.set_fold_dependency_observer(control.fold_dependency_observer().cloned());
+                let mut arena = ScalarArena::with_constant_policy(constants);
+                arena.bind_effect_environment(functions.clone(), control)?;
+                for expr in &residual {
+                    let mut bound = expr.clone();
+                    let mut missing = false;
+                    rewrite_expression(&mut bound, &mut |node| {
+                        let ExprKind::ColumnRef { column_id, .. } = &node.kind else {
+                            return true;
+                        };
+                        let literal = match names.get(column_id).and_then(|name| values.get(name)) {
+                            Some(None) => LiteralValue::Null,
+                            Some(Some(ConnectorValue::Integer(n) | ConnectorValue::Date(n))) => {
+                                LiteralValue::Int(i64::from(*n))
+                            }
+                            Some(Some(ConnectorValue::BigInt(n))) => LiteralValue::Int(*n),
+                            Some(Some(ConnectorValue::Varchar(s))) => {
+                                LiteralValue::String(s.to_string())
+                            }
+                            _ => {
+                                missing = true;
+                                return false;
+                            }
+                        };
+                        node.kind = ExprKind::Literal(literal);
+                        false
+                    });
+                    if missing {
+                        continue;
+                    }
+                    let root = scalar::intern_typed(&mut arena, &bound, control)?;
+                    let mut work =
+                        CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
+                    let value = optimizer::rewrite::rules::fold_constant::evaluate_fold_input(
+                        &arena, root, &ctx, &mut work,
+                    )?;
+                    work.finish()?;
+                    if let Some(value) = value
+                        && value.try_boolean()? != Some(true)
+                    {
+                        return Ok(false);
+                    }
                 }
-                let root = scalar::intern_typed(&mut arena, &bound, &control)?;
-                let mut work =
-                    CompileCheckpoints::try_new(&control, CompilePhase::FunctionSpecialization)?;
-                let value = optimizer::rewrite::rules::fold_constant::evaluate_fold_input(
-                    &arena, root, &ctx, &mut work,
-                )?;
-                work.finish()?;
-                if let Some(value) = value
-                    && value.try_boolean()? != Some(true)
-                {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        };
-        evaluate().map_err(|error| {
-            let kind = match error {
-                SqlCompileError::Cancelled => ConnectorErrorKind::Cancelled,
-                SqlCompileError::DeadlineExceeded => ConnectorErrorKind::DeadlineExceeded,
-                SqlCompileError::ResourceExhausted => ConnectorErrorKind::ResourceExhausted,
-                SqlCompileError::CompilationSource(source) => {
-                    return ConnectorError::from_domain(ConnectorErrorKind::Internal, source);
-                }
-                _ => ConnectorErrorKind::Internal,
+                Ok(true)
             };
-            ConnectorError::new(kind, error.to_string())
-        })
-    })
+            evaluate().map_err(|error| {
+                let kind = match error {
+                    SqlCompileError::Cancelled => ConnectorErrorKind::Cancelled,
+                    SqlCompileError::DeadlineExceeded => ConnectorErrorKind::DeadlineExceeded,
+                    SqlCompileError::ResourceExhausted => ConnectorErrorKind::ResourceExhausted,
+                    SqlCompileError::CompilationSource(source) => {
+                        return ConnectorError::from_domain(ConnectorErrorKind::Internal, source);
+                    }
+                    _ => ConnectorErrorKind::Internal,
+                };
+                ConnectorError::new(kind, error.to_string())
+            })
+        },
+    );
+    let plan = evaluate_values.clone();
+    (
+        Arc::new(move |values| plan(values, &control)),
+        Arc::new(move |values, deadline, cancelled| {
+            let control =
+                SqlCompileControl::new(Some(deadline), Arc::new(SplitCancellation(cancelled)));
+            evaluate_values(values, &control)
+        }),
+    )
 }

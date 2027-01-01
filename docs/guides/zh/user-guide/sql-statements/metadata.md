@@ -44,6 +44,8 @@ ORDER BY table_name;
 
 能看到 `materialized_view_states`、`materialized_view_storage_orphans`、`nodes` 和 `queries`。需要过滤、关联或排序时，用 `catalog.information_schema` 下的视图。其他目录也使用各自的 `information_schema`。`system.metadata.materialized_views` 提供物化视图信息，`system.jdbc` 供客户端获取 JDBC 元数据。
 
+用 [SHOW CREATE SCHEMA](show-create-schema.md) 查看指定目录中的库定义。[SHOW CREATE TABLE](show-create-table.md) 在表转发后显示实际目标的定义。
+
 系统表只读。对 `system.runtime.nodes` 发 `SHOW CREATE TABLE` 会返回 `NOT_SUPPORTED`。查看外部表时，若列清单缺少某张 Iceberg 表，先用 `SHOW COLUMNS FROM lake.demo_shop.sales` 直接查目标表，还可取 `SHOW CREATE TABLE`。列清单遇到单张基表加载或列解释失败时可能跳过整张表，不能据此认定已删除。
 
 ## 查会话、函数和当前名字
@@ -75,6 +77,6 @@ SHOW TABLES LIKE 'n%';
 | `CREATE ROLE`、`DROP ROLE`、`SET ROLE`、`GRANT`、`REVOKE`、`DENY`、`SHOW GRANTS`、`SHOW ROLES`、`SHOW ROLE GRANTS` | 不提供这些 SQL 授权操作。先读[访问边界](../security/README.md) |
 | `ALTER … SET AUTHORIZATION` | [普通视图](alter-view.md)和[物化视图](alter-materialized-view.md#转让所有者)可以转给用户。对 TABLE、SCHEMA 返回 `NOT_SUPPORTED`，例如 `ALTER TABLE lake.demo_shop.sales SET AUTHORIZATION USER analyst` 不能转交表所有权。迁移前核实外部目录所用身份和[权限边界](../security/access.md) |
 | `CREATE FUNCTION`、`DROP FUNCTION`、`SHOW CREATE FUNCTION` | 不支持。用 SHOW FUNCTIONS 核对已安装的重载 |
-| `ALTER SCHEMA … RENAME TO`、`SHOW CREATE SCHEMA` | 不支持。分别列出源、目标下的对象并确认依赖后再安排迁移 |
+| `ALTER SCHEMA … RENAME TO` | 不支持。分别列出源、目标下的对象并确认依赖后再安排迁移 |
 
 解析失败先查拼写和引号。语法能解析但返回 `NOT_SUPPORTED` 时，检查对象种类、选项和 Connector 支持范围。`TABLE_NOT_FOUND` 与 `COLUMN_NOT_FOUND` 则先复核名称、别名和当前上下文。

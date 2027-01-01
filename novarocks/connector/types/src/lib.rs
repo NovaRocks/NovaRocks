@@ -66,7 +66,7 @@ pub use predicate::{
     Bound, BoundsJudgement, ConnectorExpression, ConnectorFunctionName, Constraint, Domain,
     MAX_CONNECTOR_EXPRESSION_DEPTH, MAX_CONNECTOR_EXPRESSION_NODES, MAX_CONNECTOR_VALUE_BYTES,
     MAX_TUPLE_DOMAIN_COLUMNS, MAX_VALUE_SET_DISCRETE_VALUES, MAX_VALUE_SET_RANGES, PartitionFilter,
-    PartitionPredicate, Range, TupleDomain, ValueSet,
+    PartitionPredicate, Range, SplitPredicate, TupleDomain, ValueSet,
 };
 pub use read::{ConnectorReadBinding, ConnectorReadRelationKind};
 pub use read_facts::{

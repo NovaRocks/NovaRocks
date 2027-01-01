@@ -454,6 +454,7 @@ pub(crate) fn discover_view_metadata(
                 None
             };
             columns.push(DiscoveredColumn {
+                extra_info: None,
                 name: DiscoveredColumn::copy_text(&field.name, creation)?,
                 data_type,
                 nullable: true,
@@ -475,6 +476,7 @@ pub(crate) fn discover_view_metadata(
     };
     let version = version_identity::observed(metadata, version, schema, creation)?;
     Ok(DiscoveredRelation {
+        connector_column_source: None,
         identity: ConnectorTableIdentity {
             catalog_name: identity.catalog_name,
             namespace: identity.namespace,

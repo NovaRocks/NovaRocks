@@ -366,6 +366,13 @@ impl<const N: usize> AsRef<str> for FixedText<N> {
     }
 }
 
+/// Float.toString spelling at the original REAL precision.
+pub fn java_real_text(value: f32) -> impl AsRef<str> {
+    let mut text = FixedText::<32>::new();
+    write_scalar_text(&mut text, Scalar::Real(value)).expect("REAL text fits the stack buffer");
+    text
+}
+
 /// Double.toString spelling, including the plain decimal exponent range
 /// and signed zero. At most 17 significant digits and a signed exponent.
 pub fn java_double_text(value: f64) -> impl AsRef<str> {

@@ -8,6 +8,7 @@ use novarocks_config_declaration::{
     CatalogDeclarationSet, CatalogPropertyDeclaration, Component, DefaultPolicy, Policy,
     ValueSyntax,
 };
+use novarocks_connector_types::ConnectorMaintenanceDuration;
 use novarocks_hive_metastore::Client;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -49,6 +50,10 @@ const PROJECTION: &str = "hive.partition-projection-enabled";
 const MIN_BATCH: &str = "hive.metastore.partition-batch-size.min";
 const MAX_BATCH: &str = "hive.metastore.partition-batch-size.max";
 const RATE: &str = "hive.max-splits-per-second";
+pub const DYNAMIC_FILTERING_WAIT_TIMEOUT: &str = "hive.dynamic-filtering.wait-timeout";
+pub const SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT: &str = "dynamic_filtering_wait_timeout";
+const WAIT_ALIAS: &str = "hive.dynamic-filtering-probe-blocking-timeout";
+const DEFAULT_WAIT: &str = "0m";
 pub const SIZE: &str = "hive.max-split-size";
 pub const PARQUET_SIZE: &str = "hive.parquet.max-split-size";
 pub const WEIGHTED: &str = "hive.size-based-split-weights-enabled";
@@ -65,9 +70,33 @@ const SCAN: &str = "hive.max-partitions-per-scan";
 const EAGER: &str = "hive.max-partitions-for-eager-load";
 const COMPACT: &str = "hive.domain-compaction-threshold";
 const CANONICAL: &str = "hive.metastore.thrift.assume-canonical-partition-keys";
+const ZONE: &str = "hive.parquet.time-zone";
+pub const ROW_PROJECTION: &str = "hive.projection-pushdown-enabled";
+pub const SESSION_ROW_PROJECTION: &str = "projection_pushdown_enabled";
+pub const NAMES: &str = "hive.parquet.use-column-names";
+pub const SESSION_NAMES: &str = "parquet_use_column_names";
 pub const PRECISION: &str = "hive.timestamp-precision";
 pub const SESSION_PRECISION: &str = "timestamp_precision";
 pub const PRECISIONS: &[&str] = &["MILLISECONDS", "MICROSECONDS", "NANOSECONDS"];
+mod file_cache;
+pub(crate) use file_cache::FileCacheSettings;
+const FILE_TABLES: &str = "hive.file-status-cache-tables";
+const FILE_EXCLUDED: &str = "hive.file-status-cache.excluded-tables";
+const FILE_TTL: &str = "hive.file-status-cache-expire-time";
+const FILE_BYTES: &str = "hive.file-status-cache.max-retained-size";
+const QUERY_FILE_BYTES: &str = "hive.per-transaction-file-status-cache.max-retained-size";
+const FILE_COUNT: &str = "hive.file-status-cache-size";
+const QUERY_FILE_COUNT: &str = "hive.per-transaction-file-status-cache-maximum-size";
+const STATS_TTL: &str = "hive.metastore-stats-cache-ttl";
+const CACHE_REFRESH: &str = "hive.metastore-refresh-interval";
+const REFRESH_MAX: &str = "hive.metastore-refresh-max-threads";
+const MISSING_STATS: &str = "hive.metastore-cache.cache-missing-stats";
+const CACHE_TTL: &str = "hive.metastore-cache-ttl";
+const CACHE_LIMIT: &str = "hive.metastore-cache-maximum-size";
+const QUERY_LIMIT: &str = "hive.per-transaction-metastore-cache-maximum-size";
+const CACHE_PARTS: &str = "hive.metastore-cache.cache-partitions";
+const MISSING: &str = "hive.metastore-cache.cache-missing";
+const MISSING_PARTS: &str = "hive.metastore-cache.cache-missing-partitions";
 const CONNECT: &str = "hive.metastore.thrift.client.connect-timeout";
 const READ: &str = "hive.metastore.thrift.client.read-timeout";
 const IMPERSONATION: &str = "hive.metastore.thrift.impersonation.enabled";
@@ -104,16 +133,131 @@ pub fn extension(key: &str) -> bool {
 pub fn targets(key: &str) -> Option<&'static [&'static str]> {
     match key {
         "fs.native-s3.enabled" => Some(&["fs.s3.enabled"]),
+        FILE_COUNT => Some(&[FILE_BYTES]),
+        QUERY_FILE_COUNT => Some(&[QUERY_FILE_BYTES]),
         GLACIER_ALIAS => Some(&[GLACIER]),
+        WAIT_ALIAS => Some(&[DYNAMIC_FILTERING_WAIT_TIMEOUT]),
         TIMEOUT_ALIAS => Some(&[CONNECT, READ]),
         IMPERSONATION_ALIAS => Some(&[IMPERSONATION]),
         _ => None,
     }
 }
+/// Interpret the original setter only after role-local references have been
+/// resolved. Both legacy HiveConfig counters budget one KiB per entry.
+pub fn canonical_value(spelling: &str, value: String) -> Result<String> {
+    if !matches!(spelling, FILE_COUNT | QUERY_FILE_COUNT) {
+        return Ok(value);
+    }
+    let count = value
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n >= 0 && n.checked_mul(1024).is_some())
+        .ok_or_else(|| anyhow::anyhow!("Invalid Hive cache size for {spelling}"))?;
+    Ok(format!("{count}kB"))
+}
+
 pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: crate::CONNECTOR_NAME,
     owner: OWNER,
     properties: &[
+        property(
+            FILE_TABLES,
+            Trino(""),
+            false,
+            "Tables whose directory listings are shared by this catalog",
+        ),
+        property(
+            FILE_EXCLUDED,
+            Trino(""),
+            false,
+            "Table patterns excluded from shared directory listings",
+        ),
+        property(
+            FILE_TTL,
+            Trino("1m"),
+            false,
+            "Lifetime of complete shared directory listings",
+        ),
+        property(
+            FILE_BYTES,
+            Trino("1GB"),
+            false,
+            "Retained size of shared directory listings",
+        ),
+        property(
+            QUERY_FILE_BYTES,
+            Trino("100MB"),
+            false,
+            "Retained size of directory listings per request",
+        ),
+        alias(
+            FILE_COUNT,
+            "Alias of hive.file-status-cache.max-retained-size in kilobytes",
+        ),
+        alias(
+            QUERY_FILE_COUNT,
+            "Alias of hive.per-transaction-file-status-cache.max-retained-size in kilobytes",
+        ),
+        property(
+            STATS_TTL,
+            DefaultPolicy::DerivedByOwner("max(hive.metastore-cache-ttl, 5m)"),
+            false,
+            "Lifetime of shared column statistics",
+        ),
+        property(
+            CACHE_REFRESH,
+            Unavailable,
+            false,
+            "Interval before a shared read triggers a background refresh",
+        ),
+        property(
+            REFRESH_MAX,
+            Trino("10"),
+            false,
+            "Concurrent background metastore refreshes per catalog",
+        ),
+        property(
+            MISSING_STATS,
+            DefaultPolicy::DerivedByOwner(MISSING),
+            false,
+            "Cache missing column statistics",
+        ),
+        property(
+            CACHE_TTL,
+            Trino("0s"),
+            false,
+            "Lifetime of shared metastore metadata",
+        ),
+        property(
+            CACHE_LIMIT,
+            Trino("20000"),
+            false,
+            "Maximum entries in each shared metastore cache",
+        ),
+        property(
+            QUERY_LIMIT,
+            Trino("1000"),
+            false,
+            "Maximum entries per metastore cache within a request",
+        ),
+        property(
+            CACHE_PARTS,
+            Trino("true"),
+            false,
+            "Share partition metadata and statistics across requests",
+        ),
+        property(
+            MISSING,
+            Trino("true"),
+            false,
+            "Cache missing databases and tables",
+        ),
+        property(
+            MISSING_PARTS,
+            DefaultPolicy::DerivedByOwner(MISSING),
+            false,
+            "Cache missing partitions",
+        ),
         property(
             MIN_BATCH,
             Trino("10"),
@@ -132,6 +276,13 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
             false,
             "Maximum Hive split delivery rate per scan",
         ),
+        property(
+            DYNAMIC_FILTERING_WAIT_TIMEOUT,
+            Trino(DEFAULT_WAIT),
+            false,
+            "Duration to wait for completion of dynamic filters during split generation",
+        ),
+        alias(WAIT_ALIAS, "Alias of hive.dynamic-filtering.wait-timeout"),
         property(
             SIZE,
             Trino("64MB"),
@@ -451,6 +602,24 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
             "Refresh interval for the Hive catalog rules",
         ),
         property(
+            ZONE,
+            DefaultPolicy::DerivedByOwner("Local time zone of each node"),
+            false,
+            "Time zone for legacy INT96 and UTC-adjusted Parquet timestamps",
+        ),
+        property(
+            ROW_PROJECTION,
+            Trino("true"),
+            false,
+            "Read only required fields from a row type",
+        ),
+        property(
+            NAMES,
+            Trino("true"),
+            false,
+            "Match Parquet columns by name. When disabled, top-level columns use file order",
+        ),
+        property(
             PRECISION,
             Trino("MILLISECONDS"),
             false,
@@ -506,8 +675,14 @@ pub fn valid_weight(weight: f64) -> bool {
     weight > 0.0 && weight <= 1.0
 }
 
+pub fn parse_dynamic_filtering_wait_timeout(text: &str) -> Option<ConnectorMaintenanceDuration> {
+    ConnectorMaintenanceDuration::parse(text)
+        .filter(|wait| wait.rounded_millis().is_some_and(|millis| millis >= 0))
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct LoaderSettings {
+    pub(crate) wait: ConnectorMaintenanceDuration,
     pub(crate) rate: Option<usize>,
     pub(crate) splits: SplitSettings,
     pub(crate) outstanding: usize,
@@ -520,6 +695,11 @@ pub(crate) struct LoaderSettings {
 
 #[derive(Clone)]
 pub struct Config {
+    pub(crate) cache: crate::cache::Settings,
+    pub(crate) file_cache: FileCacheSettings,
+    pub(crate) zone: crate::read::temporal::Zone,
+    pub(crate) row_projection: bool,
+    pub(crate) by_name: bool,
     pub(crate) loaders: LoaderSettings,
     pub(crate) files: FileSettings,
     pub(crate) partitions: PartitionSettings,
@@ -533,12 +713,16 @@ pub struct Config {
 impl Config {
     pub fn session_defaults(&self) -> novarocks_connector_api::connector::ConnectorSessionDefaults {
         use novarocks_connector_api::connector::ConnectorSessionDefaultValue::{
-            Boolean, DataSize, DoubleBits, RedirectCatalog, SchemaNames,
+            Boolean, DataSize, DoubleBits, Duration, RedirectCatalog, SchemaNames,
         };
         use novarocks_connector_api::connector::{
             ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
         };
         BTreeMap::from([
+            (
+                SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT,
+                Public(Duration(self.loaders.wait)),
+            ),
             (SESSION_SIZE, Public(DataSize(self.loaders.splits.general))),
             (
                 SESSION_PARQUET_SIZE,
@@ -552,6 +736,8 @@ impl Config {
                 SESSION_MIN_WEIGHT,
                 Public(DoubleBits(self.loaders.splits.minimum.to_bits())),
             ),
+            (SESSION_ROW_PROJECTION, Public(Boolean(self.row_projection))),
+            (SESSION_NAMES, Public(Boolean(self.by_name))),
             (SESSION_PRECISION, Public(Enum(self.precision))),
             (
                 SESSION_IGNORE_ABSENT,
@@ -634,12 +820,64 @@ impl Config {
             novarocks_config_value::parse_boolean(get(key).unwrap_or(default))
                 .map_err(|_| anyhow::anyhow!("{key} requires true or false"))
         };
+        let capacity = |key, default| -> Result<usize> {
+            get(key)
+                .unwrap_or(default)
+                .parse::<i64>()
+                .ok()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(|| anyhow::anyhow!("{key} requires a positive integer"))
+        };
+        let duration = |key, default| -> Result<std::time::Duration> {
+            let value = novarocks_config_value::parse_duration(get(key).unwrap_or(default))
+                .map_err(|_| anyhow::anyhow!("{key} requires a duration"))?;
+            ensure!(
+                value.millis() >= 0.0,
+                "{key} requires a non-negative duration"
+            );
+            if key == CACHE_REFRESH {
+                ensure!(value.millis() >= 1.0, "{key} requires at least 1ms");
+            }
+            Ok(std::time::Duration::from_millis(
+                value
+                    .round_millis()
+                    .map_err(|_| anyhow::anyhow!("{key} exceeds the duration range"))?,
+            ))
+        };
         let size = |key, default| {
             split_size(get(key).unwrap_or(default))
                 .ok_or_else(|| anyhow::anyhow!("{key} requires a positive data size"))
         };
+        let ttl = duration(CACHE_TTL, "0s")?;
         Ok(Self {
+            file_cache: FileCacheSettings::parse(values, duration(FILE_TTL, "1m")?)?,
+            cache: crate::cache::Settings {
+                ttl,
+                stats_ttl: get(STATS_TTL)
+                    .map(|v| duration(STATS_TTL, v))
+                    .transpose()?
+                    .unwrap_or_else(|| ttl.max(std::time::Duration::from_secs(300))),
+                refresh: get(CACHE_REFRESH)
+                    .map(|v| duration(CACHE_REFRESH, v))
+                    .transpose()?,
+                refresh_max: positive(REFRESH_MAX, "10")?,
+                missing_stats: flag(MISSING_STATS, get(MISSING).unwrap_or("true"))?,
+                capacity: capacity(CACHE_LIMIT, "20000")?,
+                query_capacity: capacity(QUERY_LIMIT, "1000")?,
+                partitions: flag(CACHE_PARTS, "true")?,
+                missing: flag(MISSING, "true")?,
+                missing_partitions: flag(MISSING_PARTS, get(MISSING).unwrap_or("true"))?,
+            },
             loaders: LoaderSettings {
+                wait: parse_dynamic_filtering_wait_timeout(
+                    get(DYNAMIC_FILTERING_WAIT_TIMEOUT).unwrap_or(DEFAULT_WAIT),
+                )
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{DYNAMIC_FILTERING_WAIT_TIMEOUT} requires a nonnegative duration"
+                    )
+                })?,
                 rate: get(RATE).map(|value| positive(RATE, value)).transpose()?,
                 splits: SplitSettings {
                     general: size(SIZE, "64MB")?,
@@ -668,6 +906,9 @@ impl Config {
                 concurrency: positive(LOADERS, "64")?,
                 catalog_concurrency: positive(ITERATORS, "1000")?,
             },
+            zone: crate::read::temporal::Zone::parse(get(ZONE))?,
+            row_projection: flag(ROW_PROJECTION, "true")?,
+            by_name: flag(NAMES, "true")?,
             files: FileSettings {
                 recursive: flag(RECURSIVE, "false")?,
                 ignore_absent: flag(IGNORE_ABSENT, "false")?,

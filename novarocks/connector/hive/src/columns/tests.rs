@@ -22,10 +22,9 @@ fn partition_time_is_independent_of_data_precision() {
             columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
             ["ref", "created", "ds"]
         );
-        let timestamp =
-            |n| ValueKind::Temporal(TemporalType::Timestamp(TemporalPrecision::new(n).unwrap()));
-        assert_eq!(columns[1].kind, timestamp(digits));
-        assert_eq!(columns[2].kind, timestamp(3));
+        let timestamp = |n| HiveType::Scalar(Scalar::Timestamp(n));
+        assert_eq!(columns[1].ty, timestamp(digits));
+        assert_eq!(columns[2].ty, timestamp(3));
     }
 }
 #[test]
@@ -52,4 +51,37 @@ fn foreign_types_and_invalid_definitions_never_become_strings() {
     ] {
         assert!(bind(&[field("bad", ty)], &[]).is_err(), "{ty}");
     }
+}
+
+#[test]
+fn nested_annotations_survive_both_schema_authors() {
+    let parse = |raw| HiveType::parse(raw, "NANOSECONDS");
+    let row =
+        parse("struct<Id:bigint, events:array<map<string,struct<ts:timestamp,n:decimal(20, 4)>>>>")
+            .unwrap()
+            .unwrap();
+    let mut request = |_| Ok(());
+    let mut work = |_| Ok(());
+    let mut creation = Creation::new(
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+        &mut request,
+        &mut work,
+    );
+    let (layout, _) = row.typed(&mut creation).unwrap();
+    assert_eq!(layout, row.layout().unwrap());
+    let DataType::Struct(fields) = layout else {
+        panic!()
+    };
+    assert_eq!(fields[0].name(), "id");
+    for raw in [
+        "struct<>",
+        "struct<a:int,A:bigint>",
+        "array<int,boolean>",
+        "struct<x:array<int>",
+        "map<string>",
+        "map<string,int>junk",
+    ] {
+        assert!(parse(raw).is_err(), "{raw}");
+    }
+    assert!(bind(&[], &[field("day", "array<int>")], "NANOSECONDS").is_err());
 }

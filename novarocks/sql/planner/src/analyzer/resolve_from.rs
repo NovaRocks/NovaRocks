@@ -932,6 +932,10 @@ impl<'a> super::AnalyzerContext<'a> {
         self.factory
             .borrow_mut()
             .access
+            .column_source(occurrence, source.connector_column_source.clone());
+        self.factory
+            .borrow_mut()
+            .access
             .mv_source(occurrence, source)?;
         if source.mv_read_selection() == crate::planner::table::SqlMvReadSelection::Branch
             && let Some(crate::planning::catalog::SqlTimeTravelSelection::NamedReference(branch)) =
@@ -978,9 +982,8 @@ impl<'a> super::AnalyzerContext<'a> {
                 .collect::<Result<Vec<_>, AnalyzeError>>()?;
         }
         self.describe_table_origin(&column_ids, &resolved_table.catalog.identity);
-        // Register Iceberg V3 row-lineage pseudo-columns (_row_id,
-        // _last_updated_sequence_number) when the table carries them.
-        // These are hidden from SELECT * but resolvable by explicit name.
+        // A connector can expose typed metadata by explicit name. Wildcards
+        // still expand only the public columns above.
         if !resolved_table.catalog.hidden_columns.is_empty() {
             let meta_ids = scope.add_iceberg_metadata_columns(
                 qualifier,

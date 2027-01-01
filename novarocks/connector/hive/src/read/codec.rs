@@ -188,12 +188,17 @@ impl ConnectorReadWireDecoder for Codec {
             Category::ReadSplit,
             control,
         )?;
-        if split.length == 0
-            || split
-                .start
-                .checked_add(split.length)
-                .is_none_or(|end| end > split.size)
-        {
+        let valid = match &split {
+            Split::File(file) => {
+                file.length != 0
+                    && file
+                        .start
+                        .checked_add(file.length)
+                        .is_some_and(|end| end <= file.size)
+            }
+            Split::Metadata(batch) => batch.valid(),
+        };
+        if !valid {
             return Err(invalid());
         }
         let wrapped = self.0.wrap_split(split);

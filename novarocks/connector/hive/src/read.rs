@@ -2,14 +2,22 @@
 
 //! Freeze the original observation and keep partition selection on the coordinator.
 pub(crate) mod codec;
+mod metadata;
+mod nested;
 pub(crate) mod pages;
 mod partition;
+mod scalar;
 mod splits;
+pub(crate) use splits::DirectoryCache;
+pub(crate) mod temporal;
 #[cfg(test)]
 mod tests;
+use crate::cache::Metastore;
 use crate::{
-    columns::{Column, invalid as bad_metadata},
+    columns::{HiveType, Scalar, invalid as bad_metadata},
     discovery::Binding,
+    hidden::Hidden,
+    metadata_table::MetadataTable,
     role::Catalog,
 };
 use arrow_schema::{DataType, Field, Schema};
@@ -26,8 +34,7 @@ use novarocks_connector_types::{
     ConnectorReadProperties, ConnectorReadRelationVersion, ConnectorReadStaticFacts,
     ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape, Constraint, PureConnectorCompileError,
 };
-use novarocks_hive_metastore::{Client, Storage};
-use novarocks_scalar_types::ValueKind;
+use novarocks_hive_metastore::Storage;
 use novarocks_storage_deployment::RoleStorage;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -55,29 +62,47 @@ pub(crate) struct Runtime {
 pub(crate) struct Key(Id, Option<usize>);
 impl ColumnHandle for Key {}
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 enum PhysicalType {
-    Bigint,
-    String,
+    File(HiveType),
     Partition(partition::KeyType),
+    Property,
+    Hidden(Hidden),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FieldRead {
+    /// Ordinals relative to this root. An empty set requests the complete value.
+    paths: Vec<Vec<usize>>,
     name: String,
     ordinal: usize,
     ty: PhysicalType,
+}
+
+/// Never retain the planner's evaluator or its request resources.
+#[derive(Clone)]
+struct PathFilter {
+    summary: novarocks_connector_types::TupleDomain<String>,
+    predicate: Option<Arc<novarocks_connector_types::SplitPredicate>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Table {
     id: Id,
+    metadata_kind: Option<MetadataTable>,
+    #[serde(skip)]
+    metadata: Option<Arc<metadata::Prepared>>,
+    #[serde(skip)]
+    path_filter: Option<PathFilter>,
     directory: Option<Directory>,
     recursive: bool,
+    by_name: bool,
     // Planning observations stay on the coordinator. Workers receive only
     // the selected location and the values of their own requested keys.
+    #[serde(skip)]
+    source: Option<SchemaTableName>,
     #[serde(skip)]
     partitions: Option<Arc<partition::Prepared>>,
     #[serde(skip)]
@@ -146,35 +171,6 @@ fn parquet_directory(sd: &Storage) -> Result<Directory, Error> {
         _ => Err(unavailable("Expected a Hive Parquet storage format")),
     }
 }
-fn data_columns(sd: &Storage) -> Result<Vec<FieldRead>, Error> {
-    let raw = sd
-        .columns
-        .as_deref()
-        .ok_or_else(|| bad_metadata("Missing Hive storage columns"))?;
-    raw.iter()
-        .enumerate()
-        .map(|(ordinal, field)| {
-            let name = field
-                .name
-                .as_ref()
-                .ok_or_else(|| bad_metadata("Missing Hive column name"))?
-                .to_lowercase();
-            let ty = match field
-                .hive_type
-                .as_deref()
-                .map(str::trim)
-                .map(str::to_ascii_lowercase)
-                .as_deref()
-            {
-                Some("bigint") => PhysicalType::Bigint,
-                Some("string") => PhysicalType::String,
-                _ => return Err(unavailable("Unsupported Hive Parquet column type")),
-            };
-            Ok(FieldRead { name, ordinal, ty })
-        })
-        .collect()
-}
-
 impl Table {
     async fn prepare(
         source: &Binding,
@@ -183,19 +179,55 @@ impl Table {
         filter: Option<&novarocks_connector_types::PartitionFilter>,
     ) -> Result<Self, Error> {
         let original = &source.original;
+        let source_name = SchemaTableName::try_new(&original.database, &original.name)?;
+        if let Some(kind) = source.metadata_table {
+            let (columns, prepared) =
+                metadata::prepare(kind, source, catalog, request.ok_or_else(invalid)?, filter)
+                    .await?;
+            return Ok(Self {
+                id: uuid::Uuid::now_v7().into_bytes(),
+                source: Some(source_name),
+                metadata_kind: Some(kind),
+                metadata: Some(Arc::new(prepared)),
+                path_filter: None,
+                directory: None,
+                partitions: None,
+                recursive: false,
+                by_name: source.by_name,
+                blocked: false,
+                splittable: false,
+                columns,
+                row_count: source.row_count.to_string(),
+            });
+        }
         let sd = original
             .storage
             .as_ref()
             .ok_or_else(|| bad_metadata("Missing Hive table storage descriptor"))?;
         check_layout(sd)?;
-        let mut columns = data_columns(sd)?;
+        let width = sd
+            .columns
+            .as_ref()
+            .ok_or_else(|| bad_metadata("Missing Hive storage columns"))?
+            .len();
+        let mut columns = source
+            .columns
+            .iter()
+            .filter(|c| c.ordinal < width)
+            .map(|c| FieldRead {
+                paths: Vec::new(),
+                name: c.name.clone(),
+                ordinal: c.ordinal,
+                ty: PhysicalType::File(c.ty.clone()),
+            })
+            .collect::<Vec<_>>();
         let keys = original.partition_keys.as_deref().unwrap_or_default();
         let projection =
             partition::projection_settings(original, sd, catalog.partitions.projection)?;
         let (directory, partitions) = if keys.is_empty() {
             (Some(parquet_directory(sd)?), None)
         } else {
-            let plan = partition::Plan::bind(original, &columns, keys)?;
+            let plan = partition::Plan::bind(original, width, keys)?;
             columns.extend_from_slice(&plan.keys);
             let selection = plan
                 .prepare(
@@ -208,10 +240,30 @@ impl Table {
                 .await?;
             (None, Some(Arc::new(selection)))
         };
+        columns.extend(
+            source
+                .hidden()
+                .iter()
+                .enumerate()
+                .map(|(index, &hidden)| FieldRead {
+                    paths: Vec::new(),
+                    name: hidden.name().to_owned(),
+                    ordinal: width + keys.len() + index,
+                    ty: PhysicalType::Hidden(hidden),
+                }),
+        );
         Ok(Table {
             id: uuid::Uuid::now_v7().into_bytes(),
+            source: Some(source_name),
+            metadata_kind: None,
+            metadata: None,
+            path_filter: filter.map(|filter| PathFilter {
+                summary: filter.summary.clone(),
+                predicate: filter.split_predicate.clone(),
+            }),
             directory,
             recursive: catalog.recursive,
+            by_name: source.by_name,
             splittable: keys.is_empty() && splits::can_split(original.parameters.as_ref(), sd)?,
 
             partitions,
@@ -220,7 +272,7 @@ impl Table {
             row_count: source.row_count.to_string(),
         })
     }
-    fn project(&self, keys: &[Assignment<Key>]) -> Result<Self, Error> {
+    fn project(&self, keys: &[Assignment<Key>], prune: bool) -> Result<Self, Error> {
         let mut out = self.clone();
         out.columns.clear();
         if keys.len() == 1 && keys[0].column() == &Key(self.id, None) {
@@ -241,8 +293,13 @@ impl Table {
             if id != &self.id {
                 return Err(invalid());
             }
-            out.columns
-                .push((*by_ordinal.get(ordinal).ok_or_else(invalid)?).clone());
+            let mut column = (*by_ordinal.get(ordinal).ok_or_else(invalid)?).clone();
+            column.paths = if prune {
+                k.row_paths().to_vec()
+            } else {
+                Vec::new()
+            };
+            out.columns.push(column);
         }
         Ok(out)
     }
@@ -282,17 +339,12 @@ impl Table {
 
         for c in &self.columns {
             creation.work(1)?;
-            let kind = match c.ty {
-                PhysicalType::Bigint => ValueKind::Scalar(DataType::Int64),
-                PhysicalType::String => ValueKind::String,
-                PhysicalType::Partition(key) => key.kind(),
+            let (ty, binding) = match &c.ty {
+                PhysicalType::File(ty) => ty.typed(creation)?,
+                PhysicalType::Property => HiveType::Scalar(Scalar::String).typed(creation)?,
+                PhysicalType::Hidden(hidden) => hidden.typed(creation)?,
+                PhysicalType::Partition(ty) => HiveType::Scalar(*ty).typed(creation)?,
             };
-            let (ty, binding) = Column {
-                name: c.name.clone(),
-                kind,
-                comment: None,
-            }
-            .typed(creation)?;
             fields.push(creation.arc(Field::new(&c.name, ty, true))?);
             types.push(binding);
         }
@@ -323,7 +375,7 @@ impl Table {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Split {
+pub(crate) struct FileSplit {
     #[serde(with = "splits::weight")]
     weight: SplitWeight,
     modified_ms: i64,
@@ -334,7 +386,7 @@ pub(crate) struct Split {
     start: u64,
     length: u64,
 }
-impl std::fmt::Debug for Split {
+impl std::fmt::Debug for FileSplit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HiveSplit")
             .field("start", &self.start)
@@ -342,7 +394,7 @@ impl std::fmt::Debug for Split {
             .finish()
     }
 }
-impl ConnectorSplit for Split {
+impl ConnectorSplit for FileSplit {
     fn split_weight(&self) -> SplitWeight {
         self.weight
     }
@@ -353,6 +405,39 @@ impl ConnectorSplit for Split {
                 .partition
                 .as_ref()
                 .map_or(0, partition::Selected::heap_bytes)) as u64
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) enum Split {
+    File(Box<FileSplit>),
+    Metadata(metadata::Batch),
+}
+
+impl std::fmt::Debug for Split {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(file) => file.fmt(f),
+            Self::Metadata(_) => f.write_str("HiveMetadataSplit"),
+        }
+    }
+}
+
+impl ConnectorSplit for Split {
+    fn split_weight(&self) -> SplitWeight {
+        match self {
+            Self::File(f) => f.split_weight(),
+            Self::Metadata(_) => SplitWeight::STANDARD,
+        }
+    }
+
+    fn retained_size_in_bytes(&self) -> u64 {
+        size_of::<Self>() as u64
+            + match self {
+                Self::File(f) => f.retained_size_in_bytes(),
+                Self::Metadata(b) => b.heap_bytes() as u64,
+            }
     }
 }
 
@@ -428,6 +513,19 @@ impl TypedConnectorReadMetadata for Runtime {
     ) -> Result<Option<Table>, Error> {
         Err(unsupported())
     }
+    fn discrete_predicates(
+        &self,
+        table: &Table,
+        columns: &[&Key],
+        request: &ConnectorRequestContext,
+    ) -> Result<Option<novarocks_connector_types::relation::DiscretePredicates>, Error> {
+        let Some(prepared) = &table.partitions else {
+            return Ok(None);
+        };
+        let stop = novarocks_fs::FileCancellation::from_connector_request(request);
+        prepared.discrete(table.id, columns, &stop)
+    }
+
     fn validate_partition_filter(&self, table: &Table, columns: &[&Key]) -> Result<(), Error> {
         if let Some(prepared) = &table.partitions {
             prepared.validate(table.id, columns)?;
@@ -443,7 +541,11 @@ impl TypedConnectorReadMetadata for Runtime {
             .columns
             .iter()
             .map(|c| {
-                TypedConnectorReadColumnBinding::new(&c.name, Key(t.id, Some(c.ordinal)), false)
+                TypedConnectorReadColumnBinding::new(
+                    &c.name,
+                    Key(t.id, Some(c.ordinal)),
+                    matches!(c.ty, PhysicalType::Hidden(_)),
+                )
             })
             .collect();
         cols.push(TypedConnectorReadColumnBinding::new(
@@ -502,11 +604,16 @@ impl TypedConnectorReadMetadata for Runtime {
     }
     fn apply_projection(
         &self,
-        _: &ConnectorSession,
+        session: &ConnectorSession,
         t: &Table,
         keys: &[Assignment<Key>],
     ) -> Result<Option<Table>, Error> {
-        Ok(Some(t.project(keys)?))
+        let prune = match session.property(crate::properties::SESSION_ROW_PROJECTION) {
+            Some(novarocks_connector_types::ConnectorValue::Boolean(v)) => *v,
+            None => self.catalog.as_ref().ok_or_else(invalid)?.row_projection,
+            _ => return Err(invalid()),
+        };
+        Ok(Some(t.project(keys, prune)?))
     }
     fn get_system_table_plan(
         &self,
@@ -526,10 +633,11 @@ impl TypedConnectorReadMetadata for Runtime {
 }
 
 pub(crate) struct Listing {
+    pub(crate) file_cache: Arc<DirectoryCache>,
     pub(crate) loaders: crate::properties::LoaderSettings,
     pub(crate) slots: tokio::sync::Semaphore,
     pub(crate) settings: crate::properties::FileSettings,
-    pub(crate) client: Arc<Client>,
+    pub(crate) client: Arc<Metastore>,
     pub(crate) storage: Arc<RoleStorage>,
     pub(crate) runtime: tokio::runtime::Handle,
 }

@@ -58,7 +58,7 @@ impl Queue {
     pub(super) fn borrow(
         &mut self,
         count: usize,
-        mut take: impl FnMut(&mut File) -> Result<Option<Split>, Error>,
+        mut take: impl FnMut(&mut File) -> Result<Option<FileSplit>, Error>,
     ) -> Result<Vec<Split>, Error> {
         let mut splits = Vec::with_capacity(count);
         for _ in 0..count {
@@ -70,7 +70,7 @@ impl Queue {
             if let Some(split) = take(&mut file)? {
                 self.profile.files_expanded += u64::from(first);
                 self.profile.splits_emitted += 1;
-                splits.push(split);
+                splits.push(Split::File(Box::new(split)));
                 if file.start < file.size {
                     self.descriptors.push_back(file);
                     continue;

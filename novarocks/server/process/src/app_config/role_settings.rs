@@ -21,8 +21,8 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result};
 use novarocks_config_declaration::{
-    Component, Policy, PropertyDeclaration, ProtectionOffer, ProtectionRequest, ProtectionVerdict,
-    Recovery, UnavailableProtection, judge,
+    Component, DefaultPolicy, Policy, PropertyDeclaration, ProtectionOffer, ProtectionRequest,
+    ProtectionVerdict, Recovery, UnavailableProtection, judge,
 };
 use novarocks_config_value::{
     HeapSize, parse_airlift_data_size, parse_boolean, parse_duration, parse_heap_size,
@@ -89,8 +89,13 @@ fn read_planner_switch(
             enabled
         }
         None => {
-            public_default(input, declaration.key, true, declaration.description);
-            true
+            let default = match declaration.default {
+                DefaultPolicy::Trino("true") => true,
+                DefaultPolicy::Trino("false") => false,
+                _ => unreachable!("planner switches declare a boolean Trino default"),
+            };
+            public_default(input, declaration.key, default, declaration.description);
+            default
         }
     };
     Ok((enabled, configured))
@@ -1216,6 +1221,8 @@ pub(crate) fn apply_query_settings(
     // Both roles validate these keys. Only the coordinator plans with them.
     let (skip_redundant_sort, configured_redundant_sort) =
         read_planner_switch(input, "optimizer.skip-redundant-sort")?;
+    let (optimize_metadata_queries, configured_metadata_queries) =
+        read_planner_switch(input, "optimizer.optimize-metadata-queries")?;
     let (optimize_top_n_ranking, configured_top_n_ranking) =
         read_planner_switch(input, "optimizer.optimize-top-n-ranking")?;
     let (distributed_sort, configured_distributed_sort) =
@@ -1470,6 +1477,10 @@ pub(crate) fn apply_query_settings(
             .with_skip_redundant_sort(
                 skip_redundant_sort,
                 take_visibility(configured_redundant_sort.as_ref()),
+            )
+            .with_optimize_metadata_queries(
+                optimize_metadata_queries,
+                take_visibility(configured_metadata_queries.as_ref()),
             )
             .with_optimize_top_n_ranking(
                 optimize_top_n_ranking,

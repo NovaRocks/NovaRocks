@@ -215,6 +215,7 @@ fn membership_controlled_query_empty_null_only_and_null_semantics_are_exact() {
         let (query, budget) = query(values, contains_null, nulls);
 
         assert_eq!(query.matches_null(), Ok(expected_null));
+        assert_eq!(query.has_non_null_matches(), Ok(expected_nine));
         check(
             &query,
             MembershipValuesRef::Int64(&[9]),
@@ -305,4 +306,27 @@ fn membership_controlled_integer_queries_observe_full_blocks_and_the_tail() {
         drop(q);
         assert_eq!(budget.retained_bytes(), 0);
     }
+}
+
+#[test]
+fn file_bounds_borrow_the_extrema_but_point_probes_still_reject_holes() {
+    use novarocks_connector_types::ConnectorValue as Value;
+    let never = RuntimeFilterNullSemantics::NeverMatches;
+    let (dates, _owner) = query(MembershipValues::date32([-3, 2, 19]), false, never);
+    assert_eq!(
+        dates.enclosing_values(),
+        Ok((Value::Date(-3), Value::Date(19)))
+    );
+    let day = ConnectorScalarValue::Date32(5);
+    assert_eq!(dates.non_null_range_may_match(&day, &day), Ok(false));
+    let (names, _owner) = query(MembershipValues::utf8(["ab", "α"]), false, never);
+    assert_eq!(
+        names.enclosing_values(),
+        Ok((Value::Varchar("ab".into()), Value::Varchar("α".into())))
+    );
+    let (floats, _owner) = query(MembershipValues::float32([1.0, f32::NAN]), false, never);
+    assert_eq!(
+        floats.enclosing_values(),
+        Err(RuntimeFilterArtifactQueryError::Unsupported)
+    );
 }

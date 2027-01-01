@@ -111,6 +111,7 @@ impl Binding {
                     .map(|v| DiscoveredColumn::copy_text(v, creation))
                     .transpose()?;
                 columns.push(DiscoveredColumn {
+                    extra_info: None,
                     name,
                     data_type,
                     nullable: c.nullable,
@@ -120,6 +121,7 @@ impl Binding {
             }
         }
         Ok(DiscoveredRelation {
+            connector_column_source: None,
             identity: self.identity,
             kind: DiscoveryRelationKind::Table,
             columns,
@@ -235,7 +237,7 @@ impl ConnectorMetadata for Catalog {
     }
     fn run_procedure<'a>(
         &'a self,
-        procedure: ConnectorProcedure<'a>,
+        procedure: ConnectorProcedure,
         context: &'a ConnectorRequestContext,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
@@ -268,9 +270,16 @@ impl ConnectorMetadata for Catalog {
                     }
                     .map_err(remote)?;
                     write
-                        .observed_command(sql, vec![], Some(&progress))
+                        .observed_command(&sql, vec![], Some(&progress))
                         .await
                         .map_err(remote)?;
+                }
+                ConnectorProcedure::FlushTableMetadataCache { .. }
+                | ConnectorProcedure::FlushPartitionMetadataCache { .. } => {
+                    return Err(Error::new(
+                        Kind::InvalidRequest,
+                        "MySQL flush_metadata_cache takes no arguments",
+                    ));
                 }
             }
             Ok(())

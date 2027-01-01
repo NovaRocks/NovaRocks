@@ -345,9 +345,16 @@ fn visible_catalog_error(
     }
 }
 
+// The canonical key detects duplicate settings before resolving references.
+// The spelling identifies the setter and its units at resolution time.
+struct FrozenHiveProperty {
+    spelling: String,
+    value: String,
+}
+
 enum FrozenCatalog {
     Hive(
-        BTreeMap<String, String>,
+        BTreeMap<String, FrozenHiveProperty>,
         Option<EcsStorageScopes>,
         Vec<CatalogPropertyReport>,
     ),
@@ -600,7 +607,16 @@ fn freeze_hive(
                         property.line
                     )
                 })?;
-                if values.insert(key.to_owned(), value.to_owned()).is_some() {
+                if values
+                    .insert(
+                        key.to_owned(),
+                        FrozenHiveProperty {
+                            spelling: spelling.clone(),
+                            value: value.to_owned(),
+                        },
+                    )
+                    .is_some()
+                {
                     bail!("Duplicate Hive property {key} at line {}", property.line)
                 }
                 let shape = match References::scan(value).shape() {
@@ -624,7 +640,10 @@ fn freeze_hive(
                         runtime: if sensitive {
                             RuntimeState::Redacted
                         } else {
-                            RuntimeState::Effective(value.to_owned())
+                            RuntimeState::Effective(novarocks_hive::properties::canonical_value(
+                                spelling,
+                                value.to_owned(),
+                            )?)
                         },
                         reference: Some(shape),
                         sensitive,
@@ -640,8 +659,8 @@ fn freeze_hive(
         (None, None) => None,
         (Some(meta), Some(data)) => Some(prepare_ecs_scopes(
             extension.expect("extension properties"),
-            &meta,
-            &data,
+            &meta.value,
+            &data.value,
         )?),
         _ => bail!("Hive ECS storage requires both metadata and data scope files"),
     };
@@ -652,7 +671,7 @@ fn prepare_hive(
     registry: &DeclarationRegistry,
     name: &CatalogName,
     role: ClusterRole,
-    values: BTreeMap<String, String>,
+    values: BTreeMap<String, FrozenHiveProperty>,
     scopes: Option<EcsStorageScopes>,
     namespaces: &EnvNamespaces,
     lookup: &mut impl FnMut(&str) -> Option<OsString>,
@@ -662,7 +681,7 @@ fn prepare_hive(
     let mut resolved = BTreeMap::new();
     // Compare the actual public values across roles, including values from
     // environment references. Workers never resolve coordinator credentials.
-    for (key, value) in values {
+    for (key, FrozenHiveProperty { spelling, value }) in values {
         let local = registry
             .catalog_declaration("hive", &key)
             .expect("frozen declaration")
@@ -680,6 +699,7 @@ fn prepare_hive(
             .resolve(namespaces, lookup)
             .map_err(|_| anyhow!("Cannot resolve Hive property {key}"))?
             .into_owned();
+        let text = novarocks_hive::properties::canonical_value(&spelling, text)?;
         if !local {
             fact.text(&key);
             fact.text(&text);

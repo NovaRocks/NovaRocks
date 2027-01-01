@@ -172,9 +172,9 @@ impl<'a> CommandAccess<'a> {
                 self.catalog_procedure(&name.parts, "unregister_table", Action::DropTable)
                     .await
             }
-            Catalog::ShowCreateTable { name } => {
-                self.table(&name.parts, Action::ShowCreateTable).await
-            }
+            // Catalog commands check the existing schema or final redirected
+            // table once its original metadata generation has been selected.
+            Catalog::ShowCreateTable { .. } | Catalog::ShowCreateSchema { .. } => Ok(()),
             Catalog::TruncateTable { table, .. } => {
                 self.table(&table.parts, Action::TruncateTable).await
             }

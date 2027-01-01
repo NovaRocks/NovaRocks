@@ -587,11 +587,8 @@ fn require_first_ordinal_facts(
     Ok(())
 }
 
-/// The scan's dynamic filter as its frozen contract states it, for a scan
-/// whose connector receives no live feedback: complete from the start, over
-/// the columns its dynamic-filter variables assign, and constraining none of
-/// them. No dynamic filter is complete-all. A compiled scan's runtime filters
-/// are applied to its rows by the compiled source, never by this filter.
+/// Before driver binding only the covered columns are known. When a driver
+/// claims its stream it supplies the scan's membership consumers, if any.
 fn complete_all_dynamic_filter(
     scan: &FrozenConnectorScan,
     assignments: &[ConnectorReadAssignment],

@@ -30,6 +30,7 @@ use novarocks_scalar_types::FunctionValueType;
 
 mod expressions;
 mod logical;
+mod metadata;
 mod partitions;
 mod physical;
 
@@ -38,6 +39,7 @@ type Answers = BTreeMap<CompileNeedId, ConnectorRelationFact>;
 type Filters = Option<Vec<crate::analysis::TypedExpr>>;
 
 pub(crate) struct Pending {
+    residuals: metadata::Residuals,
     context: Context,
     phase: Phase,
     edits: Vec<Edit>,
@@ -62,6 +64,7 @@ struct Batch {
     needs: Vec<ConnectorRelationNeed>,
     edits: Vec<Edit>,
     partitions: Vec<CompileNeedId>,
+    residuals: metadata::Residuals,
     next: u32,
 }
 
@@ -186,6 +189,7 @@ impl Batch {
                 context,
                 phase,
                 edits: self.edits,
+                residuals: self.residuals,
             })),
         ))
     }
@@ -197,11 +201,22 @@ impl Pending {
         facts: Box<[ConnectorRelationFact]>,
         control: &SqlCompileControl,
     ) -> ResultOf<CompilerStep> {
-        let answers = facts
+        let mut answers = facts
             .into_vec()
             .into_iter()
             .map(|f| (f.id, f))
             .collect::<Answers>();
+        if !self.residuals.is_empty()
+            && let Phase::Logical(plan) = &mut self.phase
+        {
+            metadata::replace(
+                &mut plan.expr,
+                &mut plan.arena,
+                &mut self.residuals,
+                &mut answers,
+                control,
+            )?;
+        }
         let common = &self.context.common;
         let costs = optimizer::options::OptimizerOptions::from_session(
             &common.session.optimizer_settings,
@@ -258,7 +273,7 @@ pub(super) fn begin(
         next,
         ..Default::default()
     };
-    batch.partitions(&mut plan.expr, &plan.arena, &common, policy, control)?;
+    batch.partitions(&mut plan.expr, &plan.arena, &common, policy, false, control)?;
     if allow_relations {
         batch.logical(&plan.expr, &plan, &mut Vec::new(), control)?;
     }

@@ -27,6 +27,7 @@ use crate::runtime_filter::codec::leaf::{
     ArtifactCodecError, ControlledMembershipProbeError, MembershipProbe,
     indexed_membership_range_may_match, resident_contains,
 };
+use novarocks_connector_types::ConnectorValue;
 use novarocks_execution::runtime_filter::{
     MembershipBatchQuery, MembershipValuesRef, RuntimeFilterMembershipSchema,
     RuntimeFilterNullSemantics,
@@ -114,10 +115,17 @@ impl RuntimeFilterArtifactQuery for WorkerMembershipQuery {
         Ok(self.matches_null)
     }
     fn has_non_null_matches(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
-        Ok(!matches!(
-            self.artifact.membership_index(),
-            Some(ResidentMembershipIndex::EmptyDomain)
-        ))
+        Ok(
+            match self
+                .artifact
+                .membership_index()
+                .ok_or(RuntimeFilterArtifactQueryError::ContractViolation)?
+            {
+                ResidentMembershipIndex::EmptyDomain => false,
+                ResidentMembershipIndex::Fixed { count, .. } => *count != 0,
+                ResidentMembershipIndex::Utf8 { length_offsets, .. } => !length_offsets.is_empty(),
+            },
+        )
     }
     fn non_null_range_may_match(
         &self,
@@ -195,6 +203,70 @@ fn connector_membership_probe<'a>(
 }
 
 impl MembershipBatchQuery for WorkerMembershipQuery {
+    fn enclosing_values(
+        &self,
+    ) -> Result<(ConnectorValue, ConnectorValue), RuntimeFilterArtifactQueryError> {
+        use crate::runtime_filter::codec::leaf::{fixed_value_at, read_indexed_utf8};
+        use RuntimeFilterArtifactQueryError::{ContractViolation, Unsupported};
+        use novarocks_connector_types::MAX_CONNECTOR_VALUE_BYTES;
+
+        // The validated ValueSet is sorted. Only inspect its two endpoints,
+        // even for a large build side. Equality and order must agree with
+        // the declared column, so never expose a temporal carrier as an int.
+        if self.temporal.is_some() {
+            return Err(Unsupported);
+        }
+        let bytes = self.artifact.canonical_bytes();
+        match self.artifact.membership_index().ok_or(ContractViolation)? {
+            ResidentMembershipIndex::EmptyDomain => Err(Unsupported),
+            ResidentMembershipIndex::Fixed {
+                count,
+                values,
+                width,
+                ..
+            } => {
+                let bytes = bytes.get(values.clone()).ok_or(ContractViolation)?;
+                let value = |index| {
+                    let raw = fixed_value_at(bytes, index, *width).map_err(map_query_error)?;
+                    Ok(match &self.data_type {
+                        DataType::Boolean => ConnectorValue::Boolean(raw == [1]),
+                        DataType::Int8 => ConnectorValue::TinyInt(i8::from_be_bytes(
+                            raw.try_into().map_err(|_| ContractViolation)?,
+                        )),
+                        DataType::Int16 => ConnectorValue::SmallInt(i16::from_be_bytes(
+                            raw.try_into().map_err(|_| ContractViolation)?,
+                        )),
+                        DataType::Int32 => ConnectorValue::Integer(i32::from_be_bytes(
+                            raw.try_into().map_err(|_| ContractViolation)?,
+                        )),
+                        DataType::Date32 => ConnectorValue::Date(i32::from_be_bytes(
+                            raw.try_into().map_err(|_| ContractViolation)?,
+                        )),
+                        DataType::Int64 => ConnectorValue::BigInt(i64::from_be_bytes(
+                            raw.try_into().map_err(|_| ContractViolation)?,
+                        )),
+                        _ => return Err(Unsupported),
+                    })
+                };
+                let last = count.checked_sub(1).ok_or(Unsupported)?;
+                Ok((value(0)?, value(last)?))
+            }
+            ResidentMembershipIndex::Utf8 { length_offsets, .. } => {
+                let value = |offset| {
+                    let text = read_indexed_utf8(bytes, offset).map_err(map_query_error)?;
+                    if text.len() > MAX_CONNECTOR_VALUE_BYTES {
+                        return Err(Unsupported);
+                    }
+                    Ok(ConnectorValue::Varchar(text.into()))
+                };
+                Ok((
+                    value(*length_offsets.first().ok_or(Unsupported)?)?,
+                    value(*length_offsets.last().ok_or(Unsupported)?)?,
+                ))
+            }
+        }
+    }
+
     fn probe(
         &self,
         values: MembershipValuesRef<'_>,

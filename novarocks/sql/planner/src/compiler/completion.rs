@@ -510,6 +510,7 @@ impl ConnectorPredicateOccurrenceId {
 
 #[derive(Clone, PartialEq)]
 pub struct ConnectorReadColumnNeed {
+    pub(super) row_paths: Vec<Vec<usize>>,
     pub(super) row_count: bool,
     ordinal: u32,
     relation_column_index: Option<u32>,
@@ -537,6 +538,7 @@ impl ConnectorReadColumnNeed {
         }
         Ok(Self {
             ordinal,
+            row_paths: Vec::new(),
             row_count: false,
             relation_column_index: None,
             name,
@@ -547,6 +549,11 @@ impl ConnectorReadColumnNeed {
 
     pub const fn ordinal(&self) -> u32 {
         self.ordinal
+    }
+
+    /// Observed ROW fields in root-relative ordinal order. Empty means the whole value.
+    pub fn row_paths(&self) -> &[Vec<usize>] {
+        &self.row_paths
     }
 
     pub fn is_row_count(&self) -> bool {
@@ -830,6 +837,8 @@ impl fmt::Debug for ConnectorReadPredicateNeed {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RelationRequest {
     Base {
+        /// Request complete fixed tuples for an eligible aggregation only.
+        discrete_predicates: bool,
         read: Box<ConnectorReadNeed>,
         estimate: novarocks_connector_types::relation::RelationEstimate,
     },
@@ -848,6 +857,7 @@ pub struct ConnectorRelationNeed {
 #[derive(Clone, Debug)]
 pub struct ConnectorRelationFact {
     pub id: CompileNeedId,
+    pub discrete_predicates: Option<novarocks_connector_types::relation::DiscretePredicates>,
     pub guarantee: Option<novarocks_connector_types::relation::RelationGuarantee>,
     pub estimate: novarocks_connector_types::relation::RelationEstimate,
 }
@@ -856,6 +866,7 @@ impl ConnectorRelationFact {
     pub fn declined(need: &ConnectorRelationNeed) -> Self {
         Self {
             id: need.id,
+            discrete_predicates: None,
             guarantee: None,
             estimate: Default::default(),
         }

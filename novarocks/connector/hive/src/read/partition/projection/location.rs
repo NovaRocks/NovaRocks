@@ -2,23 +2,6 @@
 
 use super::*;
 
-pub(super) fn escape(text: &str) -> String {
-    if text.is_empty() {
-        return "__HIVE_DEFAULT_PARTITION__".into();
-    }
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        // The Hive character set is intentionally different from URL encoding.
-        if c < ' ' || "\"#%'*/:=?\\\x7f{[]^".contains(c) {
-            use std::fmt::Write;
-            write!(out, "%{:02X}", c as u32).expect("writing to a string");
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 enum Piece {
     Text(String),
     Column(usize),

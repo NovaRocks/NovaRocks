@@ -1053,6 +1053,126 @@ FE 打开加密 PEM 私钥的口令。使用本机环境引用提供。
 
 目录权限默认 `allow-all`，也可选择 `read-only`、`system` 或 `file`。系统权限始终有效，当前只提供读取能力。各模式的检查见[访问控制](../security/access.md)。
 
+### `hive.metastore-cache-ttl`
+
+<!-- doc:config catalog/*.properties -->
+
+跨语句保留 HMS 库表、名称清单和分区元数据的时间。默认 `0s`，关闭这些共享缓存。非负时长，按毫秒取整。[选择有效期](catalogs.md#控制-hms-元数据的可见时间)。
+
+### `hive.metastore-stats-cache-ttl`
+
+<!-- doc:config catalog/*.properties -->
+
+跨语句保留 HMS 原始列统计的时间。未指定时取 `hive.metastore-cache-ttl` 和 `5m` 的较大值。显式设置为 `0s` 时关闭统计共享。该设置不触发统计收集。
+
+### `hive.metastore-cache-maximum-size`
+
+<!-- doc:config catalog/*.properties -->
+
+一个目录内每类共享 HMS 缓存的条目数上限。正整数，默认 `20000`。容量用尽时先淘汰近期未访问的条目。
+
+### `hive.metastore-refresh-interval`
+
+<!-- doc:config catalog/*.properties -->
+
+可选的按访问刷新间隔，至少 `1ms`。默认不刷新。小于相应缓存的有效期时，达到间隔后的访问先取得已有结果，再尝试后台刷新。批量分区详情与分区统计不逐个刷新。
+
+### `hive.metastore-refresh-max-threads`
+
+<!-- doc:config catalog/*.properties -->
+
+一个目录同时进行的 HMS 后台刷新数上限。正整数，默认 `10`。并发已满时本次访问仍取得有效值，后续访问可以再次触发刷新。
+
+### `hive.metastore-cache.cache-partitions`
+
+<!-- doc:config catalog/*.properties -->
+
+是否跨语句复用分区详情、按条件获取的分区名和分区统计。默认 `true`。关闭后仍可复用表描述和表统计。
+
+### `hive.metastore-cache.cache-missing`
+
+<!-- doc:config catalog/*.properties -->
+
+是否跨语句保留 HMS 明确报告的库或表不存在。默认 `true`。连接失败、超时和权限错误不会被记为不存在。
+
+### `hive.metastore-cache.cache-missing-partitions`
+
+<!-- doc:config catalog/*.properties -->
+
+是否跨语句保留分区不存在的结果。未指定时沿用 `hive.metastore-cache.cache-missing`。
+
+### `hive.metastore-cache.cache-missing-stats`
+
+<!-- doc:config catalog/*.properties -->
+
+是否跨语句保留已请求但未返回的列统计。未指定时沿用 `hive.metastore-cache.cache-missing`。尚未请求的列仍需补取。
+
+### `hive.per-transaction-metastore-cache-maximum-size`
+
+<!-- doc:config catalog/*.properties -->
+
+同一请求、同一目录内每类 HMS 缓存的条目数上限。正整数，默认 `1000`。即使关闭跨语句共享，同一请求仍能复用已读结果。
+
+### `hive.file-status-cache-tables`
+
+<!-- doc:config catalog/*.properties -->
+
+指定跨语句共享文件清单的表。默认为空。用逗号分隔，`*` 匹配全部表，`sales.*` 匹配一个库，`sales.orders` 匹配一张表。详见[刷新 Hive 目录的缓存](catalogs.md#刷新-hive-目录的缓存)。
+
+### `hive.file-status-cache.excluded-tables`
+
+<!-- doc:config catalog/*.properties -->
+
+与 `hive.file-status-cache-tables` 使用相同的名称格式。默认为空。排除规则优先，同一语句仍可复用清单。
+
+### `hive.file-status-cache-expire-time`
+
+<!-- doc:config catalog/*.properties -->
+
+共享文件清单从完整列举后开始计算的有效期，默认 `1m`。设为 `0s` 时关闭跨语句复用。
+
+### `hive.file-status-cache.max-retained-size`
+
+<!-- doc:config catalog/*.properties -->
+
+当前协调器上每个 Hive 目录共享文件状态的容量，默认 `1GB`。按文件状态和路径等估算内存。超出容量的清单可以继续读取，完成后不保留。
+
+### `hive.per-transaction-file-status-cache.max-retained-size`
+
+<!-- doc:config catalog/*.properties -->
+
+每条语句在每个 Hive 目录内复用文件状态的容量，默认 `100MB`。设为 `0B` 时关闭语句内缓存。
+
+### `hive.file-status-cache-size`
+
+<!-- doc:config catalog/*.properties -->
+
+共享文件清单的旧容量参数，按每项 1 KiB 换算。使用非负整数，不能和 `hive.file-status-cache.max-retained-size` 同时设置。
+
+### `hive.per-transaction-file-status-cache-maximum-size`
+
+<!-- doc:config catalog/*.properties -->
+
+语句内文件清单的旧容量参数，按每项 1 KiB 换算。使用非负整数，不能和 `hive.per-transaction-file-status-cache.max-retained-size` 同时设置。
+
+### `hive.projection-pushdown-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+默认 `true`。查询只引用 ROW 的部分字段时，Hive 可按需读取 Parquet 叶列。过滤条件和访问策略引用的字段一起读取。设为 `false` 时读取所需顶层列的完整结构。可用目录会话属性 `projection_pushdown_enabled` 覆盖。
+
+### `hive.parquet.use-column-names`
+
+<!-- doc:config catalog/*.properties -->
+
+默认 `true`，按名称匹配 Parquet 列。关闭后按原始顶层列位置读取，即使只查询一个列也保留其在表中的位置。列顺序不同可能改变结果，见[读取旧文件](catalogs.md#读取演进前的-parquet-文件)。
+
+### `hive.parquet.time-zone`
+
+<!-- doc:config catalog/*.properties -->
+
+默认使用各节点的本地时区。建议在所有角色显式指定同一时区，例如 `UTC` 或 `Asia/Shanghai`。仅影响 INT96 和按 UTC 调整的 INT64 时间戳。此项没有会话覆盖。
+
 ### `hive.timestamp-precision`
 
 <!-- doc:config catalog/*.properties -->
@@ -1118,6 +1238,20 @@ FE 打开加密 PEM 私钥的口令。使用本机环境引用提供。
 <!-- doc:config catalog/*.properties -->
 
 同一 Hive 目录实例的所有扫描共享的异步装载并发上限，默认 1000，最小为 1。请求分区详情和推进文件列举都占用名额。等待名额的扫描可取消。调高该值不会创建等量的常驻线程。
+
+### `hive.dynamic-filtering.wait-timeout`
+
+<!-- doc:config catalog/*.properties -->
+
+协调器在首批 Split 生成前等候动态过滤的最长时间。默认 `0m`，立即开始。填带单位的非负时长，例如 `250ms`。只调整当前会话时，设置目录的 [`dynamic_filtering_wait_timeout`](session-usage.md#dynamic_filtering_wait_timeout)。
+
+如果 Join 的构建侧只命中少数分区，在这段时间内收到过滤条件可以减少分区详情请求和目录列举。超过等待时间后扫描继续。Worker 打开文件前仍可跳过不匹配的分区，已经取回的分区仍计入扫描上限。
+
+### `hive.dynamic-filtering-probe-blocking-timeout`
+
+<!-- doc:config catalog/*.properties -->
+
+[`hive.dynamic-filtering.wait-timeout`](#hivedynamic-filteringwait-timeout) 的别名。两者控制同一次等待，配置其中一个即可。
 
 ### `hive.max-outstanding-splits`
 

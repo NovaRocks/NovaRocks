@@ -809,6 +809,18 @@ pub trait ConnectorReadMetadata: Send + Sync {
         ))
     }
 
+    /// Return fixed values for all requested columns of the prepared scan.
+    /// Decline if any column is not covered or partition selection is partial.
+    fn discrete_predicates(
+        &self,
+        _table: &ConnectorReadTableHandle,
+        _columns: &[&ConnectorReadColumnHandle],
+        _request: &ConnectorRequestContext,
+    ) -> Result<Option<novarocks_connector_types::relation::DiscretePredicates>, ConnectorError>
+    {
+        Ok(None)
+    }
+
     fn get_column_bindings(
         &self,
         session: &ConnectorSession,
