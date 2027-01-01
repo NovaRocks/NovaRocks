@@ -1165,8 +1165,13 @@ Join matching, multiplicity, null semantics, and outer row preservation
 - `sql-case:join/join_with_exception`
 - `sql-case:join/join_with_other_predicate`
 - `sql-case:join/join_with_using`
+- `sql-case:join/nearest_join`
 - `sql-case:join/push_topn_through_outer_join_result`
 - `sql-case:join/temporal_zoned_shuffle`
+
+**System primary**
+
+- `system-scenario:join/nearest-distributed` · [definition](../system-test-runner/src/scenarios/nearest_join.rs)
 
 **System secondary**
 
@@ -1943,6 +1948,7 @@ Query cancellation and cleanup of canceled execution
 - `system-scenario:connector/paimon-cancel-and-budget` · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:exchange/merging-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:exchange/merging-cancel-held-head` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:join/nearest-distributed` · [definition](../system-test-runner/src/scenarios/nearest_join.rs)
 - `system-scenario:projection/row-expansion` · [definition](../system-test-runner/src/scenarios/row_projection.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
@@ -2594,6 +2600,7 @@ Subquery evaluation, cardinality checks, and correlated results
 - `sql-case:subquery/lateral_aggregate`
 - `sql-case:subquery/lateral_limit`
 - `sql-case:subquery/membership_consumers`
+- `sql-case:subquery/nearest_predicates`
 - `sql-case:subquery/pivot_subqueries`
 - `sql-case:subquery/quantified_comparison`
 - `sql-case:subquery/scalar_subquery_multi_row_error`

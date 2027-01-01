@@ -1,0 +1,197 @@
+-- query 1
+-- types	time(0)	integer	varchar	varchar
+trade_time	price	trade_type	price_type
+10:03:00	100	time(0)	integer
+10:07:00	105	time(0)	integer
+
+-- query 2
+-- types	time(0)	integer
+trade_time	price
+10:03:00	100
+10:07:00	105
+
+-- query 3
+-- types	time(0)	integer
+trade_time	price
+10:03:00	100
+10:07:00	105
+
+-- query 4
+-- types	time(0)	integer
+trade_time	price
+10:03:00	105
+10:07:00	110
+
+-- query 5
+-- types	time(0)	integer
+trade_time	price
+10:03:00	100
+10:07:00	100
+
+-- query 6
+-- types	time(0)	integer
+trade_time	price
+10:03:00	100
+10:05:00	100
+
+-- query 7
+-- types	time(0)	integer
+trade_time	price
+10:03:00	100
+10:05:00	105
+
+-- query 8
+-- types	time(0)	integer
+trade_time	price
+10:03:00	105
+10:05:00	110
+
+-- query 9
+-- types	time(0)	integer
+trade_time	price
+10:03:00	105
+10:05:00	105
+
+-- query 10
+-- types	time(0)	integer
+trade_time	price
+10:03:00	100
+10:07:00	105
+10:07:00	105
+10:08:00	NULL
+
+-- query 11
+-- types	time(0)	integer
+trade_time	price
+10:03:00	100
+10:07:00	105
+10:07:00	105
+10:08:00	NULL
+
+-- query 12
+-- types	integer	bigint	bigint
+id	winners	whole_rows
+1	1	1
+2	1	1
+
+-- query 13
+-- types	integer	bigint	bigint
+id	winners	whole_rows
+1	1	1
+2	1	1
+
+-- query 14
+-- types	integer	integer
+k	k
+1	1
+3	2
+
+-- query 15
+-- types	integer	integer
+k	k
+1	1
+3	2
+
+-- query 16
+-- types	integer	integer
+k	k
+1	1
+3	2
+
+-- query 17
+-- types	integer	integer
+k	k
+0	NULL
+1	1
+3	2
+NULL	NULL
+
+-- query 18
+-- types	integer	integer
+k	k
+1	NULL
+3	NULL
+
+-- query 19
+-- types	integer	integer
+k	k
+1	NULL
+3	NULL
+
+-- query 20
+-- types	integer	integer
+k	k
+1	NULL
+3	NULL
+
+-- query 21
+-- types	integer	integer	integer
+trade_key	quote_key	price
+3	NULL	NULL
+
+-- query 22
+-- types	time(0)	integer
+trade_time	px
+10:03:00	100
+10:07:00	105
+
+-- query 25
+-- types	integer	integer
+k	k
+1	1
+3	1
+
+-- query 26
+-- types	integer	integer
+k	v
+5	1
+
+-- query 27
+-- types	integer	integer
+k	v
+5	1
+
+-- query 29
+-- types	integer	integer
+ts	v
+10	1
+
+-- query 30
+-- types	integer	integer
+ts	v
+NULL	NULL
+
+-- query 31
+-- types	integer	integer
+ts	v
+9	NULL
+
+-- query 32
+-- types	integer	integer
+ts	v
+9	NULL
+
+-- query 33
+-- types	integer	integer
+ts	v
+9	NULL
+
+-- query 34
+-- types	bigint
+k
+9007199254740993
+
+-- query 36
+-- types	integer	integer
+k	k
+4	4
+
+-- query 37
+-- types	varchar(2)
+y
+NULL
+
+-- query 39
+-- types	varchar(2)
+y
+NULL

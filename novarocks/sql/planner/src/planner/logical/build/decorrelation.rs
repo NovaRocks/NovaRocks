@@ -662,7 +662,10 @@ impl<'a> Decorrelator<'a> {
     }
 
     /// `left` with a key that no two rows share.
-    fn number_rows(&mut self, left: LogicalPlanNode) -> Result<(LogicalPlanNode, OutputColumn)> {
+    pub(super) fn number_rows(
+        &mut self,
+        left: LogicalPlanNode,
+    ) -> Result<(LogicalPlanNode, OutputColumn)> {
         let key = self.item("__lateral_row", self.bindings.row_key.clone());
         let column = output_column(&key);
         let mut items = pass_through(&plan_output_columns(&left)?);

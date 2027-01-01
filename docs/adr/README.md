@@ -151,6 +151,7 @@ code-anchors:
 
 ### join-execution
 
+- [ADR-0487](ADR-0487-rank-nearest-candidates-by-left-occurrence.md) — NEAREST 如何按左行实例选取一条完整候选，保留子查询、补空与排序语义（active）
 - [ADR-0473](ADR-0473-plan-subqueries-at-their-consuming-relation.md) — 子查询在哪一层计算，成员比较如何区分用途，相关分区怎样保留完整候选（active，部分替代 ADR-0250、ADR-0270、ADR-0327）
 - [ADR-0471](ADR-0471-build-either-side-of-preserving-joins.md) — 半连接、反连接和左右外连接可以由哪一侧建表，何时能广播或过滤，一行命中后省去什么（active）
 - [ADR-0357](ADR-0357-separate-call-arity-scalar-demand-and-relational-probes.md) — 调用宽度、标量选行与子查询探测如何分别决定合法性和错误范围（active，部分替代 ADR-0255 和 ADR-0288）

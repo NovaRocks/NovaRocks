@@ -1216,6 +1216,8 @@ pub(crate) fn apply_query_settings(
     // Both roles validate these keys. Only the coordinator plans with them.
     let (skip_redundant_sort, configured_redundant_sort) =
         read_planner_switch(input, "optimizer.skip-redundant-sort")?;
+    let (optimize_top_n_ranking, configured_top_n_ranking) =
+        read_planner_switch(input, "optimizer.optimize-top-n-ranking")?;
     let (distributed_sort, configured_distributed_sort) =
         read_planner_switch(input, "distributed-sort")?;
     if input.role() == ClusterRole::Worker {
@@ -1468,6 +1470,10 @@ pub(crate) fn apply_query_settings(
             .with_skip_redundant_sort(
                 skip_redundant_sort,
                 take_visibility(configured_redundant_sort.as_ref()),
+            )
+            .with_optimize_top_n_ranking(
+                optimize_top_n_ranking,
+                take_visibility(configured_top_n_ranking.as_ref()),
             )
             .with_distributed_sort(
                 distributed_sort,

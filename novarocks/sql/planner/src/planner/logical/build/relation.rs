@@ -174,6 +174,10 @@ pub(super) fn plan_relation_scoped(
             ))
         }
         Relation::Join(join_rel) => {
+            let mut relation = join_rel.into_inner();
+            if let Some(nearest) = relation.nearest.take() {
+                return super::nearest::plan(relation, *nearest, context, factory, control);
+            }
             let JoinRelation {
                 subqueries,
                 naa_author,
@@ -183,7 +187,8 @@ pub(super) fn plan_relation_scoped(
                 condition,
                 using,
                 lateral,
-            } = join_rel.into_inner();
+                nearest: _,
+            } = relation;
             match right {
                 Relation::Unnest(unnest) => {
                     let is_left_join = match join_type {

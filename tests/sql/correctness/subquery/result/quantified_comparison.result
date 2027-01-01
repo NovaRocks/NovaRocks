@@ -112,3 +112,23 @@ n
 -- types	integer
 n
 1
+
+-- query 20
+-- types	integer
+price
+130
+
+-- query 21
+-- types	integer	boolean	boolean	boolean
+id	above_all	above_any	above_some
+1	true	false	false
+2	true	true	true
+3	false	true	true
+4	NULL	true	true
+5	false	NULL	NULL
+6	NULL	NULL	NULL
+
+-- query 22
+-- types	boolean	boolean	boolean	boolean
+eq_some	lt_any	le_some	ge_some
+false	true	true	true
