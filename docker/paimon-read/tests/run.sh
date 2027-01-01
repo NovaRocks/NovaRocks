@@ -18,12 +18,14 @@
 
 set -euo pipefail
 
-echo "DISABLED: Paimon fixture tests are suspended pending detailed connector design" >&2
-exit 2
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FIXTURE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-bash -n "$FIXTURE_DIR/prepare.sh" "$FIXTURE_DIR/cleanup.sh" "$SCRIPT_DIR/run.sh"
-python3 -m py_compile "$FIXTURE_DIR/fixture.py" "$SCRIPT_DIR/test_fixture.py"
+for script in "$FIXTURE_DIR/prepare.sh" "$FIXTURE_DIR/cleanup.sh" "$SCRIPT_DIR/run.sh"; do
+  bash -n "$script"
+done
+export PYTHONDONTWRITEBYTECODE=1
+XDG_STATE_HOME="$(mktemp -d)"
+export XDG_STATE_HOME
+trap 'rm -rf "$XDG_STATE_HOME"' EXIT
 python3 -m unittest discover -s "$SCRIPT_DIR" -p 'test_*.py' -v
