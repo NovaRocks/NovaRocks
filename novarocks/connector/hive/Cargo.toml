@@ -20,6 +20,7 @@ iana-time-zone.workspace = true
 novarocks-functions.workspace = true
 parquet = { workspace = true, features = ["arrow"] }
 async-stream.workspace = true
+novarocks-failure-types.workspace = true
 novarocks-fs.workspace = true
 novarocks-storage-deployment.workspace = true
 serde = { workspace = true, features = ["derive"] }
@@ -41,9 +42,10 @@ novarocks-scalar-types.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+novarocks-cluster-types.workspace = true
 tempfile.workspace = true
 bytes.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "test-util", "net", "io-util"] }
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

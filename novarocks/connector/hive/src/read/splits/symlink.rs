@@ -76,6 +76,7 @@ impl Manifest {
 pub(super) fn files<'a>(
     listing: &'a Listing,
     request: &'a ConnectorRequestContext,
+    table: &'a SchemaTableName,
     directory: &'a str,
     stop: &'a FileCancellation,
 ) -> BoxStream<'a, Result<Status, Error>> {
@@ -97,12 +98,25 @@ pub(super) fn files<'a>(
         }
         for (parent, targets) in &manifest.parents {
             stop.check()?;
-            let mut listed = listing::files(listing, request, parent, true, false, stop);
-            while let Some(status) = listed.next().await {
-                let status = status?;
-                if let Some(slot) = targets.get(&status.path) {
-                    manifest.statuses[*slot] = Some(status);
+            let mut retry = false;
+            loop {
+                let mut listed = listing::files(listing, request, table, parent, true, false, stop).await?;
+                while let Some(status) = listed.entries.next().await {
+                    let status = status?;
+                    if let Some(slot) = targets.get(&status.path) {
+                        manifest.statuses[*slot] = Some(status);
+                    }
                 }
+                if retry || !listed.cached || targets.values().all(|&slot| manifest.statuses[slot].is_some()) {
+                    break;
+                }
+                // One fresh observation must account for every target in
+                // this parent. Never combine stale lengths with fresh ones.
+                for &slot in targets.values() {
+                    manifest.statuses[slot] = None;
+                }
+                listing.file_cache.invalidate_target(request, table, parent);
+                retry = true;
             }
         }
         for target in manifest.references() {

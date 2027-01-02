@@ -65,6 +65,7 @@ Its production runtime is the NovaRocks FE/BE role model:
   - Hive 在 `novarocks/connector/hive/src/read/splits/` 按文件描述限制队列，借出后按 Parquet 上限切段。调度权重按通用大小计算，Worker 实际取走后释放，见 ADR-0494。
   - FE 在逻辑改写后按扫描取得 Hive 分区选择。完整清单可确认分区域，延迟来源按压缩域从头重放。强制过滤检查最终扫描，装载上限按取出的分区详情计数，见 `novarocks/connector/hive/src/read/partition/selection.rs` 与 ADR-0490。
   - Hive 的 HMS 原始观察由 `novarocks/connector/hive/src/cache.rs` 按请求作用域和 FE 安装实例分别保管。分区按有序原始值区分，统计按列补取，失效只断开原共享条目，见 ADR-0498。
+  - Hive 文件清单在 `novarocks/connector/hive/src/read/splits/cache.rs` 按表和原始位置保留完整结果。`sql/catalog_call.rs` 按当前绑定选择过程签名，`novarocks/connector/hive/src/cache/flush.rs` 先按名清分区，再按值定位文件。见 ADR-0499。
   - Hive 静态目录由 FE 按本地 HMS 配置发现库、表和列。固定 HMS 身份不改变 SQL 用户权限。普通 Parquet 表由 FE 默认列举顶层文件，BE 以本地身份按范围读，行组归属取首个物理列块的有效起点。分区按 HMS 原名取详情，按各自的真实位置与格式读取，按实际行数补入分区常量。标量演进的分区来源由 `read/partition/mapping.rs` 确定，文件转换在 `read/scalar/`，时间解释在 `read/temporal.rs`。INT96 和其他叶共用 `novarocks/storage/fs/src/physical_reader/parquet/leaves.rs` 的行组游标，见 ADR-0496。ROW 子字段需求从 `novarocks/sql/planner/src/compiler/completion_driver/row_paths.rs` 经原列分配传递。Hive 由 `columns/nested.rs` 解释嵌套声明，`read/nested.rs` 逐文件绑定物理叶，`read/nested/levels.rs` 恢复父值和集合，见 ADR-0497。Hive 不开放写入。见 `novarocks/connector/hive/src/{discovery,columns,read}.rs`、`read/{partition,splits,pages}.rs` 和 ADR-0484 至 ADR-0486。
   - Iceberg REST 由 `novarocks/connector/iceberg/src/catalog/rest/names.rs` 按身份解析远端名称。
     `catalog_control/catalog_mutation/rest_handoff.rs` 准备原生改名和注册，注销与普通删表共用删除路径，仅后者请求服务清理。

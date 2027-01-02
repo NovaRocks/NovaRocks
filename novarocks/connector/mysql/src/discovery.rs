@@ -235,7 +235,7 @@ impl ConnectorMetadata for Catalog {
     }
     fn run_procedure<'a>(
         &'a self,
-        procedure: ConnectorProcedure<'a>,
+        procedure: ConnectorProcedure,
         context: &'a ConnectorRequestContext,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
@@ -268,9 +268,16 @@ impl ConnectorMetadata for Catalog {
                     }
                     .map_err(remote)?;
                     write
-                        .observed_command(sql, vec![], Some(&progress))
+                        .observed_command(&sql, vec![], Some(&progress))
                         .await
                         .map_err(remote)?;
+                }
+                ConnectorProcedure::FlushTableMetadataCache { .. }
+                | ConnectorProcedure::FlushPartitionMetadataCache { .. } => {
+                    return Err(Error::new(
+                        Kind::InvalidRequest,
+                        "MySQL flush_metadata_cache takes no arguments",
+                    ));
                 }
             }
             Ok(())

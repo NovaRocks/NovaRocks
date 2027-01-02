@@ -18,6 +18,11 @@
 | [`fs.s3.enabled`](../storage/properties.md#fss3enabled) | coordinator, worker | supported |
 | [`fs.s3.enabled`](../storage/properties.md#fss3enabled) | coordinator, worker | supported |
 | [`hive.domain-compaction-threshold`](connector-keys.md#hivedomain-compaction-threshold) | coordinator, worker | supported |
+| [`hive.file-status-cache-expire-time`](connector-keys.md#hivefile-status-cache-expire-time) | coordinator, worker | supported |
+| [`hive.file-status-cache-size`](connector-keys.md#hivefile-status-cache-size) | coordinator, worker | mapped |
+| [`hive.file-status-cache-tables`](connector-keys.md#hivefile-status-cache-tables) | coordinator, worker | supported |
+| [`hive.file-status-cache.excluded-tables`](connector-keys.md#hivefile-status-cacheexcluded-tables) | coordinator, worker | supported |
+| [`hive.file-status-cache.max-retained-size`](connector-keys.md#hivefile-status-cachemax-retained-size) | coordinator, worker | supported |
 | [`hive.iceberg-catalog-name`](connector-keys.md#hiveiceberg-catalog-name) | coordinator, worker | supported |
 | [`hive.ignore-absent-partitions`](connector-keys.md#hiveignore-absent-partitions) | coordinator, worker | supported |
 | [`hive.max-outstanding-splits`](connector-keys.md#hivemax-outstanding-splits) | coordinator, worker | supported |
@@ -93,6 +98,8 @@
 | [`hive.parquet.time-zone`](connector-keys.md#hiveparquettime-zone) | coordinator, worker | supported |
 | [`hive.parquet.use-column-names`](connector-keys.md#hiveparquetuse-column-names) | coordinator, worker | supported |
 | [`hive.partition-projection-enabled`](connector-keys.md#hivepartition-projection-enabled) | coordinator, worker | supported |
+| [`hive.per-transaction-file-status-cache-maximum-size`](connector-keys.md#hiveper-transaction-file-status-cache-maximum-size) | coordinator, worker | mapped |
+| [`hive.per-transaction-file-status-cache.max-retained-size`](connector-keys.md#hiveper-transaction-file-status-cachemax-retained-size) | coordinator, worker | supported |
 | [`hive.per-transaction-metastore-cache-maximum-size`](connector-keys.md#hiveper-transaction-metastore-cache-maximum-size) | coordinator, worker | supported |
 | [`hive.projection-pushdown-enabled`](connector-keys.md#hiveprojection-pushdown-enabled) | coordinator, worker | supported |
 | [`hive.query-partition-filter-required`](connector-keys.md#hivequery-partition-filter-required) | coordinator, worker | supported |

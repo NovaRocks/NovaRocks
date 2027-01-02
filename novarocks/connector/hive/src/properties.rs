@@ -73,6 +73,15 @@ pub const SESSION_NAMES: &str = "parquet_use_column_names";
 pub const PRECISION: &str = "hive.timestamp-precision";
 pub const SESSION_PRECISION: &str = "timestamp_precision";
 pub const PRECISIONS: &[&str] = &["MILLISECONDS", "MICROSECONDS", "NANOSECONDS"];
+mod file_cache;
+pub(crate) use file_cache::FileCacheSettings;
+const FILE_TABLES: &str = "hive.file-status-cache-tables";
+const FILE_EXCLUDED: &str = "hive.file-status-cache.excluded-tables";
+const FILE_TTL: &str = "hive.file-status-cache-expire-time";
+const FILE_BYTES: &str = "hive.file-status-cache.max-retained-size";
+const QUERY_FILE_BYTES: &str = "hive.per-transaction-file-status-cache.max-retained-size";
+const FILE_COUNT: &str = "hive.file-status-cache-size";
+const QUERY_FILE_COUNT: &str = "hive.per-transaction-file-status-cache-maximum-size";
 const STATS_TTL: &str = "hive.metastore-stats-cache-ttl";
 const CACHE_REFRESH: &str = "hive.metastore-refresh-interval";
 const REFRESH_MAX: &str = "hive.metastore-refresh-max-threads";
@@ -119,16 +128,70 @@ pub fn extension(key: &str) -> bool {
 pub fn targets(key: &str) -> Option<&'static [&'static str]> {
     match key {
         "fs.native-s3.enabled" => Some(&["fs.s3.enabled"]),
+        FILE_COUNT => Some(&[FILE_BYTES]),
+        QUERY_FILE_COUNT => Some(&[QUERY_FILE_BYTES]),
         GLACIER_ALIAS => Some(&[GLACIER]),
         TIMEOUT_ALIAS => Some(&[CONNECT, READ]),
         IMPERSONATION_ALIAS => Some(&[IMPERSONATION]),
         _ => None,
     }
 }
+/// Interpret the original setter only after role-local references have been
+/// resolved. Both legacy HiveConfig counters budget one KiB per entry.
+pub fn canonical_value(spelling: &str, value: String) -> Result<String> {
+    if !matches!(spelling, FILE_COUNT | QUERY_FILE_COUNT) {
+        return Ok(value);
+    }
+    let count = value
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n >= 0 && n.checked_mul(1024).is_some())
+        .ok_or_else(|| anyhow::anyhow!("Invalid Hive cache size for {spelling}"))?;
+    Ok(format!("{count}kB"))
+}
+
 pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: crate::CONNECTOR_NAME,
     owner: OWNER,
     properties: &[
+        property(
+            FILE_TABLES,
+            Trino(""),
+            false,
+            "Tables whose directory listings are shared by this catalog",
+        ),
+        property(
+            FILE_EXCLUDED,
+            Trino(""),
+            false,
+            "Table patterns excluded from shared directory listings",
+        ),
+        property(
+            FILE_TTL,
+            Trino("1m"),
+            false,
+            "Lifetime of complete shared directory listings",
+        ),
+        property(
+            FILE_BYTES,
+            Trino("1GB"),
+            false,
+            "Retained size of shared directory listings",
+        ),
+        property(
+            QUERY_FILE_BYTES,
+            Trino("100MB"),
+            false,
+            "Retained size of directory listings per request",
+        ),
+        alias(
+            FILE_COUNT,
+            "Alias of hive.file-status-cache.max-retained-size in kilobytes",
+        ),
+        alias(
+            QUERY_FILE_COUNT,
+            "Alias of hive.per-transaction-file-status-cache.max-retained-size in kilobytes",
+        ),
         property(
             STATS_TTL,
             DefaultPolicy::DerivedByOwner("max(hive.metastore-cache-ttl, 5m)"),
@@ -614,6 +677,7 @@ pub(crate) struct LoaderSettings {
 #[derive(Clone)]
 pub struct Config {
     pub(crate) cache: crate::cache::Settings,
+    pub(crate) file_cache: FileCacheSettings,
     pub(crate) zone: crate::read::temporal::Zone,
     pub(crate) row_projection: bool,
     pub(crate) by_name: bool,
@@ -764,6 +828,7 @@ impl Config {
         };
         let ttl = duration(CACHE_TTL, "0s")?;
         Ok(Self {
+            file_cache: FileCacheSettings::parse(values, duration(FILE_TTL, "1m")?)?,
             cache: crate::cache::Settings {
                 ttl,
                 stats_ttl: get(STATS_TTL)

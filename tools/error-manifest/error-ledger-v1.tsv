@@ -71,6 +71,7 @@ sql.admit.mv_rename_missing_schema	Admit	Active
 sql.admit.not_in_transaction	Admit	Active
 sql.admit.persisted_definition_semantics_unsupported	Admit	Active
 sql.admit.prepared_statement_not_found	Admit	Active
+sql.admit.procedure_call_failed	Admit	Active
 sql.admit.procedure_not_found	Admit	Active
 sql.admit.schema_already_exists	Admit	Active
 sql.admit.session_catalog_not_found	Admit	Active

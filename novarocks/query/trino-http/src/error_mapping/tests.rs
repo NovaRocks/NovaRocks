@@ -134,6 +134,7 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("SERVER_SHUTTING_DOWN", 65545, "INTERNAL_ERROR"),
     ("FUNCTION_IMPLEMENTATION_MISSING", 65546, "INTERNAL_ERROR"),
     ("SERVER_STARTING_UP", 65548, "INTERNAL_ERROR"),
+    ("PROCEDURE_CALL_FAILED", 65551, "INTERNAL_ERROR"),
     ("OPTIMIZER_TIMEOUT", 65556, "INTERNAL_ERROR"),
     ("REMOTE_HOST_GONE", 65558, "INTERNAL_ERROR"),
     ("CATALOG_NOT_AVAILABLE", 65565, "INTERNAL_ERROR"),
@@ -320,6 +321,7 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.admit.table_procedure_not_found" | "sql.admit.procedure_not_found" => {
             "PROCEDURE_NOT_FOUND"
         }
+        "sql.admit.procedure_call_failed" => "PROCEDURE_CALL_FAILED",
         "sql.admit.invalid_table_procedure_argument" => "INVALID_PROCEDURE_ARGUMENT",
         "sql.admit.duplicate_table_procedure_argument" => "DUPLICATE_PROPERTY",
         "sql.analyze.too_many_arguments" => "TOO_MANY_ARGUMENTS",

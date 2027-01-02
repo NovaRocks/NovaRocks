@@ -271,10 +271,30 @@ impl LoopbackS3Fixture {
         bucket: &str,
         prefix: &str,
     ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        self.pause_listing(bucket, prefix, false)
+    }
+
+    /// Capture the listing first and hold only its response. Object changes
+    /// during the pause can be seen by a later LIST on another connection.
+    pub fn pause_list_response_for_test(
+        &self,
+        bucket: &str,
+        prefix: &str,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        self.pause_listing(bucket, prefix, true)
+    }
+
+    fn pause_listing(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        after_snapshot: bool,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
         let (entered, observed) = std::sync::mpsc::channel();
         let (resume, wait) = std::sync::mpsc::channel();
         *self.state.paused_list.lock().unwrap() = Some(PausedList {
             prefix: format!("{bucket}/{prefix}"),
+            after_snapshot,
             entered,
             wait,
         });
@@ -341,9 +361,17 @@ impl Drop for LoopbackS3Fixture {
 }
 
 struct PausedList {
+    after_snapshot: bool,
     prefix: String,
     entered: std::sync::mpsc::Sender<()>,
     wait: std::sync::mpsc::Receiver<()>,
+}
+
+impl PausedList {
+    fn hold(self) {
+        let _ = self.entered.send(());
+        let _ = self.wait.recv();
+    }
 }
 
 struct SharedState {
@@ -1063,14 +1091,13 @@ fn list_response(state: &SharedState, bucket: &str, request: &ParsedRequest) -> 
         .map(String::as_str)
         .unwrap_or_default();
     let prefix_id = format!("{bucket}/{prefix}");
-    let pause = state
+    let mut pause = state
         .paused_list
         .lock()
         .unwrap()
         .take_if(|p| p.prefix == prefix_id);
-    if let Some(pause) = pause {
-        let _ = pause.entered.send(());
-        let _ = pause.wait.recv();
+    if let Some(early) = pause.take_if(|p| !p.after_snapshot) {
+        early.hold();
     }
     let start_after_id = format!("{bucket}/{start_after}");
     let bucket_prefix = format!("{bucket}/");
@@ -1100,6 +1127,10 @@ fn list_response(state: &SharedState, bucket: &str, request: &ParsedRequest) -> 
             )
         })
         .collect::<String>();
+    drop(objects);
+    if let Some(late) = pause {
+        late.hold();
+    }
     let key_count = contents.matches("<Contents>").count();
     let list_type_v2 = request
         .query

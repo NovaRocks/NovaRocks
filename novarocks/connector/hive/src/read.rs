@@ -7,6 +7,7 @@ pub(crate) mod pages;
 mod partition;
 mod scalar;
 mod splits;
+pub(crate) use splits::DirectoryCache;
 pub(crate) mod temporal;
 #[cfg(test)]
 mod tests;
@@ -83,6 +84,8 @@ pub(crate) struct Table {
     by_name: bool,
     // Planning observations stay on the coordinator. Workers receive only
     // the selected location and the values of their own requested keys.
+    #[serde(skip)]
+    source: Option<SchemaTableName>,
     #[serde(skip)]
     partitions: Option<Arc<partition::Prepared>>,
     #[serde(skip)]
@@ -201,6 +204,10 @@ impl Table {
         };
         Ok(Table {
             id: uuid::Uuid::now_v7().into_bytes(),
+            source: Some(SchemaTableName::try_new(
+                &original.database,
+                &original.name,
+            )?),
             directory,
             recursive: catalog.recursive,
             by_name: source.by_name,
@@ -521,6 +528,7 @@ impl TypedConnectorReadMetadata for Runtime {
 }
 
 pub(crate) struct Listing {
+    pub(crate) file_cache: Arc<DirectoryCache>,
     pub(crate) loaders: crate::properties::LoaderSettings,
     pub(crate) slots: tokio::sync::Semaphore,
     pub(crate) settings: crate::properties::FileSettings,
