@@ -851,12 +851,6 @@ pub(super) fn rewrite_group_by_expr_refs(
     })
 }
 
-pub(super) fn contains_aggregate(expr: &TypedExpr) -> bool {
-    any_expression(expr, &|candidate| {
-        matches!(candidate.kind, ExprKind::AggregateCall { .. })
-    })
-}
-
 fn rewrite_expr_children_with<E>(
     expr: &TypedExpr,
     mut rewrite_child: impl FnMut(&TypedExpr) -> Result<TypedExpr, E>,

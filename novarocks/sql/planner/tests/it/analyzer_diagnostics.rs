@@ -655,6 +655,7 @@ fn nearest_limits_the_left_scope_to_predicates_and_hides_the_original_alias() {
 fn grouped_inputs_report_the_ungrouped_column_and_clause() {
     for (projection, tail, clause) in [
         ("b, count(*)", "", "b"),
+        ("1, b", " ORDER BY count(*)", "b"),
         ("b + 1", " GROUP BY a", "b + 1"),
         ("*", " GROUP BY a", "*"),
         ("(ROW(a, b)).*", " GROUP BY a", "(ROW(a, b)).*"),

@@ -107,7 +107,7 @@ impl AnalyzerContext<'_> {
         order_by: Option<&ast::OrderBy>,
         syntax: &ast::SetExpr,
         outputs: &[AnalyzedOutputField],
-        body: &QueryBody,
+        body: &mut QueryBody,
     ) -> Result<Vec<QuerySortItem>, AnalyzeError> {
         let Some(order_by) = order_by else {
             return Ok(Vec::new());
@@ -153,11 +153,17 @@ impl AnalyzerContext<'_> {
                     .iter()
                     .map(|q| q.output_column.column_ref())
                     .collect::<Vec<_>>();
-                for item in &select.projection {
-                    self.check_projection_grouping(item, &results, input.span)?;
+                let state = self.grouping_scope.borrow().clone().expect("SELECT scope");
+                let spans = state.output_spans.take();
+                for (index, item) in select.projection.iter().enumerate() {
+                    self.check_projection_grouping(item, &results, spans[index])?;
                 }
                 if !select.subqueries.is_empty() {
-                    self.check_grouped_subqueries(select, &scope.names, &select.subqueries)?;
+                    self.check_grouped_subqueries(
+                        select,
+                        &self.select_input_scope()?,
+                        &select.subqueries,
+                    )?;
                 }
             }
             let mut missing_output = None;
@@ -203,6 +209,10 @@ impl AnalyzerContext<'_> {
                     "For SELECT DISTINCT, ORDER BY expressions must appear in select list",
                     span,
                 ));
+            }
+            // ORDER BY subqueries must see the same grouping as the sort keys.
+            if let QueryBody::Select(select) = body {
+                select.has_aggregation = grouped;
             }
         }
         Ok(sort_items)

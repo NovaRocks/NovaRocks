@@ -26,9 +26,8 @@ use crate::planner::payload::*;
 use novarocks_scalar_types::PureCompileControl;
 
 use super::aggregate::{
-    contains_aggregate, dedup_group_by_exprs, empty_groups, prepare_repeat_input,
-    project_aggregate_inputs, project_raw_aggregate_group_keys, separate_volatile_group_keys,
-    split_projection_for_aggregate,
+    dedup_group_by_exprs, empty_groups, prepare_repeat_input, project_aggregate_inputs,
+    project_raw_aggregate_group_keys, separate_volatile_group_keys, split_projection_for_aggregate,
 };
 use super::output::{column_ref, plan_output_columns};
 use super::query::LogicalQueryContext;
@@ -90,7 +89,6 @@ pub(super) fn plan_select_scoped(
     let mut select = PlanningSelect::from(select);
     let mut outputs =
         OutputPositions::new(select.projection.iter().map(|item| item.output_column_id));
-    select.has_aggregation |= sort_keys.iter().any(contains_aggregate);
     select.sort_keys = sort_keys;
     const REPEAT_GROUP_QUALIFIER: &str = "__repeat_group";
 

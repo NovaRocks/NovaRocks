@@ -540,6 +540,7 @@ fn check_grouping_before_distinct_sort_key_membership() {
         "SELECT DISTINCT a FROM fixture.source GROUP BY a ORDER BY b",
         "SELECT DISTINCT a FROM fixture.source GROUP BY a ORDER BY max(b), k",
         "SELECT (SELECT t.a) FROM fixture.source t ORDER BY count(*)",
+        "SELECT 1 FROM fixture.source t ORDER BY (SELECT t.a), count(*)",
     ] {
         let error = rejection(sql, None);
         assert_eq!(

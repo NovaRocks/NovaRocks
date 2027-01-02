@@ -809,6 +809,8 @@ struct GroupingAnalysis {
     calls: std::cell::RefCell<Vec<GroupingCall>>,
     /// The query has an ORDER BY that compares its keys with the SELECT items.
     sorted: bool,
+    // ORDER BY can introduce grouping after the projection was expanded.
+    output_spans: std::cell::RefCell<Vec<novarocks_sql_parser::Span>>,
     select_items: std::cell::RefCell<Option<order_by::SelectItems>>,
 }
 
@@ -982,6 +984,7 @@ impl<'a> AnalyzerContext<'a> {
                     windows: std::cell::RefCell::default(),
                     calls: std::cell::RefCell::new(Vec::new()),
                     sorted,
+                    output_spans: std::cell::RefCell::default(),
                     select_items: std::cell::RefCell::new(None),
                 }))
             })
@@ -1460,8 +1463,12 @@ impl<'a> AnalyzerContext<'a> {
             let (mut body, body_output) = ctx.analyze_set_expr(set_expr)?;
 
             // Analyze ORDER BY
-            let mut order_by =
-                ctx.analyze_order_by(modifiers.order_by.as_ref(), set_expr, &body_output, &body)?;
+            let mut order_by = ctx.analyze_order_by(
+                modifiers.order_by.as_ref(),
+                set_expr,
+                &body_output,
+                &mut body,
+            )?;
             if let QueryBody::Select(select) = &mut body {
                 ctx.rewrite_order_aggregate_subqueries(select, &mut order_by)?;
                 ctx.validate_grouping_calls(&select.group_by)?;
@@ -2174,6 +2181,10 @@ impl<'a> AnalyzerContext<'a> {
             for (item, span) in projection.iter().zip(&output_spans) {
                 self.check_projection_grouping(item, &group_by, *span)?;
             }
+        } else if let Some(state) = self.grouping_scope.borrow().as_ref()
+            && state.sorted
+        {
+            *state.output_spans.borrow_mut() = output_spans;
         }
 
         if let Some(state) = self.grouping_scope.borrow().as_ref() {
