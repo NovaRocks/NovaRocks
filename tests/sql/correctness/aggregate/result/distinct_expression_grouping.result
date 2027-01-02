@@ -1,0 +1,153 @@
+-- query 2
+-- types	integer	bigint
+part_id	records
+1	1
+2	1
+3	1
+4	1
+5	1
+6	1
+
+-- query 3
+-- types	bigint
+n
+1
+
+-- query 4
+-- types	varchar	bigint
+region	n
+east	1
+
+-- query 5
+-- types	bigint
+n
+1
+
+-- query 6
+-- types	varchar	bigint
+region	n
+east	1
+
+-- query 7
+-- types	bigint
+n
+1
+
+-- query 8
+-- types	varchar	bigint
+region	n
+east	1
+
+-- query 9
+-- types	bigint
+n
+1
+
+-- query 10
+-- types	varchar	bigint
+region	n
+east	1
+
+-- query 12
+-- types	integer	bigint
+part_id	records
+1	2
+2	2
+3	1
+
+-- query 13
+-- types	bigint
+n
+2
+
+-- query 14
+-- types	varchar	bigint
+region	n
+east	2
+north	0
+west	1
+
+-- query 15
+-- types	varchar	bigint
+region	n
+east	2
+north	0
+west	1
+
+-- query 16
+-- types	varchar	bigint
+region	n
+east	1
+north	0
+west	0
+
+-- query 17
+-- types	varchar(4)	bigint
+region	n
+east	1
+west	1
+
+-- query 18
+-- types	varchar(4)	bigint	bigint
+region	names	pairs
+east	2	3
+west	1	1
+
+-- query 19
+-- types	bigint
+n
+1
+
+-- query 20
+-- types	bigint	bigint
+n	items
+2	3
+
+-- query 21
+-- types	bigint	decimal(38, 2)	decimal(10, 2)
+n	total	mean
+2	4.00	2.00
+
+-- query 23
+-- types	bigint	bigint	double
+n	total	mean
+0	NULL	NULL
+
+-- query 24
+-- types	bigint	bigint
+x	n
+
+-- query 25
+-- types	bigint
+n
+0
+
+-- query 27
+-- types	bigint
+n
+1
+
+-- query 28
+-- types	bigint	bigint
+n	total
+2	7
+
+-- query 31
+-- types	bigint	bigint
+n	total
+2	7
+
+-- query 33
+-- types	bigint
+n
+1
+
+-- query 34
+-- types	bigint
+total
+9223372036854775807
+
+-- query 36
+-- types	array(integer)	array(integer)
+smallest	largest
+[1,3]	[3,1]

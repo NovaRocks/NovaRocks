@@ -386,6 +386,8 @@ SQL client
   两者由会话属性 `join_reordering_strategy` 选择，见 [ADR-0386](docs/adr/ADR-0386-enumerate-connected-join-splits-in-the-memo.md)。
   两者都用 `join_projection.rs` 穿过内连接之间的投影，计算列放到所读的输入上。`region.rs` 为同一个根
   另留一种以投影为边界的划分，见 [ADR-0393](docs/adr/ADR-0393-reorder-joins-through-projections-in-two-partitions.md)。
+  `rewrite/rules/single_distinct_aggregation_to_group_by.rs` 在列裁剪后按共享实参去重，上层按原参数位置绑定普通聚合，
+  见 [ADR-0495](docs/adr/ADR-0495-group-shared-distinct-inputs-before-ordinary-aggregation.md)。
 
 - `novarocks/sql/planner/src/planner/**`
   Builds logical plans, materializes optimizer output into planner physical IR,

@@ -22,7 +22,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::common::{CteId, JoinKind};
-use crate::planner::logical::{LogicalPlanKind as Kind, LogicalPlanNode};
+use crate::planner::logical::{LogicalAggregateNode, LogicalPlanKind as Kind, LogicalPlanNode};
 use crate::planner::payload::AggregateCall;
 use crate::planner::physical::runtime_filter_placement::RuntimeFilterPlacementConfig;
 
@@ -38,6 +38,9 @@ use super::rewrite::required_columns::TagRequiredColumns;
 use super::rewrite::rule::LogicalRewriteRule;
 use super::rewrite::rules::aggregate_pushdown;
 use super::rewrite::rules::column_pruning::prune_aggregate::PruneAggregateColumns;
+use super::rewrite::rules::single_distinct_aggregation_to_group_by::{
+    SingleDistinctAggregationToGroupBy, accepts_source,
+};
 use super::rule::Rule;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -133,7 +136,7 @@ impl Choices {
                     && enabled(implement::AggToHashAgg.name())
                 {
                     // Column pruning runs after pushdown but before Memo splits.
-                    // Either split can become eligible with just one retained
+                    // A split can become eligible with just one retained
                     // call, even if an unused ordered call forbids staging now.
                     let prune =
                         enabled(TagRequiredColumns.name()) && enabled(PruneAggregateColumns.name());
@@ -146,7 +149,10 @@ impl Choices {
                         }
                     };
                     if enabled(split_aggregate::SplitAggregateRule.name())
-                        && may_stage(|calls| calls.iter().all(crate::agg_mergeability::may_merge))
+                        && (may_stage(|calls| calls.iter().all(crate::agg_mergeability::may_merge))
+                            || (enabled(SingleDistinctAggregationToGroupBy.name())
+                                && may_group_distinct(agg, &node.children)
+                                && may_stage(|calls| calls.iter().all(may_stage_after_grouping))))
                     {
                         reasons.insert(Reason::AggregateStages);
                     }
@@ -212,6 +218,28 @@ impl Choices {
             _ => false,
         }
     }
+}
+
+// Only the upper aggregate can have a choice. Matching the actual
+// argument sets belongs to scalar rewriting, after pruning.
+fn may_group_distinct(agg: &LogicalAggregateNode, children: &[LogicalPlanNode]) -> bool {
+    agg.empty_groups.is_empty()
+        && !matches!(children, [child] if matches!(child.kind, Kind::Repeat(_)))
+        && !agg
+            .group_by
+            .iter()
+            .any(|key| key.value_type.value_type().contains_json_leaf())
+}
+
+fn may_stage_after_grouping(call: &AggregateCall) -> bool {
+    call.distinct
+        && accepts_source(&call.source)
+        && !call
+            .source
+            .arguments()
+            .iter()
+            .any(|arg| arg.value_type.value_type().contains_json_leaf())
+        && crate::agg_mergeability::may_merge_after_grouping(call)
 }
 
 // Predicates, aliases and inlined CTEs can disappear before structural rewrites.
