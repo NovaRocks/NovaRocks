@@ -26,7 +26,7 @@ use novarocks_sql_parser::parser::parse_query;
 
 use crate::fixtures::analyze_query;
 use crate::fixtures::authors::{
-    Aggregate, Collection, Conversion, Json, Numeric, System, Temporal, Text, Value, Window,
+    Aggregate, Collection, Json, Numeric, System, Temporal, Text, Value, Window,
 };
 
 fn analysis_error(
@@ -710,10 +710,33 @@ fn distinct_lexical_bindings_do_not_match_group_keys() {
 
 #[test]
 fn grouping_recognizes_aggregates_inside_datetime_expressions() {
+    use crate::fixtures::{analyze_table_free, session};
+    use novarocks_scalar_types::{
+        StatementStartUtc, StatementTimeEnvironment, TemporalLocale, TimeZoneKey,
+    };
+    use novarocks_sql::compiler::SqlCompileIntent;
+    use novarocks_sql::sql_mode::SqlSemanticSettings;
+
+    let semantics = SqlSemanticSettings::default().with_statement_time(StatementTimeEnvironment {
+        start: StatementStartUtc::try_new(1_704_067_200, 0).unwrap(),
+        zone: TimeZoneKey::parse("UTC").unwrap(),
+        locale: TemporalLocale::English,
+    });
+    let functions = installed![Aggregate, Conversion, Temporal, Value, Text];
     for expr in ["max(ts) AT TIME ZONE 'UTC'", "max(ts) AT LOCAL"] {
         let sql =
             format!("SELECT a, {expr} FROM (VALUES (1, TIMESTAMP '2020-01-01 00:00:00')) t(a, ts)");
-        let error = rejection(&sql, &[&Aggregate, &Conversion, &Temporal, &Value, &Text]);
+        let error = match analyze_table_free(
+            &sql,
+            SqlCompileIntent::AnalyzeOnly,
+            session(semantics.clone(), true),
+            functions.clone(),
+            &SqlCompileControl::unbounded(),
+        ) {
+            Err(SqlCompileError::Analyze(error)) => error,
+            Err(error) => panic!("{sql}: {error:?}"),
+            Ok(_) => panic!("expected grouping rejection for {sql}"),
+        };
         assert_eq!(
             error.kind(),
             AnalyzeErrorKind::ExpressionNotAggregate,
