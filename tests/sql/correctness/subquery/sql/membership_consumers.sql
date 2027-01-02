@@ -208,3 +208,20 @@ SELECT x FROM (VALUES 1,2) t(x) GROUP BY GROUPING SETS ((x IN (VALUES 1)));
 
 -- query 43
 SELECT x FROM (VALUES 2,1) t(x) ORDER BY x IN (VALUES 2) LIMIT 1;
+
+-- query 44
+-- Filtering consumes one membership result. The projected mark is still needed.
+SELECT a.k, a.k IN (SELECT b.k FROM (VALUES 1, 1, NULL) b(k)) AS hit
+FROM (VALUES 1, 2, 3) a(k) JOIN (VALUES 1, 1, 2) d(k) ON a.k = d.k
+WHERE a.k IN (SELECT c.k FROM (VALUES 1, 1, NULL) c(k)) ORDER BY a.k;
+
+-- query 45
+-- The null in the list prevents a negative match, including the null extension.
+SELECT a.k, d.k AS dk, d.k NOT IN (VALUES 1, NULL) AS absent
+FROM (VALUES 1, 2, 3) a(k) LEFT JOIN (VALUES 1, 2) d(k) ON a.k = d.k
+WHERE EXISTS (SELECT 1 FROM (VALUES 1, 2, 3) s(k) WHERE s.k = a.k) ORDER BY a.k;
+
+-- query 46
+SELECT count(*) AS n
+FROM (VALUES 1, 2, 3) a(k) LEFT JOIN (VALUES 1, 2) d(k) ON a.k = d.k
+WHERE d.k NOT IN (VALUES 1, NULL);

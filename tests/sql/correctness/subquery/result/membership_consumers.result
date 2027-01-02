@@ -190,3 +190,21 @@ NULL	2
 -- types	integer
 x
 1
+
+-- query 44
+-- types	integer	boolean
+k	hit
+1	true
+1	true
+
+-- query 45
+-- types	integer	integer	boolean
+k	dk	absent
+1	1	false
+2	2	NULL
+3	NULL	NULL
+
+-- query 46
+-- types	bigint
+n
+0

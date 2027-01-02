@@ -29,3 +29,30 @@ ok	name
 42	A
 45	A
 45	A
+
+-- query 25
+-- types	bigint
+n
+0
+
+-- query 26
+-- types	bigint
+ok
+10
+
+-- query 29
+-- types	bigint	bigint	bigint
+ok	supp	ok
+10	1	10
+
+-- query 30
+-- types	bigint
+n
+0
+
+-- query 31
+-- types	bigint	bigint
+ok	late
+10	0
+45	NULL
+45	NULL
