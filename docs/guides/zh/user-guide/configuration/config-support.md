@@ -321,21 +321,24 @@
 | `parquet.experimental-optimized-writer.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `parquet.experimental.vectorized-decoding.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `parquet.fail-on-corrupted-statistics` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
-| `parquet.footer-read-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `parquet.ignore-statistics` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `parquet.max-buffer-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `parquet.max-footer-read-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `parquet.max-merge-distance` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `parquet.max-page-read-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `parquet.footer-read-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Bytes to fetch on the initial Parquet footer read |
+| `parquet.ignore-statistics` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Ignore Parquet statistics when pruning files |
+| `parquet.max-buffer-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum size of a merged Parquet read |
+| `parquet.max-footer-read-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum Parquet footer size including its trailer |
+| `parquet.max-merge-distance` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum gap between merged Parquet reads |
+| `parquet.max-page-read-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum uncompressed Parquet page size |
+| `parquet.max-read-block-row-count` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum number of rows in a Parquet batch |
 | `parquet.max-read-block-row-count` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Maximum rows in a Parquet read block |
+| `parquet.max-read-block-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Target maximum size of a decoded Parquet batch |
 | `parquet.max-read-block-size` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Maximum size of a Parquet read block |
 | `parquet.optimized-nested-reader.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `parquet.optimized-reader.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `parquet.optimized-writer.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `parquet.optimized-writer.validation-percentage` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `parquet.selected-positions-pushdown-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `parquet.small-file-threshold` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `parquet.use-bloom-filter` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `parquet.small-file-threshold` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Read small Parquet files in a single request |
+| `parquet.use-bloom-filter` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Use Parquet Bloom filters to skip row groups |
+| `parquet.use-column-index` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Use Parquet page indexes to skip rows |
 | `parquet.use-column-index` | `catalog/*.properties` | worker | supported |  | novarocks-iceberg | Use Parquet page indexes on execution nodes |
 | `parquet.writer.batch-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `parquet.writer.block-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |

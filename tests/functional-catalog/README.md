@@ -253,6 +253,7 @@ Connector metadata planning, admission, and scan preparation
 - `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
 - `system-scenario:connector/hive-hms-cache` · [definition](../system-test-runner/src/scenarios/hive_hms_cache.rs)
 - `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
+- `system-scenario:connector/hive-parquet-pruning` · [definition](../system-test-runner/src/scenarios/hive_parquet_pruning.rs)
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
 - `system-scenario:connector/hive-temporal-files` · [definition](../system-test-runner/src/scenarios/hive_temporal_files.rs)
 - `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
@@ -1690,6 +1691,7 @@ Object-store access and object read, write, and delete behavior
 - `system-scenario:connector/access-domain-cache-isolation` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/aws-storage-identity` · [definition](../system-test-runner/src/scenarios/aws_storage.rs)
 - `system-scenario:connector/hive-file-discovery` · [definition](../system-test-runner/src/scenarios/hive_file_discovery.rs)
+- `system-scenario:connector/hive-parquet-pruning` · [definition](../system-test-runner/src/scenarios/hive_parquet_pruning.rs)
 - `system-scenario:connector/hive-storage-roles` · [definition](../system-test-runner/src/scenarios/hive_storage_roles.rs)
 - `system-scenario:connector/managed-output-storage-conformance` · [definition](../system-test-runner/src/scenarios/managed_output_storage.rs)
 - `system-scenario:connector/static-credential-generation` · [definition](../system-test-runner/src/scenarios/connector.rs)
@@ -1864,6 +1866,7 @@ Predicate derivation, movement, and pushdown in optimized plans
 **System secondary**
 
 - `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
+- `system-scenario:connector/hive-parquet-pruning` · [definition](../system-test-runner/src/scenarios/hive_parquet_pruning.rs)
 - `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
 
 ### `optimizer.subquery`
@@ -2457,6 +2460,7 @@ Data-split placement and scan producer execution across pipelines
 **System secondary**
 
 - `system-scenario:connector/hive-dynamic-open` · [definition](../system-test-runner/src/scenarios/hive_dynamic_open.rs)
+- `system-scenario:connector/hive-parquet-pruning` · [definition](../system-test-runner/src/scenarios/hive_parquet_pruning.rs)
 - `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
 
 ### `set-operation`

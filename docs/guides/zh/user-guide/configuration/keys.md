@@ -168,8 +168,19 @@
 | [`iceberg.table-statistics-enabled`](connector-keys.md#icebergtable-statistics-enabled) | coordinator | supported |
 | [`iceberg.target-max-file-size`](connector-keys.md#icebergtarget-max-file-size) | coordinator | supported |
 | [`iceberg.unique-table-location`](connector-keys.md#icebergunique-table-location) | coordinator | supported |
+| [`parquet.footer-read-size`](connector-keys.md#parquetfooter-read-size) | coordinator, worker | supported |
+| [`parquet.ignore-statistics`](connector-keys.md#parquetignore-statistics) | coordinator, worker | supported |
+| [`parquet.max-buffer-size`](connector-keys.md#parquetmax-buffer-size) | coordinator, worker | supported |
+| [`parquet.max-footer-read-size`](connector-keys.md#parquetmax-footer-read-size) | coordinator, worker | supported |
+| [`parquet.max-merge-distance`](connector-keys.md#parquetmax-merge-distance) | coordinator, worker | supported |
+| [`parquet.max-page-read-size`](connector-keys.md#parquetmax-page-read-size) | coordinator, worker | supported |
+| [`parquet.max-read-block-row-count`](connector-keys.md#parquetmax-read-block-row-count) | coordinator, worker | supported |
 | [`parquet.max-read-block-row-count`](connector-keys.md#parquetmax-read-block-row-count) | coordinator | supported |
+| [`parquet.max-read-block-size`](connector-keys.md#parquetmax-read-block-size) | coordinator, worker | supported |
 | [`parquet.max-read-block-size`](connector-keys.md#parquetmax-read-block-size) | coordinator | supported |
+| [`parquet.small-file-threshold`](connector-keys.md#parquetsmall-file-threshold) | coordinator, worker | supported |
+| [`parquet.use-bloom-filter`](connector-keys.md#parquetuse-bloom-filter) | coordinator, worker | supported |
+| [`parquet.use-column-index`](connector-keys.md#parquetuse-column-index) | coordinator, worker | supported |
 | [`parquet.use-column-index`](connector-keys.md#parquetuse-column-index) | worker | supported |
 | [`s3.auth-type`](../storage/properties.md#s3auth-type) | coordinator, worker | supported |
 | [`s3.auth-type`](../storage/properties.md#s3auth-type) | coordinator, worker | supported |
