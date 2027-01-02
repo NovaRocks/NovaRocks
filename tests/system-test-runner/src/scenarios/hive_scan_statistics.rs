@@ -268,7 +268,9 @@ impl Scenario for ScanStatistics {
         let (fixture, launch) = Fixture::start_with(root, |shop| {
             let mut stats = shop.clone();
             stats.name = "stats".into();
-            stats.properties.remove("hive.table-statistics-enabled");
+            stats
+                .properties
+                .insert("hive.table-statistics-enabled".into(), "true".into());
             // Each statement installs independent statistics, including
             // corrupt replies. Keep only the query-local cache for this test.
             stats
