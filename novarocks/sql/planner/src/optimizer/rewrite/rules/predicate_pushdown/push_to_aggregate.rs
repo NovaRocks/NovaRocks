@@ -246,7 +246,7 @@ pub(super) fn stable_group_keys<'a>(
 /// i.e. this is a ROLLUP / CUBE / GROUPING SETS aggregate whose GROUP BY keys
 /// can be NULL in its output, so output-level predicates must not be pushed
 /// below it.
-pub(super) fn aggregate_child_is_repeat(expr: &OptExpr) -> bool {
+pub(in crate::optimizer::rewrite::rules) fn aggregate_child_is_repeat(expr: &OptExpr) -> bool {
     match &expr.op {
         Operator::LogicalRepeat(_) => true,
         Operator::LogicalFilter(_) | Operator::LogicalProject(_) => {

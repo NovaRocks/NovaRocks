@@ -574,6 +574,7 @@ code-anchors:
 
 ### sql-compiler
 
+- [ADR-0495](ADR-0495-group-shared-distinct-inputs-before-ordinary-aggregation.md) — 多个 DISTINCT 调用如何共享分组键、保留参数位置并重新绑定普通更新（active）
 - [ADR-0478](ADR-0478-plan-only-subqueries-whose-results-are-read.md) — 没人读取的子查询是否执行和检查行数，哪些位置算读取（active，部分替代 ADR-0327）
 - [ADR-0477](ADR-0477-keep-column-statistics-through-schema-changes.md) — 表结构改动后 ANALYZE 按哪份定义选列，旧摘要怎样继续使用（active，部分替代 ADR-0388）
 - [ADR-0479](ADR-0479-wrap-grouped-aggregates-for-distinct-input.md) — 分组聚合的 DISTINCT 由谁去重，新增聚合时怎样表态，包装的调用为何只有单阶段（active）
