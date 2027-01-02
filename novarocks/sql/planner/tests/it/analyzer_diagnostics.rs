@@ -26,7 +26,7 @@ use novarocks_sql_parser::parser::parse_query;
 
 use crate::fixtures::analyze_query;
 use crate::fixtures::authors::{
-    Aggregate, Collection, Json, Numeric, System, Temporal, Text, Value, Window,
+    Aggregate, Collection, Conversion, Json, Numeric, System, Temporal, Text, Value, Window,
 };
 
 fn analysis_error(
@@ -713,7 +713,7 @@ fn grouping_recognizes_aggregates_inside_datetime_expressions() {
     for expr in ["max(ts) AT TIME ZONE 'UTC'", "max(ts) AT LOCAL"] {
         let sql =
             format!("SELECT a, {expr} FROM (VALUES (1, TIMESTAMP '2020-01-01 00:00:00')) t(a, ts)");
-        let error = rejection(&sql, &[&Aggregate, &Temporal, &Value, &Text]);
+        let error = rejection(&sql, &[&Aggregate, &Conversion, &Temporal, &Value, &Text]);
         assert_eq!(
             error.kind(),
             AnalyzeErrorKind::ExpressionNotAggregate,
