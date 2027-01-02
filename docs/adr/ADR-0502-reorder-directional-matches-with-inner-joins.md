@@ -1,5 +1,5 @@
 ---
-id: ADR-0500
+id: ADR-0502
 title: "Reorder directional matches with inner joins in one memo region"
 domain: [sql-compiler]
 status: active

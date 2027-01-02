@@ -380,7 +380,7 @@ SQL client
   `join_graph.rs` 决定连接条件连通哪些输入、在哪一次连接执行。`rewrite/rules/eliminate_cross_joins.rs`
   与 `join_reorder.rs` 都从它取条件，后者在 Memo 中登记全部合法切分并固定估算。
   `join_reorder/region.rs` 把普通半反连接的右子树作为整体，`join_reorder/partitions.rs` 按左侧依赖登记有方向的匹配，
-  见 [ADR-0500](docs/adr/ADR-0500-reorder-directional-matches-with-inner-joins.md)。
+  见 [ADR-0502](docs/adr/ADR-0502-reorder-directional-matches-with-inner-joins.md)。
   两者由会话属性 `join_reordering_strategy` 选择，见 [ADR-0386](docs/adr/ADR-0386-enumerate-connected-join-splits-in-the-memo.md)。
   两者都用 `join_projection.rs` 穿过内连接之间的投影，计算列放到所读的输入上。`region.rs` 为同一个根
   另留一种以投影为边界的划分，见 [ADR-0393](docs/adr/ADR-0393-reorder-joins-through-projections-in-two-partitions.md)。
