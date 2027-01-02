@@ -113,7 +113,7 @@ fn fallible_matches_need_preceding_tests_but_safe_matches_can_move_first() {
             for (right, terms) in tests {
                 plan = matching(&mut arena, kind, plan, right, terms);
             }
-            let (_, root, regions) = discover(arena, &plan, 8);
+            let (mut memo, root, regions) = discover(arena, &plan, 8);
             let part = &regions[&root].partitions[0];
             let [first, second] = &part.matches[..] else {
                 panic!()
@@ -122,6 +122,13 @@ fn fallible_matches_need_preceding_tests_but_safe_matches_can_move_first() {
             assert_eq!(second.required_left, if paid_first { 0b11 } else { 1 });
             let detail = if paid_first { second } else { first };
             assert_eq!(detail.referenced_columns, columns(&[1, 2, 4, 5]));
+            reorder(&mut memo, root, 8);
+            let last: HashSet<_> = joins_of(&memo, root)
+                .iter()
+                .map(|expr| expr.children[1])
+                .collect();
+            assert!(last.contains(&part.inputs[second.right].group));
+            assert_eq!(last.contains(&part.inputs[first.right].group), !paid_first);
         }
     }
 }
@@ -235,6 +242,38 @@ fn only_plain_deterministic_left_matches_join_the_region() {
         assert!(!regions.contains_key(&root), "{kind:?}");
         let child = memo.groups[root].logical_exprs[0].children[0];
         assert!(regions.contains_key(&child));
+    }
+}
+
+#[test]
+fn matches_share_the_default_budget_and_keep_the_last_complete_input() {
+    for count in [8, 9] {
+        let mut arena = ScalarArena::new();
+        let mut plan = scan(&[101]);
+        for n in 1..=count {
+            let right = 101 + n * 100;
+            let key = equal(&mut arena, 101, right);
+            plan = matching(&mut arena, JoinKind::LeftSemi, plan, scan(&[right]), &[key]);
+        }
+        let (mut memo, root) = memo_of(arena, &plan);
+        known_rows(&mut memo, 100.);
+        let reports = reorder(&mut memo, root, 8);
+        let top = only(reports.last().unwrap());
+        assert_eq!(top.inputs.len(), 9);
+        assert_eq!(
+            members(&memo, top.inputs[0]),
+            if count == 8 { 1 } else { 3 }
+        );
+        // Every nonempty subset of eight independent tests. Each test
+        // can be last with any subset of the other seven already done.
+        assert_eq!(
+            top.outcome,
+            RegionOutcome::Enumerated {
+                subsets: 255,
+                splits: 8 * 128
+            }
+        );
+        assert_eq!(props(&memo, root).row_layout, [id(101)]);
     }
 }
 
@@ -618,11 +657,14 @@ fn scans(memo: &Memo, group: GroupId) -> Vec<&str> {
 }
 
 #[test]
-fn orders_can_check_the_grouped_list_before_either_outer_join() {
+fn orders_can_check_the_grouped_list_before_customer_and_the_outer_lineitem() {
     let sql = include_str!("../../../../../../../tests/sql/correctness/tpc-h/sql/q18.sql");
     for enabled in [false, true] {
         let (memo, root) = query_memo(sql, enabled);
         let mut found = false;
+        let mut inputs = scans(&memo, root);
+        inputs.sort_unstable();
+        assert_eq!(inputs, ["customer", "lineitem", "lineitem", "orders"]);
         for group in reachable(&memo, root) {
             for expr in joins_of(&memo, group) {
                 let Operator::LogicalJoin(join) = &expr.op else {
@@ -640,7 +682,7 @@ fn orders_can_check_the_grouped_list_before_either_outer_join() {
                     .map(|g| &memo.groups[g].logical_exprs[0].op)
                     .collect();
                 assert!(ops.iter().any(
-                    |op| matches!(op,Operator::LogicalAggregate(agg) if agg.group_by.len()==1)
+                    |op| matches!(op, Operator::LogicalAggregate(agg) if agg.group_by.len() == 1)
                 ));
                 assert!(
                     ops.iter()
@@ -658,6 +700,22 @@ fn each_supplier_test_can_run_first_with_its_own_lineitem() {
     let sql = include_str!("../../../../../../../tests/sql/correctness/tpc-h/sql/q21.sql");
     let (memo, root) = query_memo(sql, true);
     let mut first = BTreeSet::new();
+    let mut lineitems = HashMap::new();
+    for group in reachable(&memo, root) {
+        if let Operator::LogicalScan(scan) = &memo.groups[group].logical_exprs[0].op
+            && scan.table.name == "lineitem"
+        {
+            lineitems.insert(scan.alias.as_deref().unwrap(), scan);
+        }
+    }
+    let column = |alias: &str, name: &str| {
+        lineitems[alias]
+            .columns
+            .iter()
+            .find(|column| column.name == name)
+            .unwrap_or_else(|| panic!("missing {alias}.{name}"))
+            .column_id
+    };
     for group in reachable(&memo, root) {
         for expr in joins_of(&memo, group) {
             let Operator::LogicalJoin(join) = &expr.op else {
@@ -671,17 +729,42 @@ fn each_supplier_test_can_run_first_with_its_own_lineitem() {
             assert_eq!(scans(&memo, expr.children[1]), [alias]);
             let mut terms = Vec::new();
             scalar_expr::split_conjuncts(&memo.scalars, join.condition.unwrap(), &mut terms);
-            let comparisons: Vec<_> = terms
-                .iter()
-                .filter_map(|&term| {
+            let right = expr.children[1];
+            for child in reachable(&memo, right) {
+                match &memo.groups[child].logical_exprs[0].op {
+                    Operator::LogicalScan(scan) => {
+                        for &predicate in &scan.predicates {
+                            scalar_expr::split_conjuncts(&memo.scalars, predicate, &mut terms);
+                        }
+                    }
+                    Operator::LogicalFilter(filter) => {
+                        scalar_expr::split_conjuncts(&memo.scalars, filter.predicate, &mut terms)
+                    }
+                    _ => {}
+                }
+            }
+            let has_comparison = |ops: &[BinOp], expected: HashSet<ColumnId>| {
+                terms.iter().any(|&term| {
                     crate::common::binary_operator::scalar_comparison(&memo.scalars, term)
-                        .map(|(op, _)| op)
+                        .is_some_and(|(op, _)| {
+                            ops.contains(&op)
+                                && scalar_expr::collect_column_ids(&memo.scalars, term) == expected
+                        })
                 })
-                .collect();
-            assert!(
-                comparisons.contains(&BinOp::Eq) && comparisons.contains(&BinOp::Ne),
-                "{comparisons:?}"
-            );
+            };
+            for (op, name) in [(BinOp::Eq, "l_orderkey"), (BinOp::Ne, "l_suppkey")] {
+                let expected = HashSet::from([column("l1", name), column(alias, name)]);
+                assert!(has_comparison(&[op], expected), "{alias} {name}");
+            }
+            if alias == "l3" {
+                assert!(has_comparison(
+                    &[BinOp::Gt, BinOp::Lt],
+                    HashSet::from([
+                        column(alias, "l_receiptdate"),
+                        column(alias, "l_commitdate")
+                    ])
+                ));
+            }
             let left = scans(&memo, expr.children[0]);
             if left == ["l1"] {
                 first.insert(alias);

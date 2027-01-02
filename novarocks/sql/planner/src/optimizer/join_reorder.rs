@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
-use self::partitions::JoinSets;
+use self::partitions::{JoinSets, Split};
 use self::region::{Input, Partition, PartitionKind, Region, find_regions, props};
 use super::join_graph::JoinGraph;
 use super::join_projection::{InputStep, Levels, input_steps};
@@ -281,6 +281,15 @@ struct Subset {
     classes: super::property::EquivalenceClasses,
 }
 
+impl Subset {
+    fn input(&self) -> JoinInput<'_> {
+        JoinInput {
+            stats: &self.stats,
+            classes: &self.classes,
+        }
+    }
+}
+
 impl Pass<'_, '_> {
     /// Enumerate every partition of a region. The estimate of the root is the
     /// smallest one of all of them, so it is written after the last.
@@ -426,57 +435,14 @@ impl Pass<'_, '_> {
                 };
                 let mut estimate = SubsetEstimate::default();
                 for split in splits {
-                    let (left, right) = (split.left, split.right);
-                    let (l, r) = (&done[&left], &done[&right]);
-                    let (join_type, condition) = if let Some(edge) = split.edge {
-                        (edge.kind, edge.condition)
-                    } else {
-                        let terms = graph.split_conditions(
-                            functions.as_ref(),
-                            &mut self.memo.scalars,
-                            &left,
-                            &right,
-                            self.control,
-                        )?;
-                        (
-                            JoinKind::Inner,
-                            scalar_expr::combine_conjuncts(
-                                &mut self.memo.scalars,
-                                terms,
-                                self.control,
-                            )?,
-                        )
-                    };
-                    estimate.add(stats::estimate_logical_join(
-                        &self.memo.scalars,
-                        join_type,
-                        JoinInput {
-                            stats: &l.stats,
-                            classes: &l.classes,
-                        },
-                        JoinInput {
-                            stats: &r.stats,
-                            classes: &r.classes,
-                        },
-                        condition,
-                        self.work,
-                    )?);
-                    let children = vec![l.group, r.group];
-                    let op = Operator::LogicalJoin(LogicalJoinOp {
-                        output_columns: Some(Arc::clone(&output)),
-                        naa_author: None,
-                        join_type,
-                        condition,
-                    });
+                    let (expr, stats) =
+                        self.split_join(functions.as_ref(), &mut graph, &done, split, &output)?;
+                    estimate.add(stats);
                     match group {
                         Some(group) => {
-                            self.memo.add_expr_to_group(
-                                group,
-                                NewExpr { op, children },
-                                self.work,
-                            )?;
+                            self.memo.add_expr_to_group(group, expr, self.work)?;
                         }
-                        None => group = Some(self.new_group(op, children)),
+                        None => group = Some(self.new_group(expr.op, expr.children)),
                     }
                     split_count += 1;
                 }
@@ -516,6 +482,53 @@ impl Pass<'_, '_> {
             splits: split_count,
         };
         Ok((outcome, result))
+    }
+
+    /// A match carries its own complete condition. Only an inner split
+    /// asks the graph for predicates and interchangeable equality keys.
+    fn split_join(
+        &mut self,
+        functions: &dyn crate::compiler::SqlFunctionCatalog,
+        graph: &mut JoinGraph,
+        done: &HashMap<u64, Subset>,
+        split: Split<'_>,
+        output: &Arc<[OutputColumn]>,
+    ) -> Result<(NewExpr, Statistics), SqlCompileError> {
+        let left = &done[&split.left];
+        let right = &done[&split.right];
+        let (join_type, condition) = if let Some(edge) = split.edge {
+            (edge.kind, edge.condition)
+        } else {
+            let terms = graph.split_conditions(
+                functions,
+                &mut self.memo.scalars,
+                &split.left,
+                &split.right,
+                self.control,
+            )?;
+            (
+                JoinKind::Inner,
+                scalar_expr::combine_conjuncts(&mut self.memo.scalars, terms, self.control)?,
+            )
+        };
+        let stats = stats::estimate_logical_join(
+            &self.memo.scalars,
+            join_type,
+            left.input(),
+            right.input(),
+            condition,
+            self.work,
+        )?;
+        let expr = NewExpr {
+            op: Operator::LogicalJoin(LogicalJoinOp {
+                output_columns: Some(Arc::clone(output)),
+                naa_author: None,
+                join_type,
+                condition,
+            }),
+            children: vec![left.group, right.group],
+        };
+        Ok((expr, stats))
     }
 
     fn subset(&self, group: GroupId) -> Subset {
