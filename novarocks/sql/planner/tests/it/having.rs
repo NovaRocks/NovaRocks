@@ -61,3 +61,42 @@ fn valid_post_grouping_inputs() {
         compile(sql);
     }
 }
+
+#[test]
+fn scalar_having_uses_only_the_written_group_key() {
+    use novarocks_physical_plan::NodeKind;
+    let compiled = compile("SELECT a FROM t GROUP BY a HAVING count(*) > (SELECT 1)");
+    let mut seen = false;
+    for fragment in compiled.plan().fragments().values() {
+        for node in fragment.nodes().values() {
+            if let NodeKind::Aggregate { group_by, .. } = &node.kind {
+                assert_eq!(group_by.len(), 1);
+                seen = true;
+            }
+        }
+    }
+    assert!(seen);
+}
+
+#[test]
+fn having_alone_filters_a_single_row_without_scanning() {
+    use novarocks_physical_plan::NodeKind;
+    for sql in [
+        "SELECT 1 FROM t HAVING TRUE",
+        "SELECT 1 FROM t WHERE FALSE HAVING TRUE",
+        "SELECT 1 FROM t HAVING FALSE",
+    ] {
+        let compiled = compile(sql);
+        for fragment in compiled.plan().fragments().values() {
+            for node in fragment.nodes().values() {
+                assert!(
+                    !matches!(
+                        node.kind,
+                        NodeKind::Scan { .. } | NodeKind::Aggregate { .. }
+                    ),
+                    "{sql}"
+                );
+            }
+        }
+    }
+}

@@ -16,7 +16,7 @@
 // under the License.
 
 use crate::analysis::expr_display::{agg_call_display_name_from_parts, typed_expr_display_name};
-use crate::analysis::walk::{Visit, rewrite_expression, walk_expression_observed};
+use crate::analysis::walk::rewrite_expression;
 use crate::analysis::*;
 use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::compiler::SqlCompileError;
@@ -1198,48 +1198,6 @@ pub(super) fn collect_aggregates(
         // walking is unnecessary. Treat as a leaf for aggregate collection.
         ExprKind::Lambda { .. } => {}
     }
-    Ok(())
-}
-
-/// Collect ColumnRef expressions from HAVING that appear outside of aggregate calls.
-/// These are typically scalar subquery results (from CROSS JOINs) that need to pass
-/// through the aggregate node as group-by keys.
-pub(super) fn collect_non_agg_column_refs(
-    expr: &TypedExpr,
-    group_by: &[TypedExpr],
-    out: &mut Vec<TypedExpr>,
-    control: &dyn PureCompileControl,
-) -> Result<(), SqlCompileError> {
-    let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
-    walk_expression_observed(expr, &mut work, &mut |expr| {
-        for gb in group_by {
-            if typed_expr_semantically_eq(expr, gb, control)? {
-                return Ok(Visit::SkipChildren);
-            }
-        }
-        match &expr.kind {
-            ExprKind::ColumnRef {
-                qualifier, column, ..
-            } => {
-                let same_name = |known: &TypedExpr| {
-                    matches!(&known.kind, ExprKind::ColumnRef { qualifier: q, column: c, .. }
-                        if c == column && q == qualifier)
-                };
-                if !group_by.iter().any(same_name) && !out.iter().any(same_name) {
-                    out.push(expr.clone());
-                }
-                Ok(Visit::Continue)
-            }
-            // Columns inside aggregates are handled by the aggregate function
-            // itself, not as pass-through keys.
-            ExprKind::AggregateCall { .. }
-            | ExprKind::Lambda { .. }
-            | ExprKind::LambdaFunction { .. }
-            | ExprKind::WindowCall { .. } => Ok(Visit::SkipChildren),
-            _ => Ok(Visit::Continue),
-        }
-    })?;
-    work.finish()?;
     Ok(())
 }
 
