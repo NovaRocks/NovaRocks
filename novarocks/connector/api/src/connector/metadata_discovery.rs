@@ -85,6 +85,8 @@ pub struct DiscoveryProjection {
 
 #[derive(Debug)]
 pub struct DiscoveredColumn {
+    /// Static connector annotation for information_schema.columns.extra_info.
+    pub extra_info: Option<&'static str>,
     pub name: Arc<str>,
     pub data_type: Option<FunctionValueType>,
     pub nullable: bool,

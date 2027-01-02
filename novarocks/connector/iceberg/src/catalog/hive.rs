@@ -314,6 +314,39 @@ impl NovaRocksCatalog for HiveCatalog {
             .await
     }
 
+    async fn schema_definition(
+        &self,
+        request: &novarocks_connector_api::connector::ConnectorNamespaceRequest,
+    ) -> Result<novarocks_connector_api::connector::ConnectorSchemaDefinition, ConnectorError> {
+        use novarocks_connector_api::connector::{ConnectorSchemaDefinition, ConnectorSchemaOwner};
+        use novarocks_connector_types::ConnectorErrorKind;
+        let ctx = &request.context;
+        let db = self
+            .client
+            .database(ctx, &request.namespace.namespace)
+            .await?
+            .ok_or_else(|| {
+                ConnectorError::new(ConnectorErrorKind::NotFound, "Iceberg schema not found")
+            })?;
+        let owner = match (db.owner, db.owner_type) {
+            // ThriftMetastoreUtil.fromMetastoreApiDatabase in Trino 484.
+            (None, _) => ConnectorSchemaOwner::Role("PUBLIC".into()),
+            // HMS PrincipalType USER and ROLE, respectively.
+            (Some(name), Some(1)) => ConnectorSchemaOwner::User(name),
+            (Some(name), Some(2)) => ConnectorSchemaOwner::Role(name),
+            (Some(_), _) => {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::CorruptData,
+                    "Invalid HMS schema owner type",
+                ));
+            }
+        };
+        Ok(ConnectorSchemaDefinition {
+            location: db.location,
+            owner: Some(owner),
+        })
+    }
+
     async fn namespace_exists_for_read(
         &self,
         namespace: CatalogNamespaceName,

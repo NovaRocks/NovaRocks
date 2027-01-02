@@ -22,7 +22,6 @@
 //! outside catalog DDL, while every recognized statement either executes or
 //! returns its parser/admission error.
 
-use crate::connector::schema_creation::CoordinatorSchemaLoad;
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorControlPlanningPin, ConnectorControlRegistry,
     ConnectorRequestContext,
@@ -34,7 +33,6 @@ use novarocks_connector_types::{
 use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 
-use crate::create_table_ddl::build_iceberg_create_table_ddl;
 use crate::query_catalog::{CatalogServiceSource, QueryCatalogService};
 use crate::resolver::{CatalogAdmission, ResolvedTableTarget};
 use crate::statement::{
@@ -44,7 +42,7 @@ use crate::statement::{
 };
 use crate::{CatalogApplicationPort, CatalogCreateCommand};
 
-use novarocks_query::api::{CommandError, LocalResultProducer};
+use novarocks_query::api::CommandError;
 use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
 use novarocks_sql::semantic::command::CatalogCreateCommand as SemanticCatalogCreateCommand;
 use novarocks_sql::semantic::command::{AlterIcebergTableSqlCommand, IcebergTableSqlAction};
@@ -117,7 +115,7 @@ impl CatalogCommandExecutor {
         }
     }
 
-    pub fn acquire_procedure_binding(
+    pub(crate) fn acquire_command_binding(
         &self,
         name: &CatalogName,
     ) -> Result<Option<novarocks_connector_api::connector::ConnectorControlPlanningPin>, CommandError>
@@ -139,7 +137,7 @@ impl CatalogCommandExecutor {
             || pin.binding().incarnation() != current.binding_key.incarnation
         {
             return Err(CommandError::from(
-                "Catalog changed while resolving procedure".to_string(),
+                "Catalog changed while resolving command".to_string(),
             ));
         }
         Ok(Some(pin))
@@ -293,6 +291,7 @@ impl CatalogCommandExecutor {
             | CatalogSqlCommand::CreateCatalog(_)
             | CatalogSqlCommand::DropCatalog { .. }
             | CatalogSqlCommand::ShowCreateTable { .. }
+            | CatalogSqlCommand::ShowCreateSchema { .. }
             | CatalogSqlCommand::CreateTable(_)
             | CatalogSqlCommand::AlterIcebergTable(_) => {
                 Err(("catalog command belongs to a dedicated semantic adapter".to_string()).into())
@@ -749,103 +748,7 @@ pub(crate) fn like_default(
     })
 }
 
-pub struct TableDefinition {
-    pub catalog: String,
-    pub columns: novarocks_access_control::Columns,
-    pub output: StatementResult,
-}
-
-pub fn execute_show_create_table(
-    executor: &CatalogCommandExecutor,
-    table_name: ObjectName,
-    current_catalog: Option<&str>,
-    current_database: &str,
-    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    producer: LocalResultProducer,
-) -> Result<TableDefinition, CommandError> {
-    let target = crate::resolver::resolve_existing_table_target(
-        executor,
-        &table_name,
-        current_catalog,
-        current_database,
-    )?;
-    if target.connector_name.as_str() != "iceberg" {
-        return Err((format!(
-            "SHOW CREATE TABLE only supports Iceberg tables, got `{}` backend",
-            target.connector_name.as_str()
-        ))
-        .into());
-    }
-    let catalog_name = CatalogName::parse(&target.catalog).map_err(|error| error.to_string())?;
-    let lease = executor
-        .connector_control
-        .acquire_current(&catalog_name)
-        .map_err(|error| error.to_string())?;
-    let identity = novarocks_connector_types::ConnectorTableIdentity {
-        catalog_name,
-        namespace: Arc::from(target.namespace.as_str()),
-        table: Arc::from(target.table.as_str()),
-    };
-    let connector_context = novarocks_query::preparation::request::context_for_planning_pin_typed(
-        &lease,
-        connector_context.clone(),
-    )
-    .map_err(|error| {
-        CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(error))
-    })?;
-    let metadata = lease.binding().metadata();
-    let loaded = metadata
-        .load_coordinator_table(novarocks_connector_api::connector::ConnectorTableRequest {
-            table: identity.clone(),
-            resolution:
-                novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
-            context: connector_context.clone(),
-        })
-        .map_err(|error| error.to_string())?;
-    if loaded.identity != identity || loaded.table.owner() != &identity.catalog_name {
-        return Err(
-            ("SHOW CREATE TABLE received corrupt metadata for a different connector table"
-                .to_string())
-            .into(),
-        );
-    }
-    let properties = metadata
-        .table_definition_properties(&loaded, &connector_context)
-        .map_err(|error| {
-            CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
-                error,
-            ))
-        })?;
-    let ddl = build_iceberg_create_table_ddl(
-        &target.catalog,
-        &target.namespace,
-        &target.table,
-        &loaded,
-        properties,
-    )?;
-    let output = producer
-        .text_row(&[("Table", &target.table), ("Create Table", &ddl)])
-        .map(|result| StatementResult::Local(result, None))
-        .map_err(novarocks_query::command_result::procedure_command_error)?;
-    let names = loaded
-        .definition_facts
-        .columns()
-        .iter()
-        .map(|column| {
-            loaded
-                .schema()
-                .field(column.field_ordinal() as usize)
-                .name()
-                .clone()
-        })
-        .collect();
-    let table = novarocks_access_control::TableName::new(target.namespace, target.table);
-    Ok(TableDefinition {
-        catalog: target.catalog,
-        columns: [(table, names)].into(),
-        output,
-    })
-}
+pub(crate) mod show_create;
 
 #[cfg(test)]
 mod tests {

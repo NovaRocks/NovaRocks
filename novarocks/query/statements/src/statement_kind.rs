@@ -41,6 +41,7 @@ pub enum StatementKind {
     DropTable,
     RenameTable,
     TruncateTable,
+    ShowCreateSchema,
     ShowCreateTable,
     AddColumn,
     DropColumn,
@@ -121,6 +122,7 @@ impl StatementKind {
             | Self::Explain
             | Self::ShowProcessList
             | Self::ShowStats
+            | Self::ShowCreateSchema
             | Self::ShowCreateTable
             | Self::ExplainMaterializedViewRefresh
             | Self::ShowCreateView

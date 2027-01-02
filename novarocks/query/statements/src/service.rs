@@ -345,6 +345,9 @@ pub fn product_plan(command: &ProductSqlCommand) -> Result<CommandPlan, QuerySer
                 CatalogSqlCommand::DropTable { .. } => CommandPlan::local(DropTable, Empty),
                 CatalogSqlCommand::RenameTable { .. } => CommandPlan::local(RenameTable, Empty),
                 CatalogSqlCommand::TruncateTable { .. } => CommandPlan::local(TruncateTable, Empty),
+                CatalogSqlCommand::ShowCreateSchema { .. } => {
+                    CommandPlan::local(ShowCreateSchema, ResultSet)
+                }
                 CatalogSqlCommand::ShowCreateTable { .. } => {
                     CommandPlan::local(ShowCreateTable, ResultSet)
                 }

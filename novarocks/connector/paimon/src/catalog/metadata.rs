@@ -103,6 +103,7 @@ impl AuthorizedTable {
                     .map(|v| DiscoveredColumn::copy_text(v, creation))
                     .transpose()?;
                 columns.push(DiscoveredColumn {
+                    extra_info: None,
                     name: DiscoveredColumn::copy_text(field.name(), creation)?,
                     data_type,
                     nullable: field.data_type().is_nullable(),

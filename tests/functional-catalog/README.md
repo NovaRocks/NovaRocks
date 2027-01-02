@@ -200,6 +200,7 @@ Catalog and schema enumeration, metadata visibility, and inspection
 - `system-scenario:connector/hive-catalog-discovery` · [definition](../system-test-runner/src/scenarios/hive_catalog_discovery.rs)
 - `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
 - `system-scenario:connector/hive-read-authorization` · [definition](../system-test-runner/src/scenarios/hive_read_authorization.rs)
+- `system-scenario:connector/hive-show-create` · [definition](../system-test-runner/src/scenarios/hive_show_create.rs)
 
 **System secondary**
 
@@ -893,6 +894,7 @@ Iceberg metadata projections and snapshot or manifest inspection
 **System secondary**
 
 - `system-scenario:auth-g2/metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:connector/hive-show-create` · [definition](../system-test-runner/src/scenarios/hive_show_create.rs)
 
 ### `iceberg.partitioning`
 
@@ -2857,6 +2859,7 @@ SQL client session, statement completion, and query control
 **System secondary**
 
 - `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:connector/hive-show-create` · [definition](../system-test-runner/src/scenarios/hive_show_create.rs)
 - `system-scenario:oauth/explicit-catalog-credentials` · [definition](../system-test-runner/src/scenarios/oauth/explicit_catalog_credentials.rs)
 - `system-scenario:oauth/migration-edge-ui` · [definition](../system-test-runner/src/scenarios/oauth/migration_edge_ui.rs)
 - `system-scenario:oauth/migration-sql-catalog` · [definition](../system-test-runner/src/scenarios/oauth/migration_sql_catalog.rs)
@@ -2940,6 +2943,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:connector/hive-cache-flush` · [definition](../system-test-runner/src/scenarios/hive_cache_flush.rs)
 - `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
 - `system-scenario:connector/hive-incremental-splits` · [definition](../system-test-runner/src/scenarios/hive_incremental_splits.rs)
+- `system-scenario:connector/hive-show-create` · [definition](../system-test-runner/src/scenarios/hive_show_create.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)
 - `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)

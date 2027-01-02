@@ -254,6 +254,29 @@ impl NovaRocksCatalog for GlueCatalog {
         read::exists(self.client.get_database(&namespace.namespace).await)
     }
 
+    async fn schema_definition(
+        &self,
+        request: &novarocks_connector_api::connector::ConnectorNamespaceRequest,
+    ) -> Result<novarocks_connector_api::connector::ConnectorSchemaDefinition, ConnectorError> {
+        let context = &request.context;
+        let db = self
+            .listing
+            .run(
+                context,
+                self.selected(
+                    context,
+                    self.client.get_database(&request.namespace.namespace),
+                ),
+            )
+            .await?;
+        Ok(
+            novarocks_connector_api::connector::ConnectorSchemaDefinition {
+                location: db.location_uri().map(str::to_owned),
+                owner: None,
+            },
+        )
+    }
+
     async fn namespace_exists_for_read(
         &self,
         namespace: CatalogNamespaceName,

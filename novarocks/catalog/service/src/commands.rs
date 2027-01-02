@@ -21,17 +21,12 @@ use novarocks_catalog_types::naming::DEFAULT_CATALOG;
 use novarocks_query::{
     admitted_query_context::RequestContext,
     api::{CatalogCommandConsumer, CommandContext, CommandError, CommandErrorKind, CommandFuture},
-    command_result::{
-        RoutedExecutionError, local_command_producer, procedure_command_error,
-        product_command_error,
-    },
+    command_result::{RoutedExecutionError, product_command_error},
     cpu::DispatchExecutor,
     protocol_delivery::QuerySessionOutput as StatementResult,
     service::{
         command_worker::execute_prepared_dml_statement,
-        product_command::{
-            SynchronousCommandFailure, execute_product_command_edge, run_product_command,
-        },
+        product_command::execute_product_command_edge,
     },
     view::command::ViewCommandExecutor,
 };
@@ -127,7 +122,7 @@ impl CatalogCommandConsumer for CatalogCommands {
         name: &novarocks_connector_types::CatalogName,
     ) -> Result<Option<novarocks_connector_api::connector::ConnectorControlPlanningPin>, CommandError>
     {
-        self.catalog.acquire_procedure_binding(name)
+        self.catalog.acquire_command_binding(name)
     }
 
     fn acquire_table_read_binding(
@@ -215,62 +210,22 @@ impl CatalogCommandConsumer for CatalogCommands {
             });
         }
         let catalog = self.catalog.clone();
-        if let novarocks_sql::semantic::CatalogSqlCommand::ShowCreateTable { name } = command {
-            let executor = self.executor.clone();
-            let policy = self.policy.clone();
-            return Box::pin(async move {
-                let novarocks_connector_types::OperationIdentity::Statement(subject) =
-                    command_context.connector_context().identity()
-                else {
-                    return Err(CommandError::new(
-                        CommandErrorKind::Failed,
-                        "SHOW CREATE TABLE requires a statement identity",
-                    ));
-                };
-                let access = novarocks_access_control::StatementAccess {
-                    subject: subject.clone(),
-                    policy,
-                };
-                let cancellation = request_context.execution().cancellation().clone();
-                let definition = run_product_command(
-                    executor,
-                    request_context,
-                    command_context,
-                    move |request, command| {
-                        crate::command::execute_show_create_table(
-                            &catalog,
-                            name,
-                            request.session().current_catalog(),
-                            request.session().current_database(),
-                            command.connector_context(),
-                            local_command_producer(request).map_err(procedure_command_error)?,
-                        )
-                    },
-                )
-                .await
-                .map_err(SynchronousCommandFailure::into_command_error)?;
-                // The undisclosed result and its field list come from the same
-                // definition facts. Only release a complete, visible declaration.
-                let denied = |error| {
-                    CommandError::from(novarocks_sql::compiler::SqlCompileError::access(
-                        error,
-                        novarocks_sql_parser::SYNTHETIC,
-                    ))
-                };
-                let visible = tokio::select! {
-                    biased;
-                    _ = cancellation.cancelled() => {
-                        return Err(CommandError::new(CommandErrorKind::Cancelled, "SHOW CREATE TABLE was cancelled"));
-                    }
-                    visible = access.filter_columns(&definition.catalog, definition.columns.clone()) => visible.map_err(denied)?,
-                };
-                if visible != definition.columns {
-                    return Err(denied(novarocks_access_control::AccessError::Denied(
-                        "Cannot show table definition with hidden columns".into(),
-                    )));
-                }
-                Ok(definition.output)
-            });
+        use crate::command::show_create::{self, Target};
+        use novarocks_sql::semantic::CatalogSqlCommand;
+        let target = match &command {
+            CatalogSqlCommand::ShowCreateTable { name } => Some(Target::Table(name.clone())),
+            CatalogSqlCommand::ShowCreateSchema { name } => Some(Target::Schema(name.clone())),
+            _ => None,
+        };
+        if let Some(target) = target {
+            return show_create::execute(
+                target,
+                catalog,
+                self.executor.clone(),
+                self.policy.clone(),
+                request_context,
+                command_context,
+            );
         }
         let view = self.view.clone();
         let iceberg_ref = self.iceberg_ref.clone();

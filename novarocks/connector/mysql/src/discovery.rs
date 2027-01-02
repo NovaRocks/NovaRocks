@@ -111,6 +111,7 @@ impl Binding {
                     .map(|v| DiscoveredColumn::copy_text(v, creation))
                     .transpose()?;
                 columns.push(DiscoveredColumn {
+                    extra_info: None,
                     name,
                     data_type,
                     nullable: c.nullable,

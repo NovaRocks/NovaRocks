@@ -454,6 +454,7 @@ pub(crate) fn discover_view_metadata(
                 None
             };
             columns.push(DiscoveredColumn {
+                extra_info: None,
                 name: DiscoveredColumn::copy_text(&field.name, creation)?,
                 data_type,
                 nullable: true,

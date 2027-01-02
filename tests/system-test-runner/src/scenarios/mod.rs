@@ -50,6 +50,7 @@ mod hive_partition_requests;
 mod hive_read_authorization;
 mod hive_redirection;
 mod hive_scan_fixture;
+mod hive_show_create;
 mod hive_split_pressure;
 mod hive_storage_roles;
 mod hive_temporal_files;
@@ -219,6 +220,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<hive_split_pressure::HiveSplitPressure>::default());
     scenarios.push(Box::<hive_cache_flush::HiveCacheFlush>::default());
     scenarios.push(Box::<hive_hidden_access::HiddenAccess>::default());
+    scenarios.push(Box::<hive_show_create::ShowCreate>::default());
     scenarios.push(Box::<hive_hms_cache::HiveHmsCache>::default());
     scenarios.push(Box::<hive_nested_projection::HiveNestedProjection>::default());
     scenarios.push(Box::<hive_temporal_files::HiveTemporalFiles>::default());

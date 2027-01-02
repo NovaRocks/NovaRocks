@@ -282,6 +282,7 @@ impl StatementSystemTableSource for Source {
         let columns = [("id", DataType::Int32), ("raw", DataType::Binary)]
             .into_iter()
             .map(|(name, ty)| DiscoveredColumn {
+                extra_info: None,
                 name: name.into(),
                 nullable: true,
                 data_type: requested

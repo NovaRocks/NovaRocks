@@ -136,9 +136,19 @@ impl Binding {
         let mut columns = Vec::new();
         if let Some(p) = projection.columns {
             columns = creation.reserve(self.columns.len())?;
+            // Unsupported data fields can be absent from the displayed schema.
+            // Compare the original HMS ordinal, not the result position.
+            let file = self
+                .original
+                .storage
+                .as_ref()
+                .and_then(|s| s.columns.as_deref());
             for c in self.columns {
+                let partition = self.metadata_table.is_none()
+                    && file.is_some_and(|fields| c.ordinal >= fields.len());
                 creation.work(1)?;
                 columns.push(DiscoveredColumn {
+                    extra_info: partition.then_some("partition key"),
                     name: DiscoveredColumn::copy_text(&c.name, creation)?,
                     data_type: p
                         .data_type
@@ -501,6 +511,38 @@ impl ConnectorMetadata for Catalog {
                 .collect())
         })
     }
+    fn schema_definition(
+        &self,
+        request: ConnectorNamespaceRequest,
+    ) -> BoxFuture<'_, Result<ConnectorSchemaDefinition>> {
+        Box::pin(async move {
+            let db = self
+                .client
+                .database(&request.context, &request.namespace.namespace)
+                .await?
+                .ok_or_else(|| Error::new(Kind::NotFound, "Hive schema not found"))?;
+            // Trino Hive asks its access-control metadata provider for the
+            // owner. None of our Hive security modes installs SQL standard ACLs.
+            Ok(ConnectorSchemaDefinition {
+                location: db.location,
+                owner: None,
+            })
+        })
+    }
+
+    fn table_declaration(
+        &self,
+        table: &ConnectorTableMetadata,
+        _context: &ConnectorRequestContext,
+    ) -> Result<ConnectorTableDeclaration> {
+        let source = table
+            .source_read_facts()
+            .ok_or_else(|| invalid("Missing Hive table observation"))?;
+        source.validate_owner(&self.key)?;
+        let binding = source.value::<Binding>(self.key.catalog_name.as_str())?;
+        crate::declaration::table(binding)
+    }
+
     fn namespace_exists_async(&self, r: ConnectorNamespaceRequest) -> BoxFuture<'_, Result<bool>> {
         Box::pin(async move {
             Ok(self

@@ -339,6 +339,38 @@ pub enum ConnectorHistorySelector {
     NamedReference(String),
 }
 
+/// A catalog's public schema attributes. A grant to show the schema
+/// does not identify its owner.
+#[derive(Debug)]
+pub struct ConnectorSchemaDefinition {
+    pub location: Option<String>,
+    pub owner: Option<ConnectorSchemaOwner>,
+}
+
+#[derive(Debug)]
+pub enum ConnectorSchemaOwner {
+    User(String),
+    Role(String),
+}
+
+/// Public attributes of a non-hidden column in the bound read schema.
+pub struct ConnectorDisplayColumn {
+    pub ordinal: usize,
+    pub comment: Option<String>,
+    pub properties: Vec<(String, super::DdlPropertyValue)>,
+}
+
+/// Use the stored declaration when the catalog has one. A read-only source
+/// can instead expose its bound SQL types and per-column display properties.
+pub enum ConnectorTableDeclaration {
+    DefinitionFacts(Vec<(String, super::DdlPropertyValue)>),
+    ReadSchema {
+        columns: Vec<ConnectorDisplayColumn>,
+        properties: Vec<(String, super::DdlPropertyValue)>,
+        comment: Option<String>,
+    },
+}
+
 #[derive(Clone)]
 pub struct ConnectorNamespaceRequest {
     pub namespace: ConnectorNamespaceIdentity,
@@ -615,6 +647,28 @@ pub trait ConnectorMetadata: Send + Sync {
         Result<Option<novarocks_connector_types::StatementEstimate>, ConnectorError>,
     > {
         Box::pin(async { Ok(None) })
+    }
+
+    /// Called after SHOW CREATE authorization on this generation.
+    fn schema_definition(
+        &self,
+        _request: ConnectorNamespaceRequest,
+    ) -> futures::future::BoxFuture<'_, Result<ConnectorSchemaDefinition, ConnectorError>> {
+        Box::pin(async {
+            Err(ConnectorError::new(
+                super::ConnectorErrorKind::Unsupported,
+                "connector does not expose schema definitions",
+            ))
+        })
+    }
+
+    fn table_declaration(
+        &self,
+        table: &ConnectorTableMetadata,
+        context: &ConnectorRequestContext,
+    ) -> Result<ConnectorTableDeclaration, ConnectorError> {
+        self.table_definition_properties(table, context)
+            .map(ConnectorTableDeclaration::DefinitionFacts)
     }
 
     /// Project visible DDL properties from the same table observation as its schema.

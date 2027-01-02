@@ -31,6 +31,7 @@ fn update_type(kind: StatementKind) -> Option<&'static str> {
         | DescribeOutput
         | ShowProcessList
         | ShowStats
+        | ShowCreateSchema
         | ShowCreateTable
         | ExplainMaterializedViewRefresh
         | ShowCreateView
