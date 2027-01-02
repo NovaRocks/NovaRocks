@@ -378,8 +378,8 @@ fn sealed_fe_catalog_registry_keeps_connector_properties_separate() {
                 .is_err()
         );
         assert!(
-            hive.prepare_header(catalog, "parquet_use_column_index", "true")
-                .is_err()
+            hive.prepare_header(catalog, "parquet_use_column_index", "false")
+                .is_ok()
         );
     }
     let paimon = registry

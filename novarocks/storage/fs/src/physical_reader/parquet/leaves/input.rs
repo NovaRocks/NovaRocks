@@ -7,7 +7,7 @@ use bytes::Bytes;
 use parquet::errors::{ParquetError, Result as PResult};
 use parquet::file::page_index::offset_index::PageLocation;
 use parquet::file::reader::{ChunkReader, Length};
-use std::io::Cursor;
+use std::io::{self, Cursor, Read};
 use thrift::protocol::{TCompactInputProtocol, TInputProtocol, TType};
 
 pub(super) struct Input {
@@ -56,24 +56,42 @@ impl Input {
         }
         Ok(bytes.slice(skip..))
     }
-    fn check(&self, bytes: &[u8]) -> PResult<()> {
+    fn check(bytes: &[u8], limit: u64) -> PResult<()> {
         let size = page_size(bytes)
             .ok()
             .flatten()
             .and_then(|n| u64::try_from(n).ok())
             .ok_or_else(|| invalid("Invalid Parquet page size"))?;
-        if size > self.limit {
+        if size > limit {
             return Err(invalid("Parquet page exceeds parquet.max-page-read-size"));
         }
         Ok(())
     }
 }
+// After peek_next_page, the sequential reader opens another cursor at
+// the payload but uses its buffered header without reading that cursor.
+// Inspect only the cursor that actually supplies the header.
+pub(super) struct Header {
+    cursor: Cursor<Bytes>,
+    limit: u64,
+}
+impl Read for Header {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.cursor.position() == 0 && !out.is_empty() {
+            Input::check(self.cursor.get_ref(), self.limit)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        }
+        self.cursor.read(out)
+    }
+}
 impl ChunkReader for Input {
-    type T = Cursor<Bytes>;
+    type T = Header;
     fn get_read(&self, start: u64) -> PResult<Self::T> {
         let bytes = self.bytes_at(start)?;
-        self.check(&bytes)?;
-        Ok(Cursor::new(bytes))
+        Ok(Header {
+            cursor: Cursor::new(bytes),
+            limit: self.limit,
+        })
     }
     fn get_bytes(&self, start: u64, len: usize) -> PResult<Bytes> {
         let bytes = self.bytes_at(start)?;
@@ -84,7 +102,7 @@ impl ChunkReader for Input {
         // With an offset index this buffer includes the header. Without
         // one, get_read already checked it and these are just payload bytes.
         if self.indexed {
-            self.check(&bytes)?;
+            Self::check(&bytes, self.limit)?;
         }
         Ok(bytes)
     }

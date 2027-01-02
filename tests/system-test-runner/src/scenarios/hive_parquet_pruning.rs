@@ -41,7 +41,9 @@ fn pages() -> Result<Vec<u8>> {
     )?;
     let props = WriterProperties::builder()
         .set_dictionary_enabled(false)
-        .set_data_page_size_limit(1)
+        // Each explicit write is one mini-batch of at least 20 rows.
+        // Let its row count close the page without byte-budget subdivision.
+        .set_data_page_row_count_limit(20)
         .set_write_batch_size(100)
         .build();
     let mut writer = SerializedFileWriter::new(Vec::new(), Arc::new(schema), Arc::new(props))?;
@@ -103,6 +105,26 @@ fn locations(data: &[u8], leaf: usize) -> Result<Vec<Range<usize>>> {
     let index = metadata.page_index().context("page index")?;
     let mut pages = Vec::new();
     for group in 0..metadata.num_row_groups() {
+        if leaf == 3 {
+            for (column, expected) in [
+                &[0, 40][..],
+                &[0, 25, 70],
+                &[0, 20, 40, 60, 80],
+                &[0, 20, 40, 60, 80],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let starts = index
+                    .offset_index(group, column)
+                    .context("page starts")?
+                    .page_locations()
+                    .iter()
+                    .map(|p| p.first_row_index)
+                    .collect::<Vec<_>>();
+                ensure!(starts == expected, "column {column} page starts {starts:?}");
+            }
+        }
         for p in index
             .offset_index(group, leaf)
             .context("column offsets")?

@@ -278,7 +278,7 @@ fn original_int96_stays_aligned_with_required_and_repeated_neighbors() {
     );
     fixture.io.handle().block_on(async {
         let footer = ParquetLeafOptions {
-            small_file_threshold: 0,
+            small_file_threshold: novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES,
             footer_read_size: 8,
             max_footer_read_size: 1024 * 1024,
             max_page_read_size: 1024 * 1024,

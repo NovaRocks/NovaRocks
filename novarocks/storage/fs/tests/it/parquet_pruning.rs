@@ -1010,7 +1010,9 @@ fn staggered_pages() -> Bytes {
     )
     .unwrap();
     let props = properties()
-        .set_data_page_size_limit(1)
+        // Each explicit write is one mini-batch of at least 20 rows.
+        // Let its row count close the page without byte-budget subdivision.
+        .set_data_page_row_count_limit(20)
         .set_write_batch_size(100)
         .build();
     let mut writer =
@@ -1048,6 +1050,19 @@ fn raw_leaf_pages_intersect_on_row_numbers_and_fetch_only_overlapping_pages() {
     let file = staggered_pages();
     let facts = read_facts(&file);
     let pages = facts.page_index().unwrap();
+    for (leaf, starts) in [&[0, 40][..], &[0, 25, 70], &[0, 20, 40, 60, 80]]
+        .into_iter()
+        .enumerate()
+    {
+        let actual = pages
+            .offset_index(0, leaf)
+            .unwrap()
+            .page_locations()
+            .iter()
+            .map(|p| p.first_row_index)
+            .collect::<Vec<_>>();
+        assert_eq!(actual, starts);
+    }
     let payload = &pages.offset_index(0, 2).unwrap().page_locations()[1];
     let expected =
         payload.offset as u64..payload.offset as u64 + payload.compressed_page_size as u64;
