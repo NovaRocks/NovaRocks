@@ -17,7 +17,7 @@
 
 //! Observed identity of analyzed expressions. Selected constant equality is
 //! independent of display text, source pool addresses and unused pool rows.
-use super::{ExprKind, LambdaParam, SortItem, TypedExpr};
+use super::{ExprKind, LambdaParam, LocalBindingId, SortItem, TypedExpr};
 use crate::column_id::ColumnId;
 use crate::compiler::SqlCompileError;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
@@ -27,7 +27,11 @@ pub(crate) fn typed_expr_semantically_eq(
     right: &TypedExpr,
     control: &dyn PureCompileControl,
 ) -> Result<bool, SqlCompileError> {
-    let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
+    let mut work = Comparison {
+        checkpoints: CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?,
+        locals: Vec::new(),
+        parameters: Vec::new(),
+    };
     let result = typed_expr_semantically_eq_with(left, right, &mut work);
     if matches!(
         &result,
@@ -37,7 +41,7 @@ pub(crate) fn typed_expr_semantically_eq(
     ) {
         return result;
     }
-    work.finish()?;
+    work.checkpoints.finish()?;
     result
 }
 
@@ -67,22 +71,39 @@ pub(crate) fn expression_is_deterministic(
     Ok(query.typed(expr)?.is_deterministic())
 }
 
+struct Comparison<'a> {
+    checkpoints: CompileCheckpoints<'a>,
+    locals: Vec<(LocalBindingId, LocalBindingId)>,
+    parameters: Vec<(i32, i32)>,
+}
+
+// A reference must resolve to the same lexical binder on both sides.
+// Free references keep their identity in the enclosing expression.
+fn same_reference<T: Eq>(bindings: &[(T, T)], left: &T, right: &T) -> bool {
+    for (a, b) in bindings.iter().rev() {
+        if a == left || b == right {
+            return a == left && b == right;
+        }
+    }
+    left == right
+}
+
 #[recursive::recursive]
 fn typed_expr_semantically_eq_with(
     left: &TypedExpr,
     right: &TypedExpr,
-    work: &mut CompileCheckpoints<'_>,
+    work: &mut Comparison<'_>,
 ) -> Result<bool, SqlCompileError> {
     let same_type = left
         .value_type
         .exactly_equals_observed::<novarocks_functions::FunctionBindingError>(
             &right.value_type,
-            || work.step().map_err(Into::into),
+            || work.checkpoints.step().map_err(Into::into),
         )?;
     if !same_type {
         return Ok(false);
     }
-    work.step()?;
+    work.checkpoints.step()?;
 
     Ok(match (&left.kind, &right.kind) {
         (
@@ -114,9 +135,14 @@ fn typed_expr_semantically_eq_with(
                 name: right_name,
                 slot_id: right_slot,
             },
-        ) => left_slot == right_slot && left_name.eq_ignore_ascii_case(right_name),
+        ) => {
+            left_name.eq_ignore_ascii_case(right_name)
+                && same_reference(&work.parameters, left_slot, right_slot)
+        }
         (ExprKind::StaticMark, ExprKind::StaticMark) => true,
-        (ExprKind::LocalValue(left), ExprKind::LocalValue(right)) => left == right,
+        (ExprKind::LocalValue(left), ExprKind::LocalValue(right)) => {
+            same_reference(&work.locals, left, right)
+        }
         (
             ExprKind::Let {
                 binding: a,
@@ -129,9 +155,13 @@ fn typed_expr_semantically_eq_with(
                 body: right_body,
             },
         ) => {
-            a == b
-                && typed_expr_semantically_eq_with(left_init, right_init, work)?
-                && typed_expr_semantically_eq_with(left_body, right_body, work)?
+            if !typed_expr_semantically_eq_with(left_init, right_init, work)? {
+                return Ok(false);
+            }
+            work.locals.push((*a, *b));
+            let equal = typed_expr_semantically_eq_with(left_body, right_body, work)?;
+            work.locals.pop();
+            equal
         }
         (ExprKind::Literal(left), ExprKind::Literal(right)) => left == right,
         (ExprKind::Constant(left_value), ExprKind::Constant(right_value)) => {
@@ -141,15 +171,19 @@ fn typed_expr_semantically_eq_with(
             ] {
                 if !declared.exactly_equals_observed::<novarocks_constant_types::ConstantError>(
                     source,
-                    || work.step().map_err(Into::into),
+                    || work.checkpoints.step().map_err(Into::into),
                 )? {
                     return Err(SqlCompileError::InvalidRequest(
                         "constant source differs from its frozen analyzed expression type".into(),
                     ));
                 }
             }
-            work.flush()?;
-            left_value.equals_observed(right_value, CompilePhase::LowerProgram, work.control())?
+            work.checkpoints.flush()?;
+            left_value.equals_observed(
+                right_value,
+                CompilePhase::LowerProgram,
+                work.checkpoints.control(),
+            )?
         }
         (
             ExprKind::BooleanConnective {
@@ -199,8 +233,19 @@ fn typed_expr_semantically_eq_with(
                 body: right_body,
             },
         ) => {
-            lambda_parameters_semantically_eq_with(left_params, right_params, work)?
-                && typed_expr_semantically_eq_with(left_body, right_body, work)?
+            if !lambda_parameters_semantically_eq_with(left_params, right_params, work)? {
+                return Ok(false);
+            }
+            let depth = work.parameters.len();
+            work.parameters.extend(
+                left_params
+                    .iter()
+                    .zip(right_params)
+                    .map(|(l, r)| (l.slot_id, r.slot_id)),
+            );
+            let equal = typed_expr_semantically_eq_with(left_body, right_body, work)?;
+            work.parameters.truncate(depth);
+            equal
         }
         (
             ExprKind::AggregateCall {
@@ -229,8 +274,8 @@ fn typed_expr_semantically_eq_with(
             };
             let same_occurrence = left_occurrence.same(right_occurrence);
             let shareable = if same_filter && !same_occurrence && left_resolved == right_resolved {
-                work.flush()?;
-                expression_can_share_evaluation(left, work.control())?
+                work.checkpoints.flush()?;
+                expression_can_share_evaluation(left, work.checkpoints.control())?
             } else {
                 false
             };
@@ -406,20 +451,19 @@ fn typed_expr_semantically_eq_with(
 fn lambda_parameters_semantically_eq_with(
     left: &[LambdaParam],
     right: &[LambdaParam],
-    work: &mut CompileCheckpoints<'_>,
+    work: &mut Comparison<'_>,
 ) -> Result<bool, SqlCompileError> {
     if left.len() != right.len() {
         return Ok(false);
     }
     for (left, right) in left.iter().zip(right) {
-        work.step()?;
-        if left.slot_id != right.slot_id
-            || left.name != right.name
+        work.checkpoints.step()?;
+        if left.name != right.name
             || !left
                 .value_type
                 .exactly_equals_observed::<novarocks_constant_types::ConstantError>(
                     &right.value_type,
-                    || work.step().map_err(Into::into),
+                    || work.checkpoints.step().map_err(Into::into),
                 )?
         {
             return Ok(false);
@@ -431,7 +475,7 @@ fn lambda_parameters_semantically_eq_with(
 fn optional_typed_expr_semantically_eq_with(
     left: Option<&TypedExpr>,
     right: Option<&TypedExpr>,
-    work: &mut CompileCheckpoints<'_>,
+    work: &mut Comparison<'_>,
 ) -> Result<bool, SqlCompileError> {
     Ok(match (left, right) {
         (Some(left), Some(right)) => typed_expr_semantically_eq_with(left, right, work)?,
@@ -443,7 +487,7 @@ fn optional_typed_expr_semantically_eq_with(
 fn typed_expr_slices_semantically_eq_with(
     left: &[TypedExpr],
     right: &[TypedExpr],
-    work: &mut CompileCheckpoints<'_>,
+    work: &mut Comparison<'_>,
 ) -> Result<bool, SqlCompileError> {
     Ok(left.len() == right.len()
         && left
@@ -459,7 +503,7 @@ fn typed_expr_slices_semantically_eq_with(
 fn sort_item_semantically_eq_with(
     left: &SortItem,
     right: &SortItem,
-    work: &mut CompileCheckpoints<'_>,
+    work: &mut Comparison<'_>,
 ) -> Result<bool, SqlCompileError> {
     Ok(left.asc == right.asc
         && left.nulls_first == right.nulls_first
@@ -469,7 +513,7 @@ fn sort_item_semantically_eq_with(
 fn sort_item_slices_semantically_eq_with(
     left: &[SortItem],
     right: &[SortItem],
-    work: &mut CompileCheckpoints<'_>,
+    work: &mut Comparison<'_>,
 ) -> Result<bool, SqlCompileError> {
     Ok(left.len() == right.len()
         && left
@@ -490,7 +534,7 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn lambda_identity_keeps_parameter_slot_name_and_complete_source_type() {
+    fn lambda_identity_compares_bound_references_names_and_complete_source_types() {
         let parameter = LambdaParam {
             name: "x".into(),
             slot_id: 7,
@@ -508,13 +552,16 @@ mod tests {
         };
         let expression = |parameter: LambdaParam| TypedExpr {
             kind: ExprKind::LambdaFunction {
-                params: vec![parameter],
+                params: vec![parameter.clone()],
                 body: novarocks_sql_parser::ast::AstBox::new(TypedExpr {
-                    kind: ExprKind::Literal(super::super::LiteralValue::Int(1)),
-                    value_type: FunctionValueType::new(DataType::Int64, false),
+                    kind: ExprKind::LambdaParamRef {
+                        name: parameter.name,
+                        slot_id: parameter.slot_id,
+                    },
+                    value_type: parameter.value_type.clone(),
                 }),
             },
-            value_type: FunctionValueType::new(DataType::Int64, false),
+            value_type: parameter.value_type,
         };
         let left = expression(parameter.clone());
         let control = crate::compiler::SqlCompileControl::unbounded();
@@ -543,7 +590,18 @@ mod tests {
             DataType::List(Arc::new(Field::new("item", DataType::Int64, true))),
             false,
         );
-        for changed in [changed_slot, changed_name, changed_nullability] {
+        let mut renamed = expression(changed_slot);
+        assert!(typed_expr_semantically_eq(&left, &renamed, &control).unwrap());
+        // A free occurrence of the left slot is not the right parameter.
+        let ExprKind::LambdaFunction { body, .. } = &mut renamed.kind else {
+            unreachable!()
+        };
+        body.kind = ExprKind::LambdaParamRef {
+            name: "x".into(),
+            slot_id: 7,
+        };
+        assert!(!typed_expr_semantically_eq(&left, &renamed, &control).unwrap());
+        for changed in [changed_name, changed_nullability] {
             assert!(!typed_expr_semantically_eq(&left, &expression(changed), &control).unwrap());
         }
     }

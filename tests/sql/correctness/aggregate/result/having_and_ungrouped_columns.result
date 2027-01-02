@@ -1,0 +1,115 @@
+-- query 18
+-- types	integer
+one
+1
+
+-- query 19
+-- types	integer
+one
+
+-- query 20
+-- types	integer
+one
+1
+
+-- query 21
+-- types	varchar	bigint	bigint
+dt	cnt	total
+a	6	9
+b	6	9
+
+-- query 22
+-- types	boolean	bigint
+in_range	cnt
+false	6
+true	6
+
+-- query 23
+-- types	array(integer)	bigint
+shifted	cnt
+[2]	6
+[3]	6
+
+-- query 24
+-- types	varchar	bigint
+name	cnt
+A	6
+B	6
+
+-- query 25
+-- types	varchar	bigint
+name	cnt
+ax	6
+bx	6
+
+-- query 26
+-- types	integer	bigint
+a	cnt
+2	6
+
+-- query 27
+-- types	varchar	integer
+NAME	ONE
+a	1
+b	1
+
+-- query 28
+-- types	integer	bigint
+mask	cnt
+1	12
+
+-- query 29
+-- types	bigint
+cnt
+12
+
+-- query 30
+-- types	varchar	bigint
+dt	total
+a	12
+b	12
+
+-- query 31
+-- types	varchar	bigint
+dt	cnt
+b	6
+
+-- query 32
+-- types	varchar	bigint
+dt	cnt
+a	6
+
+-- query 33
+-- types	integer	bigint
+id	cnt
+1	NULL
+2	1
+
+-- query 34
+-- types	integer	integer
+id	highest
+1	3
+2	NULL
+
+-- query 35
+-- types	integer	bigint
+id	cnt
+1	NULL
+2	0
+
+-- query 36
+-- types	integer	boolean
+id	present
+1	false
+2	true
+
+-- query 37
+-- types	integer	boolean	boolean
+id	has_zero	lacks_zero
+1	false	true
+2	true	false
+
+-- query 38
+-- types	integer	bigint
+id	cnt
+2	0

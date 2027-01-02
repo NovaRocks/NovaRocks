@@ -22,7 +22,6 @@
 use novarocks_sql_parser::Span;
 use novarocks_sql_parser::ast;
 
-use super::scope::AnalyzerScope;
 use super::{AnalyzerContext, OutputColumn, ProjectItem, group_key_type_error};
 use crate::analysis::{ExprKind, TypedExpr, any_expression};
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
@@ -70,7 +69,6 @@ impl AnalyzerContext<'_> {
         &self,
         projection: &[ProjectItem],
         spans: &[Span],
-        outer: Option<&AnalyzerScope>,
     ) -> Result<Vec<TypedExpr>, AnalyzeError> {
         let state = self.grouping_scope.borrow().clone().expect("SELECT scope");
         let grouping_calls: Vec<Span> = state
@@ -105,41 +103,6 @@ impl AnalyzerContext<'_> {
             keys.push(item.expr.clone());
         }
 
-        let mut grouped = keys.clone();
-        for (field, _) in outer.iter().flat_map(|scope| scope.policy_fields()) {
-            grouped.push(TypedExpr {
-                kind: ExprKind::ColumnRef {
-                    column_id: field.column_id,
-                    qualifier: None,
-                    column: field.name,
-                },
-                value_type: field.value_type,
-            });
-        }
-        *state.auto_keys.borrow_mut() = Some(grouped);
-        for (item, span) in projection.iter().zip(spans) {
-            self.check_auto_grouped(&item.expr, *span)?;
-        }
         Ok(keys)
-    }
-
-    /// An expression after grouping reads only keys and aggregates. Derived
-    /// keys must not grow to cover a column that a later clause names.
-    pub(super) fn check_auto_grouped(
-        &self,
-        expr: &TypedExpr,
-        span: Span,
-    ) -> Result<(), AnalyzeError> {
-        let Some(keys) = self.auto_grouped_inputs() else {
-            return Ok(());
-        };
-        self.check_grouped_window_inputs(expr, &keys, span, true)
-    }
-
-    fn auto_grouped_inputs(&self) -> Option<Vec<TypedExpr>> {
-        self.grouping_scope
-            .borrow()
-            .as_ref()
-            .and_then(|state| state.auto_keys.borrow().clone())
     }
 }

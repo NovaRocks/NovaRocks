@@ -36,3 +36,9 @@ secondary = ["window"]
 
 [case_functions.agg_test_min_max_n]
 secondary = ["window"]
+
+[case_conditions.having_and_ungrouped_columns]
+real_backends = 3
+
+[case_functions.having_and_ungrouped_columns]
+secondary = ["optimizer.aggregate", "subquery", "window"]

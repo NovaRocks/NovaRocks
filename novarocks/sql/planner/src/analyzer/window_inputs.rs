@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Window arguments, including a pruned ordering, read post-grouping rows.
+//! SELECT, HAVING, window inputs and ORDER BY all read post-grouping rows.
 use super::AnalyzerContext;
 use crate::analysis::{ExprKind, TypedExpr};
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
@@ -25,39 +25,36 @@ impl AnalyzerContext<'_> {
     /// Follow the selected inputs, stopping at ordinary aggregates and at
     /// subqueries. A complete grouping expression can itself be an input.
     #[recursive::recursive]
-    pub(super) fn check_grouped_window_inputs(
+    pub(super) fn check_grouped(
         &self,
         expr: &TypedExpr,
         keys: &[TypedExpr],
         span: Span,
-        in_window: bool,
     ) -> Result<(), AnalyzeError> {
         self.check_control()?;
-        if in_window {
-            for key in keys {
-                self.check_control()?;
-                let equal = match (&expr.kind, &key.kind) {
-                    (
-                        ExprKind::ColumnRef {
-                            column_id: left, ..
-                        },
-                        ExprKind::ColumnRef {
-                            column_id: right, ..
-                        },
-                    ) => left == right,
-                    _ => crate::analysis::expr_identity::typed_expr_semantically_eq(
-                        expr,
-                        key,
-                        self.control,
-                    )
-                    .map_err(crate::analysis::scalar_effects::as_analyze_error)?,
-                };
-                if equal {
-                    return Ok(());
-                }
+        for key in keys {
+            self.check_control()?;
+            let equal = match (&expr.kind, &key.kind) {
+                (
+                    ExprKind::ColumnRef {
+                        column_id: left, ..
+                    },
+                    ExprKind::ColumnRef {
+                        column_id: right, ..
+                    },
+                ) => left == right,
+                _ => crate::analysis::expr_identity::typed_expr_semantically_eq(
+                    expr,
+                    key,
+                    self.control,
+                )
+                .map_err(crate::analysis::scalar_effects::as_analyze_error)?,
+            };
+            if equal {
+                return Ok(());
             }
         }
-        let check = |child| self.check_grouped_window_inputs(child, keys, span, in_window);
+        let check = |child| self.check_grouped(child, keys, span);
         match &expr.kind {
             ExprKind::WindowCall {
                 args,
@@ -74,12 +71,15 @@ impl AnalyzerContext<'_> {
                     order_by,
                     window_frame.as_deref(),
                 ) {
-                    self.check_grouped_window_inputs(input, keys, span, true)?;
+                    check(input)?;
                 }
             }
             ExprKind::ColumnRef {
                 column_id, column, ..
-            } if in_window => {
+            } => {
+                if self.is_enclosing_column(*column_id) {
+                    return Ok(());
+                }
                 // ROLLUP and GROUPING SETS produce a mask for each GROUPING
                 // call. Only this SELECT's allocated masks are post-grouping
                 // inputs. validate_grouping_calls checks their arguments.
@@ -131,7 +131,6 @@ impl AnalyzerContext<'_> {
             }
             ExprKind::AggregateCall { .. }
             | ExprKind::SubqueryPlaceholder { .. }
-            | ExprKind::ColumnRef { .. }
             | ExprKind::LocalValue(_)
             | ExprKind::LambdaParamRef { .. }
             | ExprKind::StaticMark

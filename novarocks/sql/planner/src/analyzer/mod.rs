@@ -797,9 +797,6 @@ struct GroupingAnalysis {
     keys: Vec<ast::Expr>,
     /// `GROUP BY AUTO` leaves `keys` empty until the SELECT list is analyzed.
     auto: bool,
-    /// What an expression after `GROUP BY AUTO` can read: the derived keys and
-    /// the columns of enclosing queries.
-    auto_keys: std::cell::RefCell<Option<Vec<TypedExpr>>>,
     repeat: bool,
     /// The names of the distinct keys that grouping sets select from.
     key_names: std::cell::RefCell<Vec<String>>,
@@ -812,6 +809,8 @@ struct GroupingAnalysis {
     calls: std::cell::RefCell<Vec<GroupingCall>>,
     /// The query has an ORDER BY that compares its keys with the SELECT items.
     sorted: bool,
+    // ORDER BY can introduce grouping after the projection was expanded.
+    output_spans: std::cell::RefCell<Vec<novarocks_sql_parser::Span>>,
     select_items: std::cell::RefCell<Option<order_by::SelectItems>>,
 }
 
@@ -975,7 +974,6 @@ impl<'a> AnalyzerContext<'a> {
                     select,
                     keys,
                     auto: is_auto_group_by(&select.group_by),
-                    auto_keys: std::cell::RefCell::new(None),
                     repeat: repeat.is_some(),
                     key_names: std::cell::RefCell::default(),
                     enabled: std::cell::Cell::new(false),
@@ -986,6 +984,7 @@ impl<'a> AnalyzerContext<'a> {
                     windows: std::cell::RefCell::default(),
                     calls: std::cell::RefCell::new(Vec::new()),
                     sorted,
+                    output_spans: std::cell::RefCell::default(),
                     select_items: std::cell::RefCell::new(None),
                 }))
             })
@@ -1464,10 +1463,13 @@ impl<'a> AnalyzerContext<'a> {
             let (mut body, body_output) = ctx.analyze_set_expr(set_expr)?;
 
             // Analyze ORDER BY
-            let mut order_by =
-                ctx.analyze_order_by(modifiers.order_by.as_ref(), set_expr, &body_output, &body)?;
+            let order_by = ctx.analyze_order_by(
+                modifiers.order_by.as_ref(),
+                set_expr,
+                &body_output,
+                &mut body,
+            )?;
             if let QueryBody::Select(select) = &mut body {
-                ctx.rewrite_order_aggregate_subqueries(select, &mut order_by)?;
                 ctx.validate_grouping_calls(&select.group_by)?;
                 ctx.append_grouping_calls(select);
             }
@@ -2041,11 +2043,8 @@ impl<'a> AnalyzerContext<'a> {
         state.enabled.set(true);
         self.analyze_window_definitions(&select.windows, scope)?;
         let grouped = has_group_by
-            || self.select_has_aggregate_functions(&select.projection)
-            || select
-                .having
-                .as_ref()
-                .is_some_and(|expr| self.expr_contains_aggregate(expr));
+            || select.having.is_some()
+            || self.select_has_aggregate_functions(&select.projection);
         state.grouped.set(grouped);
         Ok(grouped)
     }
@@ -2156,7 +2155,7 @@ impl<'a> AnalyzerContext<'a> {
             group_by.push(typed);
         }
         if auto {
-            group_by = self.derive_auto_group_keys(&projection, &output_spans, None)?;
+            group_by = self.derive_auto_group_keys(&projection, &output_spans)?;
         }
 
         for (ordinal, gb) in group_by.iter().enumerate() {
@@ -2178,19 +2177,13 @@ impl<'a> AnalyzerContext<'a> {
 
         if has_aggregation {
             self.check_grouped_window_definitions(&select.windows, &group_by)?;
-            // A subquery grouping key is an expression in this relation.
-            // Its inner columns cannot make an outer projection grouped.
-            let subquery_key = group_by.iter().any(|key| {
-                crate::analysis::any_expression(key, &|expr| {
-                    matches!(expr.kind, ExprKind::SubqueryPlaceholder { .. })
-                })
-            });
             for (item, span) in projection.iter().zip(&output_spans) {
                 self.check_projection_grouping(item, &group_by, *span)?;
-                if subquery_key && !auto {
-                    self.check_grouped_window_inputs(&item.expr, &group_by, *span, true)?;
-                }
             }
+        } else if let Some(state) = self.grouping_scope.borrow().as_ref()
+            && state.sorted
+        {
+            *state.output_spans.borrow_mut() = output_spans;
         }
 
         if let Some(state) = self.grouping_scope.borrow().as_ref() {
@@ -2206,7 +2199,7 @@ impl<'a> AnalyzerContext<'a> {
             None => None,
         };
         if let (Some(having), Some(syntax)) = (&having, &select.having) {
-            self.check_auto_grouped(having, syntax.span())?;
+            self.check_grouped(having, &group_by, syntax.span())?;
         }
 
         // --- DISTINCT ---
