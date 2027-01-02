@@ -10,6 +10,7 @@ mod splits;
 pub(crate) mod temporal;
 #[cfg(test)]
 mod tests;
+use crate::cache::Metastore;
 use crate::{
     columns::{HiveType, Scalar, invalid as bad_metadata},
     discovery::Binding,
@@ -29,7 +30,7 @@ use novarocks_connector_types::{
     ConnectorReadProperties, ConnectorReadRelationVersion, ConnectorReadStaticFacts,
     ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape, Constraint, PureConnectorCompileError,
 };
-use novarocks_hive_metastore::{Client, Storage};
+use novarocks_hive_metastore::Storage;
 use novarocks_storage_deployment::RoleStorage;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -523,7 +524,7 @@ pub(crate) struct Listing {
     pub(crate) loaders: crate::properties::LoaderSettings,
     pub(crate) slots: tokio::sync::Semaphore,
     pub(crate) settings: crate::properties::FileSettings,
-    pub(crate) client: Arc<Client>,
+    pub(crate) client: Arc<Metastore>,
     pub(crate) storage: Arc<RoleStorage>,
     pub(crate) runtime: tokio::runtime::Handle,
 }

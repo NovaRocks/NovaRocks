@@ -28,6 +28,7 @@ sha2.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }
 arrow-schema.workspace = true
 futures.workspace = true
+hashlink.workspace = true
 novarocks-access-control.workspace = true
 novarocks-access-control-rules.workspace = true
 novarocks-config-declaration.workspace = true
@@ -42,7 +43,7 @@ uuid = { workspace = true, features = ["v7"] }
 [dev-dependencies]
 tempfile.workspace = true
 bytes.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "test-util"] }
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

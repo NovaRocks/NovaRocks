@@ -28,6 +28,15 @@
 | [`hive.max-split-size`](connector-keys.md#hivemax-split-size) | coordinator, worker | supported |
 | [`hive.max-splits-per-second`](connector-keys.md#hivemax-splits-per-second) | coordinator, worker | supported |
 | [`hive.metastore`](connector-keys.md#hivemetastore) | coordinator, worker | supported |
+| [`hive.metastore-cache-maximum-size`](connector-keys.md#hivemetastore-cache-maximum-size) | coordinator, worker | supported |
+| [`hive.metastore-cache-ttl`](connector-keys.md#hivemetastore-cache-ttl) | coordinator, worker | supported |
+| [`hive.metastore-cache.cache-missing`](connector-keys.md#hivemetastore-cachecache-missing) | coordinator, worker | supported |
+| [`hive.metastore-cache.cache-missing-partitions`](connector-keys.md#hivemetastore-cachecache-missing-partitions) | coordinator, worker | supported |
+| [`hive.metastore-cache.cache-missing-stats`](connector-keys.md#hivemetastore-cachecache-missing-stats) | coordinator, worker | supported |
+| [`hive.metastore-cache.cache-partitions`](connector-keys.md#hivemetastore-cachecache-partitions) | coordinator, worker | supported |
+| [`hive.metastore-refresh-interval`](connector-keys.md#hivemetastore-refresh-interval) | coordinator, worker | supported |
+| [`hive.metastore-refresh-max-threads`](connector-keys.md#hivemetastore-refresh-max-threads) | coordinator, worker | supported |
+| [`hive.metastore-stats-cache-ttl`](connector-keys.md#hivemetastore-stats-cache-ttl) | coordinator, worker | supported |
 | [`hive.metastore-timeout`](connector-keys.md#hivemetastore-timeout) | coordinator, worker | mapped |
 | [`hive.metastore.authentication.type`](connector-keys.md#hivemetastoreauthenticationtype) | coordinator, worker | supported |
 | [`hive.metastore.authentication.type`](connector-keys.md#hivemetastoreauthenticationtype) | coordinator | supported |
@@ -84,6 +93,7 @@
 | [`hive.parquet.time-zone`](connector-keys.md#hiveparquettime-zone) | coordinator, worker | supported |
 | [`hive.parquet.use-column-names`](connector-keys.md#hiveparquetuse-column-names) | coordinator, worker | supported |
 | [`hive.partition-projection-enabled`](connector-keys.md#hivepartition-projection-enabled) | coordinator, worker | supported |
+| [`hive.per-transaction-metastore-cache-maximum-size`](connector-keys.md#hiveper-transaction-metastore-cache-maximum-size) | coordinator, worker | supported |
 | [`hive.projection-pushdown-enabled`](connector-keys.md#hiveprojection-pushdown-enabled) | coordinator, worker | supported |
 | [`hive.query-partition-filter-required`](connector-keys.md#hivequery-partition-filter-required) | coordinator, worker | supported |
 | [`hive.query-partition-filter-required-schemas`](connector-keys.md#hivequery-partition-filter-required-schemas) | coordinator, worker | supported |

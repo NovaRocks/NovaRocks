@@ -279,7 +279,7 @@ impl Prepared {
                 let mut details = match &self.origin {
                     Origin::Metastore(_) => listing.client
                         .partitions_by_names(request, &self.plan.schema, &self.plan.table, &batch)
-                        .await.map_err(Error::from)?.ok_or_else(Error::hive_partition_dropped)?,
+                        .await?.ok_or_else(Error::hive_partition_dropped)?,
                     Origin::Projected(_) => BTreeMap::new(),
                 };
                 drop(slot);

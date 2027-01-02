@@ -73,6 +73,16 @@ pub const SESSION_NAMES: &str = "parquet_use_column_names";
 pub const PRECISION: &str = "hive.timestamp-precision";
 pub const SESSION_PRECISION: &str = "timestamp_precision";
 pub const PRECISIONS: &[&str] = &["MILLISECONDS", "MICROSECONDS", "NANOSECONDS"];
+const STATS_TTL: &str = "hive.metastore-stats-cache-ttl";
+const CACHE_REFRESH: &str = "hive.metastore-refresh-interval";
+const REFRESH_MAX: &str = "hive.metastore-refresh-max-threads";
+const MISSING_STATS: &str = "hive.metastore-cache.cache-missing-stats";
+const CACHE_TTL: &str = "hive.metastore-cache-ttl";
+const CACHE_LIMIT: &str = "hive.metastore-cache-maximum-size";
+const QUERY_LIMIT: &str = "hive.per-transaction-metastore-cache-maximum-size";
+const CACHE_PARTS: &str = "hive.metastore-cache.cache-partitions";
+const MISSING: &str = "hive.metastore-cache.cache-missing";
+const MISSING_PARTS: &str = "hive.metastore-cache.cache-missing-partitions";
 const CONNECT: &str = "hive.metastore.thrift.client.connect-timeout";
 const READ: &str = "hive.metastore.thrift.client.read-timeout";
 const IMPERSONATION: &str = "hive.metastore.thrift.impersonation.enabled";
@@ -119,6 +129,66 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: crate::CONNECTOR_NAME,
     owner: OWNER,
     properties: &[
+        property(
+            STATS_TTL,
+            DefaultPolicy::DerivedByOwner("max(hive.metastore-cache-ttl, 5m)"),
+            false,
+            "Lifetime of shared column statistics",
+        ),
+        property(
+            CACHE_REFRESH,
+            Unavailable,
+            false,
+            "Interval before a shared read triggers a background refresh",
+        ),
+        property(
+            REFRESH_MAX,
+            Trino("10"),
+            false,
+            "Concurrent background metastore refreshes per catalog",
+        ),
+        property(
+            MISSING_STATS,
+            DefaultPolicy::DerivedByOwner(MISSING),
+            false,
+            "Cache missing column statistics",
+        ),
+        property(
+            CACHE_TTL,
+            Trino("0s"),
+            false,
+            "Lifetime of shared metastore metadata",
+        ),
+        property(
+            CACHE_LIMIT,
+            Trino("20000"),
+            false,
+            "Maximum entries in each shared metastore cache",
+        ),
+        property(
+            QUERY_LIMIT,
+            Trino("1000"),
+            false,
+            "Maximum entries per metastore cache within a request",
+        ),
+        property(
+            CACHE_PARTS,
+            Trino("true"),
+            false,
+            "Share partition metadata and statistics across requests",
+        ),
+        property(
+            MISSING,
+            Trino("true"),
+            false,
+            "Cache missing databases and tables",
+        ),
+        property(
+            MISSING_PARTS,
+            DefaultPolicy::DerivedByOwner(MISSING),
+            false,
+            "Cache missing partitions",
+        ),
         property(
             MIN_BATCH,
             Trino("10"),
@@ -543,6 +613,7 @@ pub(crate) struct LoaderSettings {
 
 #[derive(Clone)]
 pub struct Config {
+    pub(crate) cache: crate::cache::Settings,
     pub(crate) zone: crate::read::temporal::Zone,
     pub(crate) row_projection: bool,
     pub(crate) by_name: bool,
@@ -662,11 +733,54 @@ impl Config {
             novarocks_config_value::parse_boolean(get(key).unwrap_or(default))
                 .map_err(|_| anyhow::anyhow!("{key} requires true or false"))
         };
+        let capacity = |key, default| -> Result<usize> {
+            get(key)
+                .unwrap_or(default)
+                .parse::<i64>()
+                .ok()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(|| anyhow::anyhow!("{key} requires a positive integer"))
+        };
+        let duration = |key, default| -> Result<std::time::Duration> {
+            let value = novarocks_config_value::parse_duration(get(key).unwrap_or(default))
+                .map_err(|_| anyhow::anyhow!("{key} requires a duration"))?;
+            ensure!(
+                value.millis() >= 0.0,
+                "{key} requires a non-negative duration"
+            );
+            if key == CACHE_REFRESH {
+                ensure!(value.millis() >= 1.0, "{key} requires at least 1ms");
+            }
+            Ok(std::time::Duration::from_millis(
+                value
+                    .round_millis()
+                    .map_err(|_| anyhow::anyhow!("{key} exceeds the duration range"))?,
+            ))
+        };
         let size = |key, default| {
             split_size(get(key).unwrap_or(default))
                 .ok_or_else(|| anyhow::anyhow!("{key} requires a positive data size"))
         };
+        let ttl = duration(CACHE_TTL, "0s")?;
         Ok(Self {
+            cache: crate::cache::Settings {
+                ttl,
+                stats_ttl: get(STATS_TTL)
+                    .map(|v| duration(STATS_TTL, v))
+                    .transpose()?
+                    .unwrap_or_else(|| ttl.max(std::time::Duration::from_secs(300))),
+                refresh: get(CACHE_REFRESH)
+                    .map(|v| duration(CACHE_REFRESH, v))
+                    .transpose()?,
+                refresh_max: positive(REFRESH_MAX, "10")?,
+                missing_stats: flag(MISSING_STATS, get(MISSING).unwrap_or("true"))?,
+                capacity: capacity(CACHE_LIMIT, "20000")?,
+                query_capacity: capacity(QUERY_LIMIT, "1000")?,
+                partitions: flag(CACHE_PARTS, "true")?,
+                missing: flag(MISSING, "true")?,
+                missing_partitions: flag(MISSING_PARTS, get(MISSING).unwrap_or("true"))?,
+            },
             loaders: LoaderSettings {
                 rate: get(RATE).map(|value| positive(RATE, value)).transpose()?,
                 splits: SplitSettings {

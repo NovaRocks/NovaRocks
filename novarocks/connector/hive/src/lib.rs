@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Read-only Hive catalogs installed by exact role-local generation.
+pub mod cache;
 mod columns;
 mod discovery;
 pub mod metadata_table;

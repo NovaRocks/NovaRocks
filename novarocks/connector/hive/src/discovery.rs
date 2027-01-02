@@ -213,8 +213,7 @@ impl Catalog {
         }
         self.client
             .table(&r.context, &r.table.namespace, &r.table.table)
-            .await
-            .map_err(Error::from)?
+            .await?
             .ok_or_else(|| Error::new(Kind::NotFound, "Hive table not found"))
     }
     fn bind(&self, r: &ConnectorTableRequest, table: Table) -> Result<Binding> {
@@ -390,11 +389,7 @@ impl ConnectorMetadata for Catalog {
         r: ConnectorListNamespacesRequest,
     ) -> BoxFuture<'_, Result<Vec<ConnectorNamespaceIdentity>>> {
         Box::pin(async move {
-            let names = self
-                .client
-                .databases(&r.context)
-                .await
-                .map_err(Error::from)?;
+            let names = self.client.databases(&r.context).await?;
             Ok(names
                 .into_iter()
                 .map(|name| ConnectorNamespaceIdentity {
@@ -409,8 +404,7 @@ impl ConnectorMetadata for Catalog {
             Ok(self
                 .client
                 .database(&r.context, &r.namespace.namespace)
-                .await
-                .map_err(Error::from)?
+                .await?
                 .is_some())
         })
     }
@@ -431,8 +425,7 @@ impl ConnectorMetadata for Catalog {
             let tables = self
                 .client
                 .tables(&r.context, &r.namespace.namespace)
-                .await
-                .map_err(Error::from)?;
+                .await?;
             Ok(tables
                 .into_iter()
                 .map(|s| ConnectorTableIdentity {
@@ -459,11 +452,7 @@ impl ConnectorMetadata for Catalog {
             let storage = cpu.discovery_allocation()?;
             let mut relations = Vec::new();
             for schema in schemas {
-                let tables = self
-                    .client
-                    .tables(&context, &schema.namespace)
-                    .await
-                    .map_err(Error::from)?;
+                let tables = self.client.tables(&context, &schema.namespace).await?;
                 for table in tables {
                     storage
                         .request(std::alloc::Layout::new::<ListedRelation>())

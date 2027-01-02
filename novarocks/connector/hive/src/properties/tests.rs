@@ -129,3 +129,54 @@ fn file_selection_modes_are_strict_and_preserve_catalog_defaults() {
         values.remove(key);
     }
 }
+
+#[test]
+fn metastore_cache_defaults_inherit_per_object_and_validate_on_both_roles() {
+    use std::time::Duration;
+    for coordinator in [false, true] {
+        let mut values = BTreeMap::from([(
+            "hive.metastore.uri".into(),
+            "thrift://localhost:9083".into(),
+        )]);
+        let defaults = Config::parse(&values, coordinator).unwrap().cache;
+        assert_eq!(
+            (defaults.ttl, defaults.stats_ttl),
+            (Duration::ZERO, Duration::from_secs(300))
+        );
+        assert_eq!((defaults.capacity, defaults.query_capacity), (20000, 1000));
+        assert_eq!((defaults.refresh, defaults.refresh_max), (None, 10));
+        assert!(
+            defaults.missing
+                && defaults.missing_stats
+                && defaults.missing_partitions
+                && defaults.partitions
+        );
+        values.insert(CACHE_TTL.into(), "1h".into());
+        values.insert(MISSING.into(), "false".into());
+        values.insert(CACHE_LIMIT.into(), "3000000000".into());
+        let inherited = Config::parse(&values, coordinator).unwrap().cache;
+        assert_eq!(inherited.stats_ttl, Duration::from_secs(3600));
+        assert!(!inherited.missing_stats && !inherited.missing_partitions);
+        values.insert(MISSING_PARTS.into(), "true".into());
+        values.insert(STATS_TTL.into(), "0ms".into());
+        values.insert(CACHE_REFRESH.into(), "1ms".into());
+        let explicit = Config::parse(&values, coordinator).unwrap().cache;
+        assert!(explicit.missing_partitions && !explicit.missing_stats);
+        assert_eq!(explicit.stats_ttl, Duration::ZERO);
+        for (key, value) in [
+            (CACHE_REFRESH, "999us"),
+            (REFRESH_MAX, "0"),
+            (REFRESH_MAX, "2147483648"),
+            (CACHE_TTL, "-1s"),
+            (STATS_TTL, "NaN"),
+            (CACHE_LIMIT, "0"),
+            (QUERY_LIMIT, "-1"),
+            (MISSING_STATS, "on"),
+            (CACHE_PARTS, "yes"),
+        ] {
+            let mut bad = values.clone();
+            bad.insert(key.into(), value.into());
+            assert!(Config::parse(&bad, coordinator).is_err(), "{key}={value}");
+        }
+    }
+}

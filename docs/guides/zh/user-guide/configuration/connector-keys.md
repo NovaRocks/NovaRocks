@@ -1053,6 +1053,66 @@ FE 打开加密 PEM 私钥的口令。使用本机环境引用提供。
 
 目录权限默认 `allow-all`，也可选择 `read-only`、`system` 或 `file`。系统权限始终有效，当前只提供读取能力。各模式的检查见[访问控制](../security/access.md)。
 
+### `hive.metastore-cache-ttl`
+
+<!-- doc:config catalog/*.properties -->
+
+跨语句保留 HMS 库表、名称清单和分区元数据的时间。默认 `0s`，关闭这些共享缓存。非负时长，按毫秒取整。[选择有效期](catalogs.md#控制-hms-元数据的可见时间)。
+
+### `hive.metastore-stats-cache-ttl`
+
+<!-- doc:config catalog/*.properties -->
+
+跨语句保留 HMS 原始列统计的时间。未指定时取 `hive.metastore-cache-ttl` 和 `5m` 的较大值。显式设置为 `0s` 时关闭统计共享。该设置不触发统计收集。
+
+### `hive.metastore-cache-maximum-size`
+
+<!-- doc:config catalog/*.properties -->
+
+一个目录内每类共享 HMS 缓存的条目数上限。正整数，默认 `20000`。容量用尽时先淘汰近期未访问的条目。
+
+### `hive.metastore-refresh-interval`
+
+<!-- doc:config catalog/*.properties -->
+
+可选的按访问刷新间隔，至少 `1ms`。默认不刷新。小于相应缓存的有效期时，达到间隔后的访问先取得已有结果，再尝试后台刷新。批量分区详情与分区统计不逐个刷新。
+
+### `hive.metastore-refresh-max-threads`
+
+<!-- doc:config catalog/*.properties -->
+
+一个目录同时进行的 HMS 后台刷新数上限。正整数，默认 `10`。并发已满时本次访问仍取得有效值，后续访问可以再次触发刷新。
+
+### `hive.metastore-cache.cache-partitions`
+
+<!-- doc:config catalog/*.properties -->
+
+是否跨语句复用分区详情、按条件获取的分区名和分区统计。默认 `true`。关闭后仍可复用表描述和表统计。
+
+### `hive.metastore-cache.cache-missing`
+
+<!-- doc:config catalog/*.properties -->
+
+是否跨语句保留 HMS 明确报告的库或表不存在。默认 `true`。连接失败、超时和权限错误不会被记为不存在。
+
+### `hive.metastore-cache.cache-missing-partitions`
+
+<!-- doc:config catalog/*.properties -->
+
+是否跨语句保留分区不存在的结果。未指定时沿用 `hive.metastore-cache.cache-missing`。
+
+### `hive.metastore-cache.cache-missing-stats`
+
+<!-- doc:config catalog/*.properties -->
+
+是否跨语句保留已请求但未返回的列统计。未指定时沿用 `hive.metastore-cache.cache-missing`。尚未请求的列仍需补取。
+
+### `hive.per-transaction-metastore-cache-maximum-size`
+
+<!-- doc:config catalog/*.properties -->
+
+同一请求、同一目录内每类 HMS 缓存的条目数上限。正整数，默认 `1000`。即使关闭跨语句共享，同一请求仍能复用已读结果。
+
 ### `hive.projection-pushdown-enabled`
 
 <!-- doc:config catalog/*.properties -->

@@ -93,15 +93,15 @@
 | `hive.max-split-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | General split size used to normalize Hive split weights |
 | `hive.max-splits-per-second` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum Hive split delivery rate per scan |
 | `hive.metastore` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Only the Thrift metastore is supported |
-| `hive.metastore-cache-maximum-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `hive.metastore-cache-ttl` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `hive.metastore-cache.cache-missing` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `hive.metastore-cache.cache-missing-partitions` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `hive.metastore-cache.cache-missing-stats` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `hive.metastore-cache.cache-partitions` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `hive.metastore-refresh-interval` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `hive.metastore-refresh-max-threads` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `hive.metastore-stats-cache-ttl` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `hive.metastore-cache-maximum-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum entries in each shared metastore cache |
+| `hive.metastore-cache-ttl` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Lifetime of shared metastore metadata |
+| `hive.metastore-cache.cache-missing` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Cache missing databases and tables |
+| `hive.metastore-cache.cache-missing-partitions` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Cache missing partitions |
+| `hive.metastore-cache.cache-missing-stats` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Cache missing column statistics |
+| `hive.metastore-cache.cache-partitions` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Share partition metadata and statistics across requests |
+| `hive.metastore-refresh-interval` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Interval before a shared read triggers a background refresh |
+| `hive.metastore-refresh-max-threads` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Concurrent background metastore refreshes per catalog |
+| `hive.metastore-stats-cache-ttl` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Lifetime of shared column statistics |
 | `hive.metastore-timeout` | `catalog/*.properties` | coordinator, worker | mapped |  | novarocks-hive | Sets both HMS connection and socket read timeouts |
 | `hive.metastore.authentication.type` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Only NONE authentication |
 | `hive.metastore.authentication.type` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Hive Metastore authentication mode supports NONE |
@@ -204,6 +204,7 @@
 | `hive.parquet.writer.block-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.parquet.writer.page-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.partition-projection-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Enable AWS Athena partition projection |
+| `hive.per-transaction-metastore-cache-maximum-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum entries per metastore cache within a request |
 | `hive.projection-pushdown-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Read only required fields from a row type |
 | `hive.query-partition-filter-required` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Require a partition column filter |
 | `hive.query-partition-filter-required-schemas` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Schemas requiring a partition filter when enabled |
