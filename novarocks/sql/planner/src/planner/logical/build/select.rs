@@ -26,9 +26,8 @@ use crate::planner::payload::*;
 use novarocks_scalar_types::PureCompileControl;
 
 use super::aggregate::{
-    collect_non_agg_column_refs, contains_aggregate, dedup_group_by_exprs, empty_groups,
-    prepare_repeat_input, project_aggregate_inputs, project_raw_aggregate_group_keys,
-    separate_volatile_group_keys, split_projection_for_aggregate,
+    dedup_group_by_exprs, empty_groups, prepare_repeat_input, project_aggregate_inputs,
+    project_raw_aggregate_group_keys, separate_volatile_group_keys, split_projection_for_aggregate,
 };
 use super::output::{column_ref, plan_output_columns};
 use super::query::LogicalQueryContext;
@@ -90,7 +89,6 @@ pub(super) fn plan_select_scoped(
     let mut select = PlanningSelect::from(select);
     let mut outputs =
         OutputPositions::new(select.projection.iter().map(|item| item.output_column_id));
-    select.has_aggregation |= sort_keys.iter().any(contains_aggregate);
     select.sort_keys = sort_keys;
     const REPEAT_GROUP_QUALIFIER: &str = "__repeat_group";
 
@@ -153,18 +151,6 @@ pub(super) fn plan_select_scoped(
     };
 
     if select.has_aggregation || !select.group_by.is_empty() || repeat.is_some() {
-        let post_aggregate_columns: std::collections::HashSet<ColumnId> = pending
-            .iter()
-            .map(|request| request.output_column.column_id)
-            .collect();
-        if let Some(ref having_expr) = select.having {
-            let mut extra_gb = Vec::new();
-            collect_non_agg_column_refs(having_expr, &select.group_by, &mut extra_gb, control)?;
-            select.group_by.extend(extra_gb.into_iter().filter(|expr| {
-                !matches!(&expr.kind, ExprKind::ColumnRef { column_id, .. } if post_aggregate_columns.contains(column_id))
-            }));
-        }
-
         // Mark probes belong to the post-aggregate row domain. Include their
         // roots in the ordinary aggregate extraction, then retain the rewritten
         // expression for the owning mark join instead of projecting it early.
@@ -214,32 +200,40 @@ pub(super) fn plan_select_scoped(
                 .probe_mut()
                 .ok_or("missing aggregate probe")? = item.expr;
         }
-        current = project_aggregate_inputs(current, &mut agg_calls, repeat.as_ref(), factory)?;
-        let empty_groups = match &repeat {
-            Some(repeat) => empty_groups(repeat, &aggregate_group_by)?,
-            None => Vec::new(),
-        };
-        if let Some(repeat) = repeat {
-            current = LogicalPlanNode::new(LogicalPlanKind::Repeat(repeat), vec![current], None);
+        // A single global group without aggregate calls emits one empty row
+        // even for an empty input. HAVING still filters that row below.
+        if aggregate_group_by.is_empty() && agg_calls.is_empty() && repeat.is_none() {
+            current = super::relation::unit_relation();
+        } else {
+            current = project_aggregate_inputs(current, &mut agg_calls, repeat.as_ref(), factory)?;
+            let empty_groups = match &repeat {
+                Some(repeat) => empty_groups(repeat, &aggregate_group_by)?,
+                None => Vec::new(),
+            };
+            if let Some(repeat) = repeat {
+                current =
+                    LogicalPlanNode::new(LogicalPlanKind::Repeat(repeat), vec![current], None);
+            }
+            if agg_calls
+                .iter()
+                .any(|call| call.source.requires_raw_group_input())
+            {
+                current =
+                    project_raw_aggregate_group_keys(current, &mut aggregate_group_by, factory)?;
+            }
+            current = LogicalPlanNode::new(
+                LogicalPlanKind::Aggregate(LogicalAggregateNode {
+                    group_by: aggregate_group_by,
+                    aggregates: agg_calls,
+                    output_columns,
+                    already_pushed: false,
+                    empty_groups,
+                    determined_keys: vec![],
+                }),
+                vec![current],
+                None,
+            );
         }
-        if agg_calls
-            .iter()
-            .any(|call| call.source.requires_raw_group_input())
-        {
-            current = project_raw_aggregate_group_keys(current, &mut aggregate_group_by, factory)?;
-        }
-        current = LogicalPlanNode::new(
-            LogicalPlanKind::Aggregate(LogicalAggregateNode {
-                group_by: aggregate_group_by,
-                aggregates: agg_calls,
-                output_columns,
-                already_pushed: false,
-                empty_groups,
-                determined_keys: vec![],
-            }),
-            vec![current],
-            None,
-        );
 
         if let Some(having) = rewritten_having {
             current = plan_filter(current, having, &mut pending, context, factory, control)?;

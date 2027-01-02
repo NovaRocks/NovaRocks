@@ -62,9 +62,9 @@ impl AnalyzerContext<'_> {
             && let ExprKind::FunctionCall { args, .. } = &item.expr.kind
         {
             // The original ROW must be grouped, even if all its fields are keys.
-            return self.check_grouped_window_inputs(&args[0], keys, span, true);
+            return self.check_grouped(&args[0], keys, span);
         }
-        self.check_grouped_window_inputs(&item.expr, keys, span, false)
+        self.check_grouped(&item.expr, keys, span)
     }
 
     pub(super) fn expand_columns(

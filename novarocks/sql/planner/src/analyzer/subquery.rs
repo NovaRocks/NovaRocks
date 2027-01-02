@@ -894,7 +894,7 @@ impl AnalyzerContext<'_> {
         Ok(())
     }
 
-    fn check_grouped_subqueries(
+    pub(super) fn check_grouped_subqueries(
         &self,
         select: &ResolvedSelect,
         scope: &AnalyzerScope,
@@ -943,7 +943,7 @@ impl AnalyzerContext<'_> {
             }
             if let Some(probe) = input.probe() {
                 collect(probe, &mut needed)?;
-                self.check_grouped_window_inputs(probe, &keys, input.origin, true)?;
+                self.check_grouped(probe, &keys, input.origin)?;
             }
             for id in &input.outer_columns {
                 if scope.contains_column_id(*id) && !self.is_enclosing_column(*id)

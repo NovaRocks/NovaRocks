@@ -46,7 +46,7 @@ authoritative current list.
 <!-- sql-suite-map:start -->
 | Suite | Default primary feature | Tier and prerequisites |
 |---|---|---|
-| `aggregate` | `aggregate` | admission<br>catalogs: ice_rest |
+| `aggregate` | `aggregate` | admission<br>3 real BEs<br>catalogs: ice_rest |
 | `analytic` | `window` | admission / full<br>3 real BEs<br>catalogs: ice_rest<br>cost: Two exhaustive window frame matrices. |
 | `complex-type` | `collection.array` | admission<br>catalogs: ice_rest |
 | `cte` | `cte` | admission<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest |
