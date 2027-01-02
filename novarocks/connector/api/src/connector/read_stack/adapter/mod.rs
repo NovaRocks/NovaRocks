@@ -421,6 +421,26 @@ pub trait TypedConnectorReadMetadata: TypedConnectorReadRuntime {
         ))
     }
 
+    /// Observe an already prepared selection, without repeating partition
+    /// enumeration or changing the handle used by execution.
+    fn selection_statistics<'a>(
+        &'a self,
+        _session: &'a ConnectorSession,
+        _table: &'a Self::Table,
+        _columns: &'a [&'a Self::Column],
+        _request: &'a ConnectorRequestContext,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<novarocks_connector_types::SelectionStatistics, ConnectorError>,
+    > {
+        Box::pin(async {
+            Err(ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::Unsupported,
+                "Selection statistics are unavailable for this connector",
+            ))
+        })
+    }
+
     /// Return fixed values for all requested columns of the prepared scan.
     /// Decline if any column is not covered or partition selection is partial.
     fn discrete_predicates(
@@ -1249,6 +1269,27 @@ impl<P: TypedConnectorReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter
             .collect::<Result<Vec<_>, _>>()?;
         self.connector
             .validate_partition_filter(self.table(table)?, &columns)
+    }
+
+    fn selection_statistics<'a>(
+        &'a self,
+        session: &'a ConnectorSession,
+        table: &'a ConnectorReadTableHandle,
+        columns: &'a [&'a ConnectorReadColumnHandle],
+        request: &'a ConnectorRequestContext,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<novarocks_connector_types::SelectionStatistics, ConnectorError>,
+    > {
+        Box::pin(async move {
+            let columns = columns
+                .iter()
+                .map(|c| self.column(c))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.connector
+                .selection_statistics(session, self.table(table)?, &columns, request)
+                .await
+        })
     }
 
     fn discrete_predicates(

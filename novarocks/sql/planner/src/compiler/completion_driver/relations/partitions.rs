@@ -155,16 +155,71 @@ impl Batch {
             }
             self.residuals.insert(id, residuals);
         }
+        read.selection_statistics = source.request_selection_statistics;
+        let applied = read
+            .predicates()
+            .iter()
+            .filter(|p| p.extraction_exact())
+            .map(|p| {
+                let names = p
+                    .constraint()
+                    .summary()
+                    .columns()
+                    .map(|&slot| read.columns()[slot as usize].name().to_owned())
+                    .collect();
+                (scan.predicates[p.occurrence().get() as usize], names)
+            })
+            .collect();
+        self.partitions.insert(id, applied);
         self.issue(RelationRequest::Base {
             discrete_predicates: eligible,
             read: Box::new(read),
             estimate: RelationEstimate::default(),
         })?;
-        self.partitions.push(id);
         let ScanSource::Sql(source) = &mut scan.table.source;
         source.partition_selection = Some(id);
         Ok(())
     }
+}
+
+pub(super) type Selections = BTreeMap<CompileNeedId, Vec<(ScalarId, Vec<String>)>>;
+
+/// Rewrites such as CTE inlining may copy an earlier StatsRef. Give each
+/// surviving scan its own slot, even when two estimates share an observation.
+pub(super) fn restore(
+    node: &mut OptExpr,
+    stats: &mut optimizer::stats_input::OptimizerStatsInput,
+    selections: &mut Selections,
+    answers: &mut Answers,
+    control: &SqlCompileControl,
+) -> ResultOf<()> {
+    use novarocks_connector_types::SelectionStatistics;
+    control.check()?;
+    if let Op::LogicalScan(scan) = &mut node.op {
+        let ScanSource::Sql(source) = &scan.table.source;
+        if let Some(id) = source.partition_selection {
+            let fact = answers.remove(&id).ok_or_else(|| {
+                SqlCompileError::Compilation("Missing partition selection".into())
+            })?;
+            let mut applied = Vec::new();
+            if let SelectionStatistics::Estimated(estimate) = &fact.statistics {
+                for (predicate, columns) in selections.remove(&id).unwrap_or_default() {
+                    if !columns.is_empty()
+                        && columns
+                            .iter()
+                            .all(|c| estimate.enforced_columns.contains(c))
+                    {
+                        applied.push(predicate);
+                    }
+                }
+            }
+            scan.stats_ref = Some(stats.insert_selection(fact.statistics, applied)?);
+        }
+    }
+    for child in &mut node.children {
+        restore(child, stats, selections, answers, control)?;
+    }
+    Ok(())
 }
 
 struct SplitCancellation(Arc<dyn Fn() -> bool + Send + Sync>);

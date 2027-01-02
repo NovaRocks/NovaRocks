@@ -856,6 +856,7 @@ pub struct ConnectorRelationNeed {
 
 #[derive(Clone, Debug)]
 pub struct ConnectorRelationFact {
+    pub statistics: novarocks_connector_types::SelectionStatistics,
     pub id: CompileNeedId,
     pub discrete_predicates: Option<novarocks_connector_types::relation::DiscretePredicates>,
     pub guarantee: Option<novarocks_connector_types::relation::RelationGuarantee>,
@@ -866,6 +867,7 @@ impl ConnectorRelationFact {
     pub fn declined(need: &ConnectorRelationNeed) -> Self {
         Self {
             id: need.id,
+            statistics: Default::default(),
             discrete_predicates: None,
             guarantee: None,
             estimate: Default::default(),
@@ -879,6 +881,7 @@ pub struct ConnectorReadNeed {
     pub(super) remote_operations: Vec<&'static str>,
     pub(super) estimate_origin: novarocks_connector_types::relation::EstimateOrigin,
     pub(super) selected_relation: Option<CompileNeedId>,
+    pub(super) selection_statistics: bool,
     pub(super) partition_filter: Option<novarocks_connector_types::PartitionFilter>,
     allow_dynamic_filters: bool,
     pub(super) constraint_columns: Box<[u32]>,
@@ -945,11 +948,16 @@ impl ConnectorReadNeed {
             remote_operations: Vec::new(),
             estimate_origin: Default::default(),
             selected_relation: None,
+            selection_statistics: false,
             partition_filter: None,
             allow_dynamic_filters: true,
             constraint_columns: Box::default(),
             split_samples: Box::default(),
         })
+    }
+
+    pub fn requests_selection_statistics(&self) -> bool {
+        self.selection_statistics
     }
 
     pub fn partition_filter(&self) -> Option<&novarocks_connector_types::PartitionFilter> {

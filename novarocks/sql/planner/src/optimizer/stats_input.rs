@@ -24,7 +24,9 @@
 use std::collections::HashMap;
 
 use crate::binding::SqlTableBindingId;
+use crate::optimizer::scalar::ScalarId;
 use crate::optimizer::statistics::{Confidence, TableStatistics};
+use novarocks_connector_types::SelectionStatistics;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct StatsRef(u32);
@@ -240,8 +242,16 @@ pub(crate) struct QueryStatsEntry {
     pub stats: BaseTableStatistics,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SelectedInput {
+    pub statistics: SelectionStatistics,
+    /// These predicates still participate in execution negotiation.
+    pub applied: Vec<ScalarId>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct QueryStatsSnapshot {
+    selected: HashMap<StatsRef, SelectedInput>,
     entries: HashMap<StatsRef, QueryStatsEntry>,
     file_bytes: HashMap<StatsRef, u128>,
 }
@@ -274,12 +284,16 @@ impl QueryStatsSnapshot {
         self.file_bytes.get(&stats_ref).copied()
     }
 
+    pub(crate) fn selection(&self, stats_ref: StatsRef) -> Option<&SelectedInput> {
+        self.selected.get(&stats_ref)
+    }
+
     pub(crate) fn get(&self, stats_ref: StatsRef) -> Option<&BaseTableStatistics> {
         self.entries.get(&stats_ref).map(|entry| &entry.stats)
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.len() + self.selected.len()
     }
 }
 
@@ -307,6 +321,25 @@ impl OptimizerStatsInput {
             query_stats: QueryStatsSnapshot::empty(),
             test_table_statistics: Some(table_stats.clone()),
         }
+    }
+
+    pub(crate) fn insert_selection(
+        &mut self,
+        statistics: SelectionStatistics,
+        applied: Vec<ScalarId>,
+    ) -> Result<StatsRef, crate::compiler::SqlCompileError> {
+        // The plan allocates consecutive base and MV slots from zero.
+        let next = u32::try_from(self.query_stats.len())
+            .map_err(|_| crate::compiler::SqlCompileError::ResourceExhausted)?;
+        let id = StatsRef::new(next);
+        self.query_stats.selected.insert(
+            id,
+            SelectedInput {
+                statistics,
+                applied,
+            },
+        );
+        Ok(id)
     }
 
     pub(crate) fn query_stats(&self) -> &QueryStatsSnapshot {

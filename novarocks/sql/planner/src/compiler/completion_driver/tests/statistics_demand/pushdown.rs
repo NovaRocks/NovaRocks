@@ -81,6 +81,7 @@ fn complete(mut step: SqlCompilation, accept: impl Fn(&RelationOperation) -> boo
                             blocked.insert(need.id);
                         }
                         ConnectorRelationFact {
+                            statistics: Default::default(),
                             discrete_predicates: None,
                             id: need.id,
                             guarantee,
@@ -124,6 +125,7 @@ fn invalid_reply_and_cancelled_resume_cannot_publish_a_read() {
             needs
                 .iter()
                 .map(|n| ConnectorRelationFact {
+                    statistics: Default::default(),
                     discrete_predicates: None,
                     id: n.id,
                     guarantee: (!cancel).then_some(RelationGuarantee::Exact),
@@ -183,6 +185,7 @@ fn pruning_does_not_authorize_the_parent_limit() {
                 }
             };
             ConnectorRelationFact {
+                statistics: Default::default(),
                 discrete_predicates: None,
                 id: need.id,
                 guarantee,
@@ -628,6 +631,7 @@ fn equal_public_types_do_not_force_the_same_filter_decision() {
                 },
             };
             ConnectorRelationFact {
+                statistics: Default::default(),
                 discrete_predicates: None,
                 id: need.id,
                 guarantee,

@@ -150,3 +150,54 @@ fn legacy_stats_input_constructor_preserves_table_entry() {
         42
     );
 }
+
+#[test]
+fn selected_scans_retain_fractional_counts_and_independent_evidence() {
+    use novarocks_connector_types::{
+        ConnectorValue, EstimateValue, NullFraction, SelectedColumnStatistics, SelectionEstimate,
+    };
+    let mut optimizer = OptimizerStatsInput::from_query_stats(&QueryStatsSnapshot::empty());
+    let mut left = SelectionEstimate {
+        rows: Some(EstimateValue::new(4.5).unwrap()),
+        ..Default::default()
+    };
+    left.enforced_columns.insert("p".into());
+    let key = ConnectorValue::Integer(7);
+    let right = SelectionEstimate {
+        columns: [(
+            "p".into(),
+            SelectedColumnStatistics {
+                distinct: Some(EstimateValue::new(1.).unwrap()),
+                null_fraction: Some(NullFraction::new(0.5).unwrap()),
+                range: Some((key.clone(), key)),
+                ..Default::default()
+            },
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let mut refs = Vec::new();
+    for estimate in [&right, &left] {
+        refs.push(
+            optimizer
+                .insert_selection(
+                    SelectionStatistics::Estimated(estimate.clone().into()),
+                    Vec::new(),
+                )
+                .unwrap(),
+        );
+    }
+    assert_ne!(refs[0], refs[1]);
+    let snapshot = optimizer.query_stats().clone();
+    for (id, expected) in refs.iter().zip([right, left]) {
+        let SelectionStatistics::Estimated(estimate) = &snapshot.selection(*id).unwrap().statistics
+        else {
+            panic!("missing estimate")
+        };
+        assert_eq!(estimate.as_ref(), &expected);
+    }
+    assert!(EstimateValue::new(-1.).is_err());
+    assert!(EstimateValue::new(f64::INFINITY).is_err());
+    assert!(NullFraction::new(1.1).is_err());
+    assert!(NullFraction::new(f64::NAN).is_err());
+}

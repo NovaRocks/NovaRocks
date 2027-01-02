@@ -189,7 +189,9 @@ pub use catalog_mutation_facts::*;
 mod view_metadata_facts;
 pub use view_metadata_facts::*;
 
+mod selection_statistics;
 mod statistics_facts;
+pub use selection_statistics::*;
 pub use statistics_facts::*;
 
 mod data_mutation;

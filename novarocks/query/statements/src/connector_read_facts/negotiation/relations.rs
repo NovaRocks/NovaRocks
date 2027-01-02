@@ -18,6 +18,7 @@
 //! Statement-local relation references. Only the normal read creator may
 //! freeze a selected handle and deposit its execution access.
 use super::*;
+use novarocks_connector_types::SelectionStatistics;
 use novarocks_connector_types::relation::*;
 use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql::compiler::{
@@ -104,7 +105,8 @@ impl CoordinatorConnectorReadFacts {
         read: &ConnectorReadNeed,
         estimate: &RelationEstimate,
         want_discrete: bool,
-    ) -> Result<(Planned, Option<DiscretePredicates>), ConnectorReadError> {
+    ) -> Result<(Planned, Option<DiscretePredicates>, SelectionStatistics), ConnectorReadError>
+    {
         let mut prepared = begin_one_read(
             read.clone(),
             self.control.as_ref(),
@@ -135,6 +137,17 @@ impl CoordinatorConnectorReadFacts {
         } else {
             None
         };
+        let statistics = if read.requests_selection_statistics() {
+            let metadata = opening.request_control.metadata();
+            let requested = columns.iter().collect::<Vec<_>>();
+            until_stopped(
+                &self.context,
+                metadata.selection_statistics(&session, &opened.0, &requested, &self.context),
+            )
+            .await?
+        } else {
+            SelectionStatistics::NotRequested
+        };
         Ok((
             Planned {
                 partition_selection: read.partition_filter().is_some(),
@@ -152,6 +165,7 @@ impl CoordinatorConnectorReadFacts {
                 guarantee: RelationGuarantee::Exact,
             },
             discrete,
+            statistics,
         ))
     }
 
@@ -239,13 +253,15 @@ impl CoordinatorConnectorReadFacts {
                 return Err("connector relation planning closed".into());
             }
             let mut discrete_predicates = None;
+            let mut statistics = SelectionStatistics::NotRequested;
             let result = match &need.request {
                 RelationRequest::Base {
                     read,
                     estimate,
                     discrete_predicates: want,
                 } => {
-                    let (planned, discrete) = self.base(read, estimate, *want).await?;
+                    let (planned, discrete, stats) = self.base(read, estimate, *want).await?;
+                    statistics = stats;
                     discrete_predicates = discrete;
                     Some(planned)
                 }
@@ -262,6 +278,7 @@ impl CoordinatorConnectorReadFacts {
             };
             if let Some(relation) = result {
                 answers.push(ConnectorRelationFact {
+                    statistics,
                     id: need.id,
                     discrete_predicates,
                     guarantee: Some(relation.guarantee.clone()),

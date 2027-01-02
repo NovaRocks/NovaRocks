@@ -49,6 +49,7 @@ fn resume(step: SqlCompilation, values: Option<&[i64]>) -> SqlCompileProgress {
         unreachable!()
     };
     let fact = ConnectorRelationFact {
+        statistics: Default::default(),
         id: needs[0].id,
         guarantee: Some(RelationGuarantee::Exact),
         estimate: Default::default(),
