@@ -4990,6 +4990,7 @@ dependencies = [
  "futures",
  "hashlink",
  "iana-time-zone",
+ "murmur3",
  "novarocks-access-control",
  "novarocks-access-control-rules",
  "novarocks-cluster-types",

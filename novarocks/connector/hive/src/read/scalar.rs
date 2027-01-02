@@ -3,7 +3,7 @@
 //! A leaf has two independently selected conversions. A conversion may
 //! produce NULL without consuming another value from the dense stream.
 mod coercion;
-mod numeric;
+pub(super) mod numeric;
 mod physical;
 #[cfg(test)]
 mod tests;

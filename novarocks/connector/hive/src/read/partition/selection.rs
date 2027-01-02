@@ -12,7 +12,7 @@ use novarocks_connector_types::{
 pub(super) type Domains = TupleDomain<String>;
 
 type PartitionValues = BTreeMap<String, Option<Value>>;
-type Tuple = (String, PartitionValues);
+pub(in crate::read) type Tuple = (String, PartitionValues);
 
 pub(super) enum Origin {
     Metastore(Vec<String>),
@@ -323,6 +323,15 @@ impl Prepared {
                     name.and_then(keep).transpose()
                 }))
             }
+        }
+    }
+
+    pub(in crate::read) fn complete(&self) -> Option<(&[Tuple], bool)> {
+        match &self.source {
+            Source::Complete { tuples, .. } => {
+                Some((tuples, matches!(self.origin, Origin::Projected(_))))
+            }
+            Source::Deferred { .. } => None,
         }
     }
 

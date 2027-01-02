@@ -17,6 +17,7 @@ arrow-buffer.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 iana-time-zone.workspace = true
+murmur3.workspace = true
 novarocks-functions.workspace = true
 parquet = { workspace = true, features = ["arrow"] }
 async-stream.workspace = true

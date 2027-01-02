@@ -101,6 +101,7 @@ fn ordinary(table: &Table) -> Result<()> {
 }
 
 pub(crate) struct Binding {
+    pub(crate) statistics: Arc<crate::read::statistics::Bound>,
     pub(crate) metadata_table: Option<MetadataTable>,
     key: LocalConnectorBindingKey,
     pub(crate) identity: ConnectorTableIdentity,
@@ -343,6 +344,7 @@ impl Catalog {
             }
         };
         Ok(Binding {
+            statistics: Arc::new(crate::read::statistics::Bound::new(&table)),
             metadata_table,
             by_name,
             key: self.key.clone(),

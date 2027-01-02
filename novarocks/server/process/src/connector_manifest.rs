@@ -887,7 +887,21 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
                 detail: "Missing Hive split settings",
             });
         };
-        use novarocks_hive::properties::parquet as pq;
+        use novarocks_hive::properties::{self as hive, parquet as pq};
+        let (
+            Some(Public(Boolean(statistics))),
+            Some(Public(Integer(sample))),
+            Some(Public(Boolean(ignore_corrupt))),
+        ) = (
+            defaults.get(hive::SESSION_STATISTICS),
+            defaults.get(hive::SESSION_SAMPLE),
+            defaults.get(hive::SESSION_IGNORE_CORRUPT),
+        )
+        else {
+            return Err(SessionPropertyError::InvalidDeclaration {
+                detail: "Missing Hive statistics settings",
+            });
+        };
         let (
             Some(Public(Boolean(ignore_statistics))),
             Some(Public(Boolean(index))),
@@ -922,6 +936,9 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             )
         };
         Ok(vec![
+            PropertyDeclaration::catalog(hive::SESSION_STATISTICS,T::Boolean,Some(V::Boolean(*statistics)),"Expose table statistics",false,|_| Ok(()))?.with_default_source(Source::Deployment(hive::STATISTICS)),
+            PropertyDeclaration::catalog(hive::SESSION_SAMPLE,T::Integer,Some(V::Integer(*sample)),"Maximum sample size of the partitions column statistics",false,|v| match v {V::Integer(n) if *n > 0=> Ok(()), _=>Err("Expected a positive sample size".into())})?.with_default_source(Source::Deployment(hive::SAMPLE)),
+            PropertyDeclaration::catalog(hive::SESSION_IGNORE_CORRUPT,T::Boolean,Some(V::Boolean(*ignore_corrupt)),"Experimental: Ignore corrupted statistics rather than failing",false,|_|Ok(()))?.with_default_source(Source::Deployment(hive::IGNORE_CORRUPT)),
             PropertyDeclaration::catalog(pq::SESSION_IGNORE,T::Boolean,Some(V::Boolean(*ignore_statistics)),"Ignore statistics from Parquet to allow querying files with corrupted or incorrect statistics",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::IGNORE)),
             PropertyDeclaration::catalog(pq::SESSION_INDEX,T::Boolean,Some(V::Boolean(*index)),"Use Parquet column index",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::INDEX)),
             PropertyDeclaration::catalog(pq::SESSION_BLOOM,T::Boolean,Some(V::Boolean(*bloom)),"Use Parquet Bloom filters",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::BLOOM)),

@@ -80,6 +80,21 @@ pub const SESSION_PRECISION: &str = "timestamp_precision";
 pub const PRECISIONS: &[&str] = &["MILLISECONDS", "MICROSECONDS", "NANOSECONDS"];
 mod file_cache;
 pub mod parquet;
+pub const STATISTICS: &str = "hive.table-statistics-enabled";
+pub const SAMPLE: &str = "hive.partition-statistics-sample-size";
+pub const IGNORE_CORRUPT: &str = "hive.ignore-corrupted-statistics";
+pub const SPARK_FALLBACK: &str = "hive.metastore.thrift.use-spark-table-statistics-fallback";
+pub const SESSION_STATISTICS: &str = "statistics_enabled";
+pub const SESSION_SAMPLE: &str = "partition_statistics_sample_size";
+pub const SESSION_IGNORE_CORRUPT: &str = "ignore_corrupted_statistics";
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) struct StatisticsSettings {
+    pub enabled: bool,
+    pub sample: usize,
+    pub ignore_corrupt: bool,
+    pub spark: bool,
+}
 pub(crate) use file_cache::FileCacheSettings;
 const FILE_TABLES: &str = "hive.file-status-cache-tables";
 const FILE_EXCLUDED: &str = "hive.file-status-cache.excluded-tables";
@@ -161,6 +176,25 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: crate::CONNECTOR_NAME,
     owner: OWNER,
     properties: &[
+        property(STATISTICS, Trino("true"), false, "Expose table statistics"),
+        property(
+            SAMPLE,
+            Trino("100"),
+            false,
+            "Maximum partition statistics sample size",
+        ),
+        property(
+            IGNORE_CORRUPT,
+            Trino("false"),
+            false,
+            "Ignore corrupted statistics",
+        ),
+        property(
+            SPARK_FALLBACK,
+            Trino("true"),
+            false,
+            "Use Spark statistics when Hive statistics are unavailable",
+        ),
         property(
             parquet::IGNORE,
             Trino("false"),
@@ -762,6 +796,7 @@ pub(crate) struct LoaderSettings {
 
 #[derive(Clone)]
 pub struct Config {
+    pub(crate) statistics: StatisticsSettings,
     pub(crate) parquet: parquet::Settings,
     pub(crate) cache: crate::cache::Settings,
     pub(crate) file_cache: FileCacheSettings,
@@ -787,6 +822,15 @@ impl Config {
             ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
         };
         BTreeMap::from([
+            (SESSION_STATISTICS, Public(Boolean(self.statistics.enabled))),
+            (
+                SESSION_SAMPLE,
+                Public(Integer(self.statistics.sample as i32)),
+            ),
+            (
+                SESSION_IGNORE_CORRUPT,
+                Public(Boolean(self.statistics.ignore_corrupt)),
+            ),
             (
                 parquet::SESSION_IGNORE,
                 Public(Boolean(self.parquet.ignore_statistics)),
@@ -943,6 +987,12 @@ impl Config {
         };
         let ttl = duration(CACHE_TTL, "0s")?;
         Ok(Self {
+            statistics: StatisticsSettings {
+                enabled: flag(STATISTICS, "true")?,
+                sample: positive(SAMPLE, "100")?,
+                ignore_corrupt: flag(IGNORE_CORRUPT, "false")?,
+                spark: flag(SPARK_FALLBACK, "true")?,
+            },
             parquet: parquet::Settings::parse(values)?,
             file_cache: FileCacheSettings::parse(values, duration(FILE_TTL, "1m")?)?,
             cache: crate::cache::Settings {

@@ -35,7 +35,7 @@ pub(super) fn exact_double(value: i64) -> Result<f64, Error> {
     Ok(value as f64)
 }
 
-pub(super) fn coefficient(bytes: &[u8]) -> Result<i128, Error> {
+pub(in crate::read) fn coefficient(bytes: &[u8]) -> Result<i128, Error> {
     let Some(first) = bytes.first() else {
         return Err(bad("Empty Parquet decimal"));
     };

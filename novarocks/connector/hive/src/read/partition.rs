@@ -16,9 +16,9 @@ use novarocks_fs::FileCancellation;
 use novarocks_hive_metastore::{Parameters, Partition, partition_values};
 use projection::Projection;
 use selection::{Domains, Origin};
-pub(super) use selection::{MetadataPartitions, Prepared};
+pub(super) use selection::{MetadataPartitions, Prepared, Tuple};
 use std::collections::BTreeMap;
-pub(super) use value::{Constant, KeyType};
+pub(super) use value::{Constant, KeyType, exact_decimal};
 
 // $partitions exposes the key parsed from the name, including its distinct
 // empty-value and null rules. File prefill reads descriptor values instead.

@@ -180,6 +180,24 @@ impl FailureProjection for HivePartitionSchemaMismatch {
     }
 }
 
+/// Invalid statistics, distinct from transport or other metadata failures.
+pub const HIVE_CORRUPTED_COLUMN_STATISTICS: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(85).unwrap());
+
+#[derive(Debug)]
+pub struct HiveCorruptedColumnStatistics(pub String);
+impl std::fmt::Display for HiveCorruptedColumnStatistics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for HiveCorruptedColumnStatistics {}
+impl FailureProjection for HiveCorruptedColumnStatistics {
+    fn failure_fact(&self) -> FailureFact {
+        FailureFact::new(FailureClass::Data, HIVE_CORRUPTED_COLUMN_STATISTICS)
+    }
+}
+
 /// A Hive table or partition definition cannot be interpreted as requested.
 pub const HIVE_INVALID_METADATA: FailureReason =
     FailureReason::new(domain::CONNECTOR, NonZeroU16::new(84).unwrap());

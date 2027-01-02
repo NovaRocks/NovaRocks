@@ -300,3 +300,43 @@ fn parquet_read_settings_validate_units_and_both_row_limits() {
         );
     }
 }
+
+#[test]
+fn statistics_are_enabled_with_a_positive_sample_and_spark_fallback() {
+    for coordinator in [false, true] {
+        let mut values = BTreeMap::from([(
+            "hive.metastore.uri".into(),
+            "thrift://localhost:9083".into(),
+        )]);
+        assert_eq!(
+            Config::parse(&values, coordinator).unwrap().statistics,
+            StatisticsSettings {
+                enabled: true,
+                sample: 100,
+                ignore_corrupt: false,
+                spark: true
+            }
+        );
+        for bad in ["0", "-1", "2147483648"] {
+            values.insert(SAMPLE.into(), bad.into());
+            assert!(Config::parse(&values, coordinator).is_err());
+        }
+        for (key, value) in [
+            (SAMPLE, "1"),
+            (STATISTICS, "false"),
+            (IGNORE_CORRUPT, "true"),
+            (SPARK_FALLBACK, "false"),
+        ] {
+            values.insert(key.into(), value.into());
+        }
+        assert_eq!(
+            Config::parse(&values, coordinator).unwrap().statistics,
+            StatisticsSettings {
+                enabled: false,
+                sample: 1,
+                ignore_corrupt: true,
+                spark: false
+            }
+        );
+    }
+}

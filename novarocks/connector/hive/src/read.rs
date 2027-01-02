@@ -9,6 +9,7 @@ mod partition;
 mod predicate;
 mod scalar;
 mod splits;
+pub(crate) mod statistics;
 pub(crate) use splits::DirectoryCache;
 pub(crate) mod temporal;
 #[cfg(test)]
@@ -92,6 +93,8 @@ struct PathFilter {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Table {
     id: Id,
+    #[serde(skip)]
+    statistics: Option<Arc<statistics::Bound>>,
     metadata_kind: Option<MetadataTable>,
     #[serde(skip)]
     metadata: Option<Arc<metadata::Prepared>>,
@@ -189,6 +192,7 @@ impl Table {
             return Ok(Self {
                 id: uuid::Uuid::now_v7().into_bytes(),
                 source: Some(source_name),
+                statistics: None,
                 metadata_kind: Some(kind),
                 metadata: Some(Arc::new(prepared)),
                 file_domains: Default::default(),
@@ -258,6 +262,7 @@ impl Table {
         Ok(Table {
             id: uuid::Uuid::now_v7().into_bytes(),
             source: Some(source_name),
+            statistics: Some(source.statistics.clone()),
             metadata_kind: None,
             metadata: None,
             file_domains: Default::default(),
@@ -529,6 +534,25 @@ impl TypedConnectorReadMetadata for Runtime {
     ) -> Result<Option<Table>, Error> {
         Err(unsupported())
     }
+    fn selection_statistics<'a>(
+        &'a self,
+        session: &'a ConnectorSession,
+        table: &'a Table,
+        columns: &'a [&'a Key],
+        request: &'a ConnectorRequestContext,
+    ) -> BoxFuture<'a, Result<novarocks_connector_types::SelectionStatistics, Error>> {
+        Box::pin(async move {
+            statistics::resolve(
+                self.catalog.as_deref().ok_or_else(invalid)?,
+                session,
+                table,
+                columns,
+                request,
+            )
+            .await
+        })
+    }
+
     fn discrete_predicates(
         &self,
         table: &Table,

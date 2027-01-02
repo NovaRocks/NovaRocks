@@ -6,6 +6,7 @@ use super::*;
 #[test]
 fn private_ranges_and_projection_are_bound_to_one_relation() {
     let t = Table {
+        statistics: None,
         metadata_kind: None,
         metadata: None,
         file_domains: Default::default(),
@@ -96,6 +97,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
     let decoder = codec::Codec(be.clone());
     let id = [2; 16];
     let t = Table {
+        statistics: None,
         metadata_kind: None,
         metadata: None,
         file_domains: Default::default(),
