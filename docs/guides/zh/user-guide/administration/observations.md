@@ -61,7 +61,7 @@ curl -fsS -H 'X-Trino-User: root' "$FE/v1/query/$QID" |
 | `totalTime` | 合计耗时，纳秒 |
 | `failures` | 报错次数 |
 
-大多数名字是单条规则，可以用 [`novarocks_disable_optimizer_rules`](../configuration/session-usage.md#novarocks_disable_optimizer_rules) 关掉再比较。`ReorderJoins` 是枚举连接顺序，由 [`join_reordering_strategy`](../configuration/session-usage.md#join_reordering_strategy) 控制。另有三个整体步骤。
+大多数名字是单条规则，可以用 [`novarocks_disable_optimizer_rules`](../configuration/session-usage.md#novarocks_disable_optimizer_rules) 关掉再比较。`ReorderJoins` 是枚举连接顺序，由 [`join_reordering_strategy`](../configuration/session-usage.md#join_reordering_strategy) 控制。普通半连接和反连接的联合重排也记在这一项里。要单独排除它们，请禁用 `ReorderSemiAntiJoins`。另有三个整体步骤。
 
 | 名字 | 做什么 |
 |---|---|

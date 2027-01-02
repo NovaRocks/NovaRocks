@@ -442,6 +442,7 @@ impl Finder<'_, '_> {
         connects(arena, keys, left, right, self.control)
     }
 
+    // Design: ADR-0500 (docs/adr/ADR-0500-reorder-directional-matches-with-inner-joins.md)
     fn expand_match(
         &mut self,
         join: &LogicalJoinOp,

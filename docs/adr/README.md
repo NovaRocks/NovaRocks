@@ -625,7 +625,8 @@ code-anchors:
 - [ADR-0370](ADR-0370-report-actual-partitions-and-bind-equivalent-join-keys.md) — 实际分区、输入组等价与有序键约束仍有效，配对时机与内连接输出换键见 ADR-0420（active）
 - [ADR-0377](ADR-0377-qualify-broadcast-by-grounded-build-size.md) — 自动广播如何按有据行数与输出列宽判断资格，Join 和 Exchange 怎样分别计入复制与传输代价（active）（裁决 1 对 NDV 的限制由 ADR-0388 放宽）
 - [ADR-0385](ADR-0385-estimate-filters-from-their-original-input.md) — 连续过滤怎样分别估算计价和有据行数，如何保留当前 NDV 与日期时间比较单位（active）
-- [ADR-0386](ADR-0386-enumerate-connected-join-splits-in-the-memo.md) — 一段内连接有哪些可选顺序，同一组输入取哪个估值，搜索范围由什么限定（active，投影边界、缺行数和根估值由 ADR-0393 部分替代）
+- [ADR-0386](ADR-0386-enumerate-connected-join-splits-in-the-memo.md) — 一段内连接有哪些可选顺序，同一组输入取哪个估值，搜索范围由什么限定（active，投影边界、缺行数和根估值由 ADR-0393 部分替代，切分范围见 ADR-0500）
+- [ADR-0500](ADR-0500-reorder-directional-matches-with-inner-joins.md) — 半反连接何时能与内连接一起重排，怎样保留匹配方向和错误保护（active，部分替代 ADR-0386 裁决 2）
 - [ADR-0393](ADR-0393-reorder-joins-through-projections-in-two-partitions.md) — 视图、派生表和 CTE 里的连接怎样与外面一起重排，计算列在哪里执行（active，部分替代 ADR-0327 的 R3 和 ADR-0386）
 - [ADR-0399](ADR-0399-report-planner-estimates-and-rule-costs-in-trino-form.md) — EXPLAIN、查询详情和系统表怎样说明估算、连接顺序与规划耗时，什么时候写 `?`（active）
 - [ADR-0388](ADR-0388-reuse-each-columns-nearest-ndv-sketch.md) — 行级 DML 之后怎样继续使用旧 NDV，INSERT 与 ANALYZE 怎样按列合并和保留摘要（active，部分替代 ADR-0080、ADR-0081、ADR-0136、ADR-0377）（类型改动后的摘要沿用由 [ADR-0477](ADR-0477-keep-column-statistics-through-schema-changes.md) 部分替代）

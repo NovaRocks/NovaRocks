@@ -440,3 +440,253 @@ fn the_cost_search_can_prefer_either_first_operation() {
         }
     }
 }
+
+/// Feed the original statements through analysis and logical rewriting. We
+/// need the losing alternatives too, which a physical EXPLAIN does not show.
+fn query_memo(sql: &str, enabled: bool) -> (Memo, GroupId) {
+    use crate::catalog::memory::PlannerMemoryCatalog;
+    use crate::optimizer::stats_input::{
+        BaseTableStatistics, QueryStatsSnapshot, StatValue, StatsRef,
+    };
+    use crate::optimizer::{
+        OptimizerEnvironment, memo_copy,
+        options::{OptimizerWorkerCount, SessionOptimizerSettings},
+        rewrite_for_relations,
+    };
+    use crate::planner::table::{ScanSource, TableDef};
+    use arrow::datatypes::DataType::{Date32, Decimal128, Int64, Utf8};
+    use novarocks_catalog_types::schema::ColumnDef;
+    use std::num::NonZeroU32;
+    let mut catalog = PlannerMemoryCatalog::default();
+    let mut snapshot = QueryStatsSnapshot::empty();
+    let mut bindings = HashMap::new();
+    for (n, (name, rows, columns)) in [
+        (
+            "orders",
+            1_500_000,
+            vec![
+                ("o_orderkey", Int64),
+                ("o_custkey", Int64),
+                ("o_orderdate", Date32),
+                ("o_totalprice", Decimal128(12, 2)),
+                ("o_orderstatus", Utf8),
+            ],
+        ),
+        (
+            "customer",
+            150_000,
+            vec![("c_custkey", Int64), ("c_name", Utf8)],
+        ),
+        (
+            "supplier",
+            10_000,
+            vec![
+                ("s_suppkey", Int64),
+                ("s_nationkey", Int64),
+                ("s_name", Utf8),
+            ],
+        ),
+        ("nation", 25, vec![("n_nationkey", Int64), ("n_name", Utf8)]),
+        (
+            "lineitem",
+            6_001_215,
+            vec![
+                ("l_orderkey", Int64),
+                ("l_suppkey", Int64),
+                ("l_quantity", Decimal128(12, 2)),
+                ("l_receiptdate", Date32),
+                ("l_commitdate", Date32),
+            ],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let number = n as u32 + 1;
+        let mut source =
+            crate::compiler::mv_rewrite::test_data_scan_source_for("ice", "default", name);
+        let ScanSource::Sql(scan) = &mut source;
+        scan.binding = crate::binding::SqlTableBindingId::new_for_test(number);
+        catalog
+            .register(
+                "default",
+                TableDef {
+                    name: name.into(),
+                    source,
+                    iceberg_row_lineage_metadata_columns: vec![],
+                    columns: columns
+                        .into_iter()
+                        .map(|(name, data_type)| ColumnDef {
+                            name: name.into(),
+                            data_type,
+                            nullable: true,
+                            write_default: None,
+                            logical_type: None,
+                        })
+                        .collect(),
+                },
+            )
+            .unwrap();
+        let reference = StatsRef::new(number);
+        bindings.insert(name, reference);
+        snapshot.insert(
+            reference,
+            name,
+            BaseTableStatistics {
+                row_count: StatValue::known(rows, Confidence::Exact, StatsSource::TestFixture),
+                columns: HashMap::new(),
+                source: StatsSource::TestFixture,
+            },
+        );
+    }
+    let functions = installation![Value, Aggregate, Numeric, Text, Temporal, Conversion];
+    let control = crate::compiler::SqlCompileControl::unbounded();
+    let query =
+        novarocks_sql_parser::parser::parse_query(sql.trim().trim_end_matches(';')).unwrap();
+    let (resolved, ctes, mut factory) =
+        crate::analyzer::analyze(functions.metadata(), &query, &catalog, "default").unwrap();
+    let mut settings = SessionOptimizerSettings::default();
+    if !enabled {
+        settings.disabled_rules.push(REORDER_SEMI_ANTI_JOINS.into());
+    }
+    let logical =
+        crate::planner::plan_query(resolved, ctes, &settings, &mut factory, &control).unwrap();
+    let mut arena = ScalarArena::new();
+    let mut plan = crate::planner::optimizer_bridge::logical::try_to_optimizer_expr(
+        &logical, &mut arena, &control,
+    )
+    .unwrap();
+    let mut pending = vec![&mut plan];
+    while let Some(expr) = pending.pop() {
+        if let Operator::LogicalScan(scan) = &mut expr.op {
+            scan.stats_ref = Some(bindings[scan.table.name.as_str()]);
+        }
+        pending.extend(&mut expr.children);
+    }
+    let workers = OptimizerWorkerCount::new(NonZeroU32::new(3));
+    let catalog: Arc<dyn crate::compiler::SqlFunctionCatalog> =
+        Arc::new(functions.metadata().clone());
+    let env = OptimizerEnvironment::new(
+        &settings,
+        workers,
+        catalog.clone(),
+        Arc::clone(functions),
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+        &control,
+    );
+    let rewritten =
+        rewrite_for_relations(plan, arena, &snapshot, factory, Vec::new(), None, env).unwrap();
+    let mut memo = Memo::with_scalar_arena(rewritten.arena);
+    memo.function_catalog = Some(catalog);
+    memo.factory = rewritten.factory;
+    let root = memo_copy::opt_expr_to_memo(&rewritten.expr, &mut memo, &control).unwrap();
+    stats::derive_group_statistics(&mut memo, &rewritten.stats, &control).unwrap();
+    let options = crate::optimizer::options::OptimizerOptions::from_session(&settings, workers);
+    reorder_joins(
+        &mut memo,
+        root,
+        options.max_reordered_joins,
+        options.is_enabled(REORDER_SEMI_ANTI_JOINS),
+        &rewritten.stats,
+        &control,
+        &RuleRecorder::default(),
+    )
+    .unwrap();
+    (memo, root)
+}
+
+fn reachable(memo: &Memo, root: GroupId) -> BTreeSet<GroupId> {
+    let mut pending = vec![root];
+    let mut seen = BTreeSet::new();
+    while let Some(g) = pending.pop() {
+        if seen.insert(g) {
+            for expr in &memo.groups[g].logical_exprs {
+                pending.extend(expr.children.iter().copied());
+            }
+        }
+    }
+    seen
+}
+
+/// Every alternative in a group refers to the same input occurrences.
+fn scans(memo: &Memo, group: GroupId) -> Vec<&str> {
+    let expr = &memo.groups[group].logical_exprs[0];
+    if let Operator::LogicalScan(scan) = &expr.op {
+        return vec![scan.alias.as_deref().unwrap_or(&scan.table.name)];
+    }
+    expr.children.iter().flat_map(|&g| scans(memo, g)).collect()
+}
+
+#[test]
+fn orders_can_check_the_grouped_list_before_either_outer_join() {
+    let sql = include_str!("../../../../../../../tests/sql/correctness/tpc-h/sql/q18.sql");
+    for enabled in [false, true] {
+        let (memo, root) = query_memo(sql, enabled);
+        let mut found = false;
+        for group in reachable(&memo, root) {
+            for expr in joins_of(&memo, group) {
+                let Operator::LogicalJoin(join) = &expr.op else {
+                    unreachable!()
+                };
+                if join.join_type != JoinKind::LeftSemi
+                    || scans(&memo, expr.children[0]) != ["orders"]
+                {
+                    continue;
+                }
+                let right = expr.children[1];
+                assert_eq!(scans(&memo, right), ["lineitem"]);
+                let ops: Vec<_> = reachable(&memo, right)
+                    .into_iter()
+                    .map(|g| &memo.groups[g].logical_exprs[0].op)
+                    .collect();
+                assert!(ops.iter().any(
+                    |op| matches!(op,Operator::LogicalAggregate(agg) if agg.group_by.len()==1)
+                ));
+                assert!(
+                    ops.iter()
+                        .any(|op| matches!(op, Operator::LogicalFilter(_)))
+                );
+                found = true;
+            }
+        }
+        assert_eq!(found, enabled);
+    }
+}
+
+#[test]
+fn each_supplier_test_can_run_first_with_its_own_lineitem() {
+    let sql = include_str!("../../../../../../../tests/sql/correctness/tpc-h/sql/q21.sql");
+    let (memo, root) = query_memo(sql, true);
+    let mut first = BTreeSet::new();
+    for group in reachable(&memo, root) {
+        for expr in joins_of(&memo, group) {
+            let Operator::LogicalJoin(join) = &expr.op else {
+                unreachable!()
+            };
+            let alias = match join.join_type {
+                JoinKind::LeftSemi => "l2",
+                JoinKind::LeftAnti => "l3",
+                _ => continue,
+            };
+            assert_eq!(scans(&memo, expr.children[1]), [alias]);
+            let mut terms = Vec::new();
+            scalar_expr::split_conjuncts(&memo.scalars, join.condition.unwrap(), &mut terms);
+            let comparisons: Vec<_> = terms
+                .iter()
+                .filter_map(|&term| {
+                    crate::common::binary_operator::scalar_comparison(&memo.scalars, term)
+                        .map(|(op, _)| op)
+                })
+                .collect();
+            assert!(
+                comparisons.contains(&BinOp::Eq) && comparisons.contains(&BinOp::Ne),
+                "{comparisons:?}"
+            );
+            let left = scans(&memo, expr.children[0]);
+            if left == ["l1"] {
+                first.insert(alias);
+            }
+        }
+    }
+    assert_eq!(first, BTreeSet::from(["l2", "l3"]));
+}

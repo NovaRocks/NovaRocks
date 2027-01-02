@@ -1378,3 +1378,9 @@ fn scalar_subquery_decorrelates_to_join() {
         "expected a join in the decorrelated plan; got: {physical_debug}"
     );
 }
+
+#[test]
+fn only_match_participation_has_a_disable_name() {
+    assert!(is_known_rule_name("ReorderSemiAntiJoins"));
+    assert!(!is_known_rule_name("ReorderJoins"));
+}

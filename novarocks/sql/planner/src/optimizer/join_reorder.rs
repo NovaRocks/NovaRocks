@@ -53,6 +53,10 @@ use crate::compiler::rule_statistics::{RuleCheck, RuleRecorder};
 /// is not accepted by `novarocks_disable_optimizer_rules`.
 pub(crate) const REORDER_JOINS: &str = "ReorderJoins";
 
+/// Disable only the participation of ordinary left semi and anti joins.
+/// Both kinds of region still report a single ReorderJoins measurement.
+pub(crate) const REORDER_SEMI_ANTI_JOINS: &str = "ReorderSemiAntiJoins";
+
 /// What happened to one run of joins.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RegionReport {
