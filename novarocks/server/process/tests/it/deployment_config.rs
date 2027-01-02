@@ -776,8 +776,9 @@ fn join_defaults_are_coordinator_settings_and_validate_at_the_source() {
 }
 
 #[test]
-fn both_roles_validate_the_sort_planning_switches() {
+fn both_roles_validate_boolean_planning_switches() {
     for key in [
+        "optimizer.optimize-metadata-queries",
         "optimizer.skip-redundant-sort",
         "distributed-sort",
         "optimizer.optimize-top-n-ranking",

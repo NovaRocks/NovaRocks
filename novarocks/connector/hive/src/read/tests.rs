@@ -6,7 +6,13 @@ use super::*;
 #[test]
 fn private_ranges_and_projection_are_bound_to_one_relation() {
     let t = Table {
+        statistics: None,
+        metadata_kind: None,
+        metadata: None,
+        file_domains: Default::default(),
+        path_filter: None,
         id: [5; 16],
+        source: Some(SchemaTableName::try_new("sales", "orders").unwrap()),
         directory: Some(Directory::Data("s3a://warehouse/db/flat".into())),
         recursive: false,
         by_name: true,
@@ -14,13 +20,14 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
         blocked: false,
         splittable: true,
         columns: vec![FieldRead {
+            paths: Vec::new(),
             name: "amount".into(),
             ordinal: 0,
-            ty: PhysicalType::File(Scalar::Bigint),
+            ty: PhysicalType::File(HiveType::Scalar(Scalar::Bigint)),
         }],
         row_count: "$rows".into(),
     };
-    let split = Split {
+    let split = FileSplit {
         weight: SplitWeight::try_from_raw(13).unwrap(),
         partition: None,
         id: t.id,
@@ -31,7 +38,8 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
         length: 77,
     };
     let read: Table = serde_json::from_slice(&serde_json::to_vec(&t).unwrap()).unwrap();
-    let mut part: Split = serde_json::from_slice(&serde_json::to_vec(&split).unwrap()).unwrap();
+    assert!(read.source.is_none());
+    let mut part: FileSplit = serde_json::from_slice(&serde_json::to_vec(&split).unwrap()).unwrap();
     assert!(part.belongs_to(&read));
     assert_eq!(part.split_weight().raw_value(), 13);
     assert_eq!(part.modified_ms, -1);
@@ -76,11 +84,26 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
     };
     let fe = role(1);
     let be = role(1);
+    let settings = crate::properties::parquet::Settings::parse(&Default::default()).unwrap();
+    let session = ConnectorSession::try_new("probe", "reader", "UTC", "en", std::time::UNIX_EPOCH)
+        .unwrap()
+        .try_with_properties(std::collections::BTreeMap::from([(
+            "parquet_use_column_index".into(),
+            novarocks_connector_types::ConnectorValue::Boolean(false),
+        )]))
+        .unwrap();
+    let execution = settings.freeze(&session).unwrap();
     let encoder = codec::Codec(fe.clone());
     let decoder = codec::Codec(be.clone());
     let id = [2; 16];
     let t = Table {
+        statistics: None,
+        metadata_kind: None,
+        metadata: None,
+        file_domains: Default::default(),
+        path_filter: None,
         id,
+        source: Some(SchemaTableName::try_new("sales", "orders").unwrap()),
         directory: Some(Directory::Data("s3://bucket/path".into())),
         recursive: false,
         by_name: true,
@@ -91,9 +114,10 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
             .into_iter()
             .enumerate()
             .map(|(ordinal, name)| FieldRead {
+                paths: Vec::new(),
                 ordinal,
                 name: name.into(),
-                ty: PhysicalType::File(Scalar::Bigint),
+                ty: PhysicalType::File(HiveType::Scalar(Scalar::Bigint)),
             })
             .collect(),
         row_count: "$rows".into(),
@@ -101,17 +125,21 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
     let column =
         |index| Assignment::try_new("slot", Key(id, index), ConnectorValueType::BigInt).unwrap();
     for selected in [
-        t.project(&[column(Some(1)), column(Some(0))]).unwrap(),
-        t.project(&[column(None)]).unwrap(),
+        t.project(&[column(Some(1)), column(Some(0))], true)
+            .unwrap(),
+        t.project(&[column(None)], true).unwrap(),
     ] {
+        assert_eq!(selected.source, t.source);
         let keys = selected.keys();
         let relation = ConnectorReadRelation::new(
             Relation::Table,
             fe.wrap_table(selected),
             fe.wrap_transaction(()),
         );
+        let relation = fe.bind_read_execution(relation, execution).unwrap();
         let wire = encoder.encode_relation_payload(&relation).unwrap();
         let r = decoder.decode_relation_payload(&wire, &Control).unwrap();
+        assert_eq!(be.read_execution(&r).unwrap(), Some(&execution));
         assert_eq!(be.table(r.table()).unwrap().keys(), keys);
         for key in keys {
             let c = encoder
@@ -134,6 +162,45 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
                 .is_err()
         );
     }
+    let mut nested = t.clone();
+    nested.columns[1].ty = PhysicalType::File(
+        HiveType::parse("struct<id:int,names:array<string>>", "NANOSECONDS")
+            .unwrap()
+            .unwrap(),
+    );
+    let subfield = |i| {
+        Assignment::try_new(
+            "customer",
+            Key(id, Some(1)),
+            ConnectorValueType::NonComparable,
+        )
+        .unwrap()
+        .with_row_paths(&[vec![i]])
+    };
+    for enabled in [true, false] {
+        let projected = nested
+            .project(&[subfield(1), column(Some(0)), subfield(0)], enabled)
+            .unwrap();
+        let expected = projected.columns.clone();
+        let relation = ConnectorReadRelation::new(
+            Relation::Table,
+            fe.wrap_table(projected),
+            fe.wrap_transaction(()),
+        );
+        let relation = fe.bind_read_execution(relation, execution).unwrap();
+        let wire = encoder.encode_relation_payload(&relation).unwrap();
+        let relation = decoder.decode_relation_payload(&wire, &Control).unwrap();
+        let fields = &be.table(relation.table()).unwrap().columns;
+        assert_eq!(fields, &expected);
+        assert_eq!(
+            fields[0].paths,
+            if enabled { vec![vec![1]] } else { vec![] }
+        );
+        assert_eq!(
+            fields[2].paths,
+            if enabled { vec![vec![0]] } else { vec![] }
+        );
+    }
     for (start, length, ok) in [
         (0, 100, true),
         (100, 1, true),
@@ -141,7 +208,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
         (0, 0, false),
         (u64::MAX, 4, false),
     ] {
-        let s = fe.wrap_split(Split {
+        let s = fe.wrap_split(Split::File(Box::new(FileSplit {
             weight: SplitWeight::try_from_raw(13).unwrap(),
             partition: None,
             id,
@@ -150,7 +217,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
             modified_ms: 500,
             start,
             length,
-        });
+        })));
         let wire = encoder.encode_split_payload(&s).unwrap();
         assert_eq!(
             decoder

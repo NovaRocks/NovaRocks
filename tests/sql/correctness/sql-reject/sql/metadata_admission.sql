@@ -16,8 +16,7 @@
 -- under the License.
 
 -- query 1
--- @non_trino=Trino refuses this with SCHEMA_NOT_FOUND.
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_trino_error=SCHEMA_NOT_FOUND,USER_ERROR
 SHOW CREATE SCHEMA reject_ice.reject_ns;
 
 -- query 2

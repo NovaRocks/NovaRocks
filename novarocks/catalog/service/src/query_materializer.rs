@@ -72,9 +72,9 @@ fn metadata_pin_error(error: CatalogReadFenceError) -> CatalogResolutionError {
     }
 }
 
-/// SHOW STATS holds an initial pin before starting governed I/O. Use that
+/// SHOW STATS and SHOW CREATE hold an initial pin before I/O. Use that
 /// generation for the first lookup and return only a verified terminal pin.
-pub async fn redirected_statistics_pin(
+pub async fn redirected_show_pin(
     catalogs: &dyn crate::CatalogApplicationPort,
     controls: &dyn ConnectorControlResolver,
     context: &ConnectorRequestContext,
@@ -91,7 +91,7 @@ pub async fn redirected_statistics_pin(
         facts.observation(name)
     else {
         return Err(SqlCompileError::Compilation(
-            "statistics catalog changed before lookup".into(),
+            "catalog changed before SHOW lookup".into(),
         ));
     };
     bindings

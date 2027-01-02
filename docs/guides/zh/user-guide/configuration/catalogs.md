@@ -59,7 +59,73 @@ s3.aws-secret-key=${ENV:SHOP_SECRET_KEY}
 SELECT amount FROM shop.sales.flat_orders WHERE note IS NULL ORDER BY amount;
 ```
 
-当前可读取普通、非分桶的 Parquet 数据。支持布尔、整数、浮点、定点数、字符、二进制、日期和时间戳列。目录顶层的可见非空文件都会参与读取，不要求扩展名。跳过以点或下划线开头的文件、零字节对象和下层目录。可见文件损坏会使查询失败。没有可读文件时 `count(*)` 返回零，列举失败则报错。
+当前可读取普通、非分桶的 Parquet 数据。支持布尔、整数、浮点、定点数、字符、二进制、日期、时间戳及其组成的 ROW、ARRAY、MAP 列。目录顶层的可见非空文件都会参与读取，不要求扩展名。跳过以点或下划线开头的文件、零字节对象和下层目录。可见文件损坏会使查询失败。没有可读文件时 `count(*)` 返回零，列举失败则报错。
+
+### 为 Hive 的 Join 等待动态过滤
+
+如果一个大表按日期分区，Join 另一侧只选出少数几天，协调器可以在首次分派前等候这些日期，减少分区详情请求和文件列举。Hive 默认不等候。要修改整个目录的默认值，可在各角色的目录文件中设置 `hive.dynamic-filtering.wait-timeout=250ms`。要只修改当前会话中的 `shop` 目录，可执行以下语句。
+
+```sql
+SET SESSION shop.dynamic_filtering_wait_timeout = '250ms';
+SHOW SESSION LIKE 'shop.dynamic_filtering_wait_timeout';
+RESET SESSION shop.dynamic_filtering_wait_timeout;
+```
+
+时间用尽后扫描继续，后续批次仍可使用新到的条件。Worker 不再等待。若匹配日期在分片已分派、文件尚未读取时到达，Worker 仍能跳过无关分区的文件。已取回的分区照常计入扫描上限，动态过滤也不能替代目录要求的静态分区条件。关闭 `enable_dynamic_filtering` 后，这项等待不生效。
+
+### 查看文件、分区和表参数
+
+使用双引号显式引用隐藏列。`SELECT *` 和 `SHOW COLUMNS` 只显示普通列与分区键。下面的查询按文件核对一个分区内的行数。
+
+```sql
+SELECT "$partition", "$path", "$file_size", "$file_modified_time", count(*) AS rows_seen
+FROM shop.sales.orders
+WHERE ds = DATE '2026-01-01'
+GROUP BY 1, 2, 3, 4;
+```
+
+`$partition` 仅在分区表中可用，返回 HMS 或分区投影使用的原始分区名。`$path` 是数据文件位置，清单表使用实际目标。`$file_size` 是整个文件的字节数。`$file_modified_time` 为带时区的毫秒时间戳，使用对象修改时间和 UTC。按路径筛选可以跳过不匹配文件的数据读取，协调器仍需列举目录。
+
+```sql
+SELECT ds FROM shop.sales."orders$partitions" ORDER BY ds;
+SELECT * FROM shop.sales."orders$properties";
+```
+
+`$partitions` 只适用于分区表，每个分区名返回一行，列类型与分区键一致。空分区也会出现。例如 `p=007` 和 `p=7` 的整数值都为 7，查询保留两行。`$properties` 返回一行，列名来自 HMS 表参数，值为原始字符串。两种表都无需打开 Hive 数据文件。若目录把查询转给 Iceberg，`$partitions` 则按 Iceberg 快照返回文件聚合。
+
+### 检查 Hive 的 Parquet 读取
+
+在能按原值比较的普通列上，Worker 先用行组统计排除不匹配的行组。离散值还可使用 Bloom 过滤器，全部数据页都用字典编码的列可检查字典。允许 NULL 且行组可能含 NULL 时，仅凭字典或 Bloom 中没有某个值无法排除这个行组。
+
+列索引给出各页的取值范围，偏移索引给出页所在的文件位置和起始行。不同列的页边界可以不同，读者只保留所有条件都可能命中的行区间。例如一列的候选行为 0 到 39，另一列为 25 到 69，交集为 25 到 39。这 15 行还要经过原 SQL 过滤。缺少一列的索引时，其他列仍可缩小范围。
+
+排查时可在同一目录和同一组文件上依次执行下面的语句。对比查询结果、读取字节和请求数。小文件通常一次读完，少解码几页不一定减少请求。
+
+```sql
+SET SESSION shop.parquet_small_file_threshold = '0B';
+SELECT amount FROM shop.sales.items WHERE amount = 32;
+SET SESSION shop.parquet_use_column_index = false;
+SELECT amount FROM shop.sales.items WHERE amount = 32;
+RESET SESSION shop.parquet_use_column_index;
+RESET SESSION shop.parquet_small_file_threshold;
+```
+
+要停用包括行组统计在内的文件列裁剪，可以设置 `shop.parquet_ignore_statistics = true`。这不会跳过文件格式检查。Hive 当前按候选行区间一起解码请求的列。过滤后只剩一行时，宽列也可能已经解码了整个区间。暂不支持 `parquet.selected-positions-pushdown-enabled`、`parquet.experimental.vectorized-decoding.enabled` 和会话属性 `parquet_vectorized_decoding_enabled`，请省略这些设置。
+
+### 读取嵌套字段
+
+假设表声明 `customer ROW(id BIGINT, city VARCHAR)`，旧分区只有 `id INT`。文件的三行分别是 NULL、编号为 7 的客户、编号为 NULL 的客户。
+
+```sql
+SELECT count(customer), count(customer.id), count(customer.city)
+FROM shop.sales.orders;
+```
+
+结果依次是 2、1、0。第三行的客户仍然存在。单查 `customer.city` 会得到三行 NULL。如果表和分区都只声明 `city`，而文件只保存了 `id`，整个 `customer` 都读作 NULL。
+
+分区与表的 STRUCT 允许在末尾增删字段，已有位置的字段须忽略大小写同名且类型可转换。改名或交换不同名字段会导致 `HIVE_PARTITION_SCHEMA_MISMATCH`。文件中的 ROW 子字段按名称匹配，精确名称优先，允许物理顺序改变。顶层按位置读取时也遵守这条规则。
+
+默认情况下，只查询 `customer.id` 时可以跳过 `city`。若访问策略按 `city` 过滤，两个字段都会读取。用 `WITH SESSION shop.projection_pushdown_enabled=false` 可以对单条查询关闭该优化。ARRAY 和 MAP 保留空集合、NULL 以及每个元素或键值对的位置。
 
 ### 读取演进前的 Parquet 文件
 
@@ -83,6 +149,48 @@ GROUP BY ds;
 入选分区必须使用受支持的 Parquet 格式。查询实际需要的列先按分区定义读文件，再转为当前表类型。例如旧分区的 INT 可以提升到 BIGINT。无法转换的必要列报 HIVE_PARTITION_SCHEMA_MISMATCH。上例去掉条件会选中旧 ORC 分区，查询将失败。分区键按详情的值补入每个实际行，默认分区标记作为 NULL。两份原始分区名 `p=007`、`p=7` 在整数键上都可以命中 `p=7`，两份数据都参与计算。列举后分区消失、已派发的文件缺失或权限被拒绝都可能导致查询失败。
 
 列出表名不代表可以扫描事务表、视图或其他格式的表。Hive 目录不开放写入。读取 Iceberg 表请按下节配置 Iceberg Connector。
+
+### 控制 HMS 元数据的可见时间
+
+默认情况下，新语句重新取得 HMS 的表和分区信息。同一语句的请求可复用已经读取的结果。若要减少频繁访问同一张表的开销，可以在该 Hive 目录的角色配置中加入以下设置。
+
+```properties
+hive.metastore-cache-ttl=1m
+hive.metastore-cache.cache-missing=false
+hive.metastore-refresh-interval=20s
+```
+
+假设协调器在 10:00:00 读取了表定义，外部程序在 10:00:05 添加了一列。10:00:25 的首次回访仍可读到旧定义，同时触发刷新。刷新成功后，新语句可以看到新列。如果刷新失败，原条目在 10:01:00 到期，下次访问重新读取。上例不在语句之间保留明确的表不存在结果。已经缓存的表名清单仍按自己的有效期更新。
+
+缓存只在当前协调器的这一份目录实例内生效。访问相同 HMS 的另一个目录单独缓存，每次访问仍要授权。表、分区、列统计和名称清单分别更新，不能依靠它们获得同一时刻的快照。统计有效期独立配置。详见[缓存设置](connector-keys.md#hivemetastore-cache-ttl)。
+
+### 刷新 Hive 目录的缓存
+
+默认情况下，文件清单只在同一语句内复用。若外部数据更新不频繁，可以在目录配置中指定跨语句复用清单的表。
+
+```properties
+hive.file-status-cache-tables=sales.*
+hive.file-status-cache.excluded-tables=sales.live_orders
+hive.file-status-cache-expire-time=1m
+```
+
+在这一分钟内，`sales.orders` 的查询可能看不到新文件。`sales.live_orders` 每条语句都重新列举。缓存只保留列举得到的文件状态。删除或覆盖已有文件仍可能使读取失败。HMS 元数据和文件清单各自有有效期。
+
+外部写入完成后，可以用 `CALL` 让后续语句重新读取。调用者需要当前目录中 `system.flush_metadata_cache` 的过程执行权限。`hive.security=read-only` 禁止调用。参数须按名称传入。
+
+```sql
+CALL shop.system.flush_metadata_cache(
+    schema_name => 'sales', table_name => 'orders',
+    partition_columns => ARRAY['ds'], partition_values => ARRAY['2026-01-01']);
+
+CALL shop.system.flush_metadata_cache(schema_name => 'sales', table_name => 'orders');
+
+CALL shop.system.flush_metadata_cache();
+```
+
+第一条按 HMS 中的分区键顺序和原始字符串值指定分区。例如，整数分区 `p=007` 需要传入 `'007'`。过程移除该分区的元数据和统计以及同表的分区名查询结果，再按值取得分区的实际位置，清除该处的文件清单。找不到分区时跳过文件清单。定位请求失败时，过程返回错误，已经移除的元数据保持失效。
+
+第二条清除表及其分区、统计和所属库的表名清单。分区表会清除这张表在各个桶中的清单，非分区表只清除表位置。使用 Symlink 时，若要清除所有目标目录的清单，可以执行第三条，它会清除当前协调器上这一份 Hive 目录的所有共享缓存。刷新不修改文件或 HMS，也不会改变其他目录或强制已经开始的读取重新取数。
 
 ## 选择 Iceberg Catalog 类型
 

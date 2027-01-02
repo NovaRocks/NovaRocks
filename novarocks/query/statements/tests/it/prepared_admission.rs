@@ -82,6 +82,7 @@ fn resource_group_query_types_follow_trino_484_statements() {
         ("SHOW FUNCTIONS", QueryType::Describe),
         ("SHOW SESSION", QueryType::Describe),
         ("SHOW BRANCHES FROM TABLE t", QueryType::Describe),
+        ("SHOW CREATE SCHEMA lake.ns", QueryType::Describe),
         ("SHOW CREATE TABLE t", QueryType::Describe),
         ("SHOW CREATE VIEW v", QueryType::Describe),
         ("SHOW CREATE MATERIALIZED VIEW mv", QueryType::Describe),

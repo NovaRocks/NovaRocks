@@ -329,6 +329,7 @@ pub struct SqlScanSource {
     pub(crate) derived_estimate:
         Option<std::sync::Arc<novarocks_connector_types::relation::RelationEstimate>>,
     pub(crate) remote_operations: Vec<&'static str>,
+    pub(crate) request_selection_statistics: bool,
     /// The original table with its own prepared partition source, still subject
     /// to projection and validation on each surviving physical scan.
     pub(crate) partition_selection: Option<crate::compiler::CompileNeedId>,
@@ -336,6 +337,7 @@ pub struct SqlScanSource {
     pub(crate) pushdown: novarocks_connector_types::RelationPushdown,
     pub(crate) estimate: Option<std::sync::Arc<novarocks_connector_types::StatementEstimate>>,
     pub(crate) row_count_column: Option<std::sync::Arc<str>>,
+    pub(crate) connector_column_source: Option<std::sync::Arc<str>>,
     pub(crate) binding: SqlTableBindingId,
     pub(crate) table: SqlTableIdentity,
     pub(crate) kind: SqlScanKind,
@@ -360,10 +362,12 @@ impl SqlScanSource {
             derived_estimate: None,
             remote_operations: Vec::new(),
             selected_relation: None,
+            request_selection_statistics: false,
             partition_selection: None,
             pushdown: Default::default(),
             estimate: None,
             row_count_column: None,
+            connector_column_source: None,
             binding,
             table,
             kind,

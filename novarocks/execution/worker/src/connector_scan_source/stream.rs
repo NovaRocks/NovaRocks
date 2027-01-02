@@ -129,7 +129,7 @@ impl ScanStreamSource for ConnectorScanStreamSource {
         >,
         failures: Arc<dyn ExecutionFailureReporter>,
     ) -> ExecutionResult<ScanOutputStream> {
-        self.claim_for_driver(0, turn, profile, construction, failures)
+        self.claim_for_driver(0, None, turn, profile, construction, failures)
     }
 
     fn close_unclaimed(&self, slot: usize) -> BoxFuture<'static, ExecutionResult<()>> {
@@ -153,6 +153,7 @@ impl ScanStreamSource for ConnectorScanStreamSource {
     fn claim_for_driver(
         &self,
         slot: usize,
+        filters: Option<novarocks_execution::exec::node::scan::ScanRuntimeFilters>,
         turn: ConnectorTurn,
         profile: Option<RuntimeProfile>,
         construction: Arc<
@@ -173,6 +174,7 @@ impl ScanStreamSource for ConnectorScanStreamSource {
         let converter = SourcePageConverter::with_output_schema(Arc::clone(read_schema));
         let stream = create_scan_stream(read_schema, construction.as_ref(), |stream_storage| {
             ConnectorScanStream {
+                dynamic_filter: super::dynamic_filter::for_driver(&shared.descriptor, filters),
                 provider,
                 failures,
                 _construction_storage: stream_storage,
@@ -195,6 +197,7 @@ impl ScanStreamSource for ConnectorScanStreamSource {
 }
 
 struct ConnectorScanStream {
+    dynamic_filter: Arc<novarocks_connector_api::connector::read_stack::ConnectorReadDynamicFilter>,
     /// Receives the close error of a split that ended while the scan runs.
     failures: Arc<dyn ExecutionFailureReporter>,
     shared: Arc<ConnectorScanShared>,
@@ -358,7 +361,7 @@ impl ConnectorScanStream {
                 split.split(),
                 split.sequence_id(),
                 self.shared.descriptor.assignments(),
-                self.shared.descriptor.complete_dynamic_filter(),
+                &self.dynamic_filter,
                 &self.turn,
             )
             .map_err(|error| {
@@ -388,12 +391,13 @@ impl ConnectorScanStream {
             ClaimCandidate::Prepared(prepared) => {
                 self.shared
                     .check_liveness(ConnectorOperation::PromoteReader)?;
-                let stream = prepared
-                    .promote(self.shared.descriptor.complete_dynamic_filter(), &self.turn)
-                    .map_err(|error| {
-                        ConnectorCallFailure::new(ConnectorOperation::PromoteReader, error)
-                            .at_sequence(split.sequence_id())
-                    })?;
+                let stream =
+                    prepared
+                        .promote(&self.dynamic_filter, &self.turn)
+                        .map_err(|error| {
+                            ConnectorCallFailure::new(ConnectorOperation::PromoteReader, error)
+                                .at_sequence(split.sequence_id())
+                        })?;
                 if let Some(id) = control_id {
                     self.flow.retire(id);
                 }
@@ -491,7 +495,7 @@ impl ConnectorScanStream {
                 next.split(),
                 next.sequence_id(),
                 self.shared.descriptor.assignments(),
-                self.shared.descriptor.complete_dynamic_filter(),
+                &self.dynamic_filter,
             ) {
                 Ok(ConnectorPreparationStart::Unsupported) => ClaimCandidate::Unprepared,
                 Ok(ConnectorPreparationStart::Prepared(prepared)) => {

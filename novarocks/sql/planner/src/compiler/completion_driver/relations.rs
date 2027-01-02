@@ -30,6 +30,7 @@ use novarocks_scalar_types::FunctionValueType;
 
 mod expressions;
 mod logical;
+mod metadata;
 mod partitions;
 mod physical;
 
@@ -38,6 +39,8 @@ type Answers = BTreeMap<CompileNeedId, ConnectorRelationFact>;
 type Filters = Option<Vec<crate::analysis::TypedExpr>>;
 
 pub(crate) struct Pending {
+    partitions: partitions::Selections,
+    residuals: metadata::Residuals,
     context: Context,
     phase: Phase,
     edits: Vec<Edit>,
@@ -61,7 +64,8 @@ enum Phase {
 struct Batch {
     needs: Vec<ConnectorRelationNeed>,
     edits: Vec<Edit>,
-    partitions: Vec<CompileNeedId>,
+    partitions: partitions::Selections,
+    residuals: metadata::Residuals,
     next: u32,
 }
 
@@ -173,7 +177,7 @@ impl Batch {
             .iter()
             .map(|e| e.candidate.id)
             .collect::<std::collections::BTreeSet<_>>();
-        used.extend(self.partitions);
+        used.extend(self.partitions.keys().copied());
         for n in self.needs.iter().rev() {
             if let RelationRequest::Apply { inputs, .. } = &n.request {
                 used.extend(inputs);
@@ -185,7 +189,9 @@ impl Batch {
             CompilerContinuation::ConnectorRelation(Box::new(Pending {
                 context,
                 phase,
+                partitions: self.partitions,
                 edits: self.edits,
+                residuals: self.residuals,
             })),
         ))
     }
@@ -197,11 +203,33 @@ impl Pending {
         facts: Box<[ConnectorRelationFact]>,
         control: &SqlCompileControl,
     ) -> ResultOf<CompilerStep> {
-        let answers = facts
+        let mut answers = facts
             .into_vec()
             .into_iter()
             .map(|f| (f.id, f))
             .collect::<Answers>();
+        if !self.residuals.is_empty()
+            && let Phase::Logical(plan) = &mut self.phase
+        {
+            metadata::replace(
+                &mut plan.expr,
+                &mut plan.arena,
+                &mut self.residuals,
+                &mut answers,
+                control,
+            )?;
+        }
+        if !self.partitions.is_empty()
+            && let Phase::Logical(plan) = &mut self.phase
+        {
+            partitions::restore(
+                &mut plan.expr,
+                &mut plan.stats,
+                &mut self.partitions,
+                &mut answers,
+                control,
+            )?;
+        }
         let common = &self.context.common;
         let costs = optimizer::options::OptimizerOptions::from_session(
             &common.session.optimizer_settings,
@@ -258,7 +286,7 @@ pub(super) fn begin(
         next,
         ..Default::default()
     };
-    batch.partitions(&mut plan.expr, &plan.arena, &common, policy, control)?;
+    batch.partitions(&mut plan.expr, &plan.arena, &common, policy, false, control)?;
     if allow_relations {
         batch.logical(&plan.expr, &plan, &mut Vec::new(), control)?;
     }

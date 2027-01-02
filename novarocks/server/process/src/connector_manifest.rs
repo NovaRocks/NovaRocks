@@ -829,16 +829,18 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
         novarocks_query::sql::session::registry::SessionPropertyError,
     > {
         use novarocks_connector_api::connector::ConnectorSessionDefaultValue::{
-            Boolean, DataSize, DoubleBits, SchemaNames,
+            Boolean, DataSize, DoubleBits, Duration, Integer, SchemaNames,
         };
         use novarocks_connector_api::connector::{
             ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
         };
         use novarocks_hive::properties::{
-            FILTER_SCHEMAS, IGNORE_ABSENT, MIN_WEIGHT, NAMES, PARQUET_SIZE, PRECISION,
-            REQUIRE_FILTER, SESSION_FILTER_SCHEMAS, SESSION_IGNORE_ABSENT, SESSION_MIN_WEIGHT,
-            SESSION_NAMES, SESSION_PARQUET_SIZE, SESSION_PRECISION, SESSION_REQUIRE_FILTER,
-            SESSION_SIZE, SESSION_WEIGHTED, SIZE, WEIGHTED, precision, split_size, valid_weight,
+            DYNAMIC_FILTERING_WAIT_TIMEOUT, FILTER_SCHEMAS, IGNORE_ABSENT, MIN_WEIGHT, NAMES,
+            PARQUET_SIZE, PRECISION, REQUIRE_FILTER, ROW_PROJECTION,
+            SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT, SESSION_FILTER_SCHEMAS, SESSION_IGNORE_ABSENT,
+            SESSION_MIN_WEIGHT, SESSION_NAMES, SESSION_PARQUET_SIZE, SESSION_PRECISION,
+            SESSION_REQUIRE_FILTER, SESSION_ROW_PROJECTION, SESSION_SIZE, SESSION_WEIGHTED, SIZE,
+            WEIGHTED, parse_dynamic_filtering_wait_timeout, precision, split_size, valid_weight,
         };
         use novarocks_query::sql::session::registry::{
             PropertyDeclaration, SessionPropertyDefaultSource as Source, SessionPropertyError,
@@ -850,11 +852,13 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             });
         };
         let (
+            Some(Public(Boolean(row_projection))),
             Some(Public(Boolean(names))),
             Some(Public(Boolean(ignore))),
             Some(Public(Boolean(required))),
             Some(Public(SchemaNames(schemas))),
         ) = (
+            defaults.get(SESSION_ROW_PROJECTION),
             defaults.get(SESSION_NAMES),
             defaults.get(SESSION_IGNORE_ABSENT),
             defaults.get(SESSION_REQUIRE_FILTER),
@@ -866,11 +870,13 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             });
         };
         let (
+            Some(Public(Duration(wait))),
             Some(Public(DataSize(general))),
             Some(Public(DataSize(parquet))),
             Some(Public(Boolean(weighted))),
             Some(Public(DoubleBits(minimum))),
         ) = (
+            defaults.get(SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT),
             defaults.get(SESSION_SIZE),
             defaults.get(SESSION_PARQUET_SIZE),
             defaults.get(SESSION_WEIGHTED),
@@ -879,6 +885,41 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
         else {
             return Err(SessionPropertyError::InvalidDeclaration {
                 detail: "Missing Hive split settings",
+            });
+        };
+        use novarocks_hive::properties::{self as hive, parquet as pq};
+        let (
+            Some(Public(Boolean(statistics))),
+            Some(Public(Integer(sample))),
+            Some(Public(Boolean(ignore_corrupt))),
+        ) = (
+            defaults.get(hive::SESSION_STATISTICS),
+            defaults.get(hive::SESSION_SAMPLE),
+            defaults.get(hive::SESSION_IGNORE_CORRUPT),
+        )
+        else {
+            return Err(SessionPropertyError::InvalidDeclaration {
+                detail: "Missing Hive statistics settings",
+            });
+        };
+        let (
+            Some(Public(Boolean(ignore_statistics))),
+            Some(Public(Boolean(index))),
+            Some(Public(Boolean(bloom))),
+            Some(Public(DataSize(block))),
+            Some(Public(Integer(rows))),
+            Some(Public(DataSize(small))),
+        ) = (
+            defaults.get(pq::SESSION_IGNORE),
+            defaults.get(pq::SESSION_INDEX),
+            defaults.get(pq::SESSION_BLOOM),
+            defaults.get(pq::SESSION_BLOCK),
+            defaults.get(pq::SESSION_ROWS),
+            defaults.get(pq::SESSION_SMALL),
+        )
+        else {
+            return Err(SessionPropertyError::InvalidDeclaration {
+                detail: "Missing Hive Parquet settings",
             });
         };
         let size = |name, bytes: u64, description| {
@@ -895,6 +936,26 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             )
         };
         Ok(vec![
+            PropertyDeclaration::catalog(hive::SESSION_STATISTICS,T::Boolean,Some(V::Boolean(*statistics)),"Expose table statistics",false,|_| Ok(()))?.with_default_source(Source::Deployment(hive::STATISTICS)),
+            PropertyDeclaration::catalog(hive::SESSION_SAMPLE,T::Integer,Some(V::Integer(*sample)),"Maximum sample size of the partitions column statistics",false,|v| match v {V::Integer(n) if *n > 0=> Ok(()), _=>Err("Expected a positive sample size".into())})?.with_default_source(Source::Deployment(hive::SAMPLE)),
+            PropertyDeclaration::catalog(hive::SESSION_IGNORE_CORRUPT,T::Boolean,Some(V::Boolean(*ignore_corrupt)),"Experimental: Ignore corrupted statistics rather than failing",false,|_|Ok(()))?.with_default_source(Source::Deployment(hive::IGNORE_CORRUPT)),
+            PropertyDeclaration::catalog(pq::SESSION_IGNORE,T::Boolean,Some(V::Boolean(*ignore_statistics)),"Ignore statistics from Parquet to allow querying files with corrupted or incorrect statistics",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::IGNORE)),
+            PropertyDeclaration::catalog(pq::SESSION_INDEX,T::Boolean,Some(V::Boolean(*index)),"Use Parquet column index",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::INDEX)),
+            PropertyDeclaration::catalog(pq::SESSION_BLOOM,T::Boolean,Some(V::Boolean(*bloom)),"Use Parquet Bloom filters",false,|_| Ok(()))?.with_default_source(Source::Deployment(pq::BLOOM)),
+            PropertyDeclaration::catalog(pq::SESSION_BLOCK,T::Varchar,Some(V::Varchar(format!("{block}B"))),"Parquet: Maximum size of a block to read",false,|v| match v {V::Varchar(value) if pq::size(pq::BLOCK,value).is_some()=>Ok(()), _=>Err("Invalid Parquet data size".into())})?.with_default_source(Source::Deployment(pq::BLOCK)),
+            PropertyDeclaration::catalog(pq::SESSION_ROWS,T::Integer,Some(V::Integer(*rows)),"Parquet: Maximum number of rows read in a batch",false,|v| match v {V::Integer(n) if pq::row_count(*n).is_some()=>Ok(()), _=>Err("Expected 128 to 65536 rows".into())})?.with_default_source(Source::Deployment(pq::ROWS)),
+            PropertyDeclaration::catalog(pq::SESSION_SMALL,T::Varchar,Some(V::Varchar(format!("{small}B"))),"Parquet: Size below which a parquet file will be read entirely",false,|v| match v {V::Varchar(value) if pq::size(pq::SMALL,value).is_some()=>Ok(()), _=>Err("Invalid Parquet data size".into())})?.with_default_source(Source::Deployment(pq::SMALL)),
+            PropertyDeclaration::catalog(
+                SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT,
+                T::Varchar,
+                Some(V::Varchar(wait.to_string())),
+                "Duration to wait for completion of dynamic filters during split generation",
+                false,
+                |v| match v {
+                    V::Varchar(value) if parse_dynamic_filtering_wait_timeout(value).is_some() => Ok(()),
+                    _ => Err("Expected a valid duration".into()),
+                },
+            )?.with_default_source(Source::Deployment(DYNAMIC_FILTERING_WAIT_TIMEOUT)),
             size(SESSION_SIZE,*general,"Max split size")?.with_default_source(Source::Deployment(SIZE)),
             size(SESSION_PARQUET_SIZE,*parquet,"Max split size for Parquet files")?.with_default_source(Source::Deployment(PARQUET_SIZE)),
             PropertyDeclaration::catalog(SESSION_WEIGHTED,T::Boolean,Some(V::Boolean(*weighted)),"Enable estimating split weights based on size in bytes",false, |_|Ok(()))?.with_default_source(Source::Deployment(WEIGHTED)),
@@ -902,6 +963,7 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
                 V::Double(weight) if valid_weight(*weight) => Ok(()),
                 _ => Err("Expected a split weight greater than zero and at most one".into()),
             })?.with_default_source(Source::Deployment(MIN_WEIGHT)),
+            PropertyDeclaration::catalog(SESSION_ROW_PROJECTION,T::Boolean,Some(V::Boolean(*row_projection)),"Read only required fields from a row type",false, |_|Ok(()))?.with_default_source(Source::Deployment(ROW_PROJECTION)),
             PropertyDeclaration::catalog(SESSION_NAMES,T::Boolean,Some(V::Boolean(*names)),"Parquet: Access Parquet columns using names from the file",false, |_|Ok(()))?.with_default_source(Source::Deployment(NAMES)),
             PropertyDeclaration::catalog(SESSION_IGNORE_ABSENT, T::Boolean, Some(V::Boolean(*ignore)), "Ignore partitions when the file system location does not exist rather than failing the query.", false, |_| Ok(()))?.with_default_source(Source::Deployment(IGNORE_ABSENT)),
             PropertyDeclaration::catalog(SESSION_REQUIRE_FILTER, T::Boolean, Some(V::Boolean(*required)), "Require filter on partition column", false, |_| Ok(()))?.with_default_source(Source::Deployment(REQUIRE_FILTER)),

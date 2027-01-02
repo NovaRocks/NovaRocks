@@ -875,6 +875,26 @@ impl ConnectorMetadata for IcebergMetadata {
         result.map_err(unavailable)
     }
 
+    fn schema_definition(
+        &self,
+        request: ConnectorNamespaceRequest,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<novarocks_connector_api::connector::ConnectorSchemaDefinition, ConnectorError>,
+    > {
+        Box::pin(async move {
+            self.validate_context(&request.context)?;
+            self.ensure_owner(&request.namespace.catalog_name)?;
+            let result = self
+                .runtime
+                .novarocks_catalog()
+                .schema_definition(&request)
+                .await;
+            self.validate_context(&request.context)?;
+            result
+        })
+    }
+
     fn namespace_exists_async(
         &self,
         request: ConnectorNamespaceRequest,
@@ -1952,6 +1972,7 @@ impl IcebergMetadata {
             .transpose()?;
         self.validate_context(&facts.request.context)?;
         Ok(DiscoveredRelation {
+            connector_column_source: None,
             identity: facts.request.table,
             kind: DiscoveryRelationKind::Table,
             columns,

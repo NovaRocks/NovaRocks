@@ -137,6 +137,7 @@ pub(crate) struct BoundChunkReader {
     context: FileReadContext,
     metrics: Arc<ReaderMetrics>,
     small_file: SmallFileBuffer,
+    pub(super) small_file_threshold: u64,
     prepared_input: Option<PreparedFileInput>,
 }
 
@@ -162,6 +163,7 @@ impl BoundChunkReader {
             context,
             metrics,
             small_file: SmallFileBuffer::default(),
+            small_file_threshold: SMALL_FILE_PROBE_MAX_BYTES,
             prepared_input: None,
         }
     }
@@ -287,7 +289,7 @@ impl BoundChunkReader {
             }
         }
 
-        if self.file_size() <= SMALL_FILE_PROBE_MAX_BYTES {
+        if self.file_size() <= self.small_file_threshold {
             let start = usize::try_from(start).map_err(|_| {
                 FileError::new(
                     crate::FileErrorKind::ResourceExhausted,

@@ -4114,3 +4114,92 @@ mod sort_partition_limit;
 mod values_constant;
 
 mod grounded;
+
+#[test]
+fn selected_scan_only_costs_residual_selectivity_and_keeps_unreported_rows_unknown() {
+    use novarocks_connector_types::{
+        ConnectorValue, EstimateValue, NullFraction, SelectedColumnStatistics, SelectionEstimate,
+        SelectionStatistics,
+    };
+    let mut input = OptimizerStatsInput::from_query_stats(&QueryStatsSnapshot::empty());
+    let mut memo = Memo::new();
+    let control = crate::optimizer::test_optimizer_control();
+    let predicates = intern_exprs(
+        &mut memo.scalars,
+        &[
+            eq_expr(col_ref("ds"), int_lit(2)),
+            crate::common::binary_operator::test_operator(
+                BinOp::Gt,
+                col_ref("amount"),
+                int_lit(10),
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+            ),
+        ],
+        control,
+    )
+    .unwrap();
+    let estimate = |rows: Option<f64>| {
+        SelectionStatistics::Estimated(
+            SelectionEstimate {
+                rows: rows.map(|n| EstimateValue::new(n).unwrap()),
+                columns: [(
+                    "amount".into(),
+                    SelectedColumnStatistics {
+                        range: Some((ConnectorValue::Integer(1), ConnectorValue::Integer(20))),
+                        null_fraction: Some(NullFraction::new(0.).unwrap()),
+                        distinct: Some(EstimateValue::new(10.).unwrap()),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+        )
+    };
+    let right = input
+        .insert_selection(estimate(Some(100_000_000.)), vec![predicates[0]])
+        .unwrap();
+    let missing = input.insert_selection(estimate(None), vec![]).unwrap();
+    let zero = input.insert_selection(estimate(Some(0.)), vec![]).unwrap();
+    let fractional = input.insert_selection(estimate(Some(4.5)), vec![]).unwrap();
+    let left = input
+        .insert_selection(estimate(Some(10.)), vec![predicates[0]])
+        .unwrap();
+    let derive = |id, roots: &[ScalarId]| {
+        let Operator::LogicalScan(mut scan) =
+            bound_scan_opt_expr("orders", &["ds", "amount"], id).op
+        else {
+            unreachable!()
+        };
+        scan.predicates = roots.to_vec();
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate).unwrap();
+        let result = derive_scan(&scan, &memo.scalars, &input, &mut work).unwrap();
+        work.finish().unwrap();
+        assert_eq!(scan.predicates, roots);
+        result
+    };
+    let both = derive(left, &predicates);
+    assert_eq!(both.reported_scan_rows, Some(10.));
+    assert!(both.output_row_count > 0. && both.output_row_count < 10.);
+    assert_eq!(
+        both.output_row_count,
+        derive(left, &predicates[1..]).output_row_count
+    );
+    assert_eq!(derive(left, &predicates[..1]).output_row_count, 10.);
+    assert_eq!(
+        derive(right, &predicates[..1]).output_row_count,
+        100_000_000.
+    );
+    assert_eq!(derive(fractional, &[]).grounded_rows.value(), Some(4.5));
+    assert_eq!(derive(zero, &[]).reported_scan_rows, Some(0.));
+    let unknown = derive(missing, &[]);
+    assert!(!unknown.rows_known());
+    assert_eq!(unknown.reported_scan_rows, None);
+    assert_eq!(
+        unknown.column_statistics[&test_col_id("amount")]
+            .grounded
+            .bounds,
+        Some((1., 20.))
+    );
+}

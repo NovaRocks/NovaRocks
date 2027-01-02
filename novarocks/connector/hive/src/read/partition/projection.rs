@@ -7,8 +7,9 @@ mod location;
 mod values;
 
 use super::*;
+use crate::partition_name::escape;
 use chrono::NaiveDateTime;
-use location::{Template, escape};
+use location::Template;
 use novarocks_connector_types::{ConnectorValue as Value, Domain, TupleDomain};
 use values::{Iter, Values};
 

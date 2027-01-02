@@ -292,6 +292,16 @@ impl Scenario for HiveTemporalFiles {
                     ],
                 )?;
             }
+            for ignore in [false, true] {
+                check(
+                    &format!(
+                        "WITH SESSION utc_hive.timestamp_precision='NANOSECONDS', utc_hive.parquet_ignore_statistics={ignore} SELECT id,event_at FROM utc_hive.sales.items WHERE event_at >= TIMESTAMP '2500-01-01 00:00:00.123456789'"
+                    ),
+                    vec![table_at(EVENT, &[], false, None, LEGACY, Format::Parquet)],
+                    &["bigint", "timestamp(9)"],
+                    &[json!([1, "2500-01-01 00:00:00.123456789"])],
+                )?;
+            }
             cx.action("apply the worker time zone only to adjusted INT64 timestamps");
             check(
                 "WITH SESSION west.timestamp_precision='NANOSECONDS' SELECT wall,millis,micros,nanos FROM west.sales.items",

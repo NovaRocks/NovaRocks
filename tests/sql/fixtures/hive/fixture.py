@@ -82,6 +82,12 @@ def definition(run, service=None):
             ("projected_orders", "parquet", root + "/projected/cn/03/2024/02/29/a"),
         ], records, strict=True):
             files[name] = {"format": fmt, "location": location, "rows": rows}
+        files["nested_orders"] = {
+            "format": "parquet", "location": root + "/nested",
+            "rows": [[1, None, None, None],
+                     [2, [7 if alias == "hive" else 70], [], {}],
+                     [3, [None], [None, 5], {"x": 4, "y": None}]],
+        }
         files["scalar_orders"] = {
             "format": "parquet", "location": root + "/scalar",
             "rows": [[2, 25 if alias == "hive" else 250, "é山z", "2500-01-01 00:00:00.123456"],

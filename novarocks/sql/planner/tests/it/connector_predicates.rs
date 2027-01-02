@@ -625,6 +625,61 @@ fn interval(ty: ConnectorValueType, low: Bound, high: Bound) -> Domain {
     Domain::new(ValueSet::of_ranges(ty, vec![range]).unwrap(), false)
 }
 
+#[test]
+fn varchar_partition_key_retains_points_only_through_lossless_casts() {
+    use novarocks_scalar_types::{CharacterKind, CharacterType};
+    let fields = [
+        column("k", DataType::Int32),
+        ColumnDef {
+            logical_type: Some(SqlType::BoundedCharacter(
+                CharacterType::new(CharacterKind::Varchar, 10).unwrap(),
+            )),
+            ..column("ds", DataType::Utf8View)
+        },
+        ColumnDef {
+            logical_type: Some(SqlType::BoundedCharacter(
+                CharacterType::new(CharacterKind::Char, 10).unwrap(),
+            )),
+            ..column("padded", DataType::Utf8View)
+        },
+    ];
+    for (predicate, exact) in [
+        ("ds='2026-01-02'", true),
+        ("CAST(ds AS VARCHAR(20))='2026-01-02'", true),
+        ("CAST(ds AS VARCHAR(4))='2026'", false),
+        ("padded=CAST('x' AS CHAR(10))", false),
+    ] {
+        let mut observed = false;
+        compile_with(
+            &format!("SELECT k FROM orders WHERE {predicate}"),
+            explain(ExplainLevel::Contract),
+            &fields,
+            installed![Value, Conversion, Temporal, Text, Numeric],
+            true,
+            false,
+            |need| {
+                observed = true;
+                let summary = need.filter().summary();
+                if !exact {
+                    assert!(summary.is_all(), "{predicate}: {summary:?}");
+                    return None;
+                }
+                let ds = need.columns().iter().find(|c| c.name() == "ds").unwrap();
+                assert_eq!(
+                    summary.domain_for(&ds.ordinal()),
+                    Some(
+                        &Domain::single_value(ConnectorValue::Varchar("2026-01-02".into()))
+                            .unwrap()
+                    ),
+                    "{predicate}"
+                );
+                Some(Answer::PruningOnly)
+            },
+        );
+        assert!(observed, "{predicate}");
+    }
+}
+
 // Observe the full offered domain, including the intersection of separate
 // comparisons. Rendering lists the original occurrences independently.
 fn check_offer(predicate: &str, fold: bool, name: &str, expected: &Domain) -> String {

@@ -35,6 +35,7 @@ pub(crate) enum PolicyParent {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RelationPolicyRequest {
+    pub connector_column_source: Option<std::sync::Arc<str>>,
     pub hide_inaccessible_columns: bool,
     pub relation: TableIdentity,
     pub context: CheckContext,
@@ -272,6 +273,7 @@ impl CatalogCompletionState {
                 let mut relation = key.relation.clone();
                 let mut branch = None;
                 let mut owner = None;
+                let mut connector_column_source = None;
                 let columns: Names = match catalog.entries.get(key) {
                     Some(CatalogEntry::Resolved(table)) => {
                         let ScanSource::Sql(source) = &table.planner.source;
@@ -305,6 +307,7 @@ impl CatalogCompletionState {
                             relation.table.push('$');
                             relation.table.push_str(suffix);
                         } else if source.mv_view.is_none() {
+                            connector_column_source = source.connector_column_source.clone();
                             relation = table.catalog.identity.clone();
                         }
                         table
@@ -350,6 +353,7 @@ impl CatalogCompletionState {
                     .map_err(|e| SqlCompileError::InvalidRequest(e.to_string()))?
                     .with_subject(key.subject.clone());
                     need.policy = Some(Box::new(RelationPolicyRequest {
+                        connector_column_source: connector_column_source.clone(),
                         hide_inaccessible_columns: self.hide_inaccessible_columns,
                         relation,
                         columns,
@@ -418,6 +422,7 @@ impl CatalogCompletionState {
             SqlCompileError::InvalidRequest("policy need identity overflow".into())
         })?;
         let request = RelationPolicyRequest {
+            connector_column_source: None,
             hide_inaccessible_columns: false,
             relation: target.relation.clone(),
             context: Default::default(),

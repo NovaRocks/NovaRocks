@@ -163,6 +163,8 @@ Catalog attachment, role-local installation, versions, and restart
 - `system-scenario:connector/catalog-read-write-runtime` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/catalog-ready-lifecycle` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/catalog-version-drain` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/hive-cache-flush` · [definition](../system-test-runner/src/scenarios/hive_cache_flush.rs)
+- `system-scenario:connector/hive-hms-cache` · [definition](../system-test-runner/src/scenarios/hive_hms_cache.rs)
 
 **System secondary**
 
@@ -174,6 +176,7 @@ Catalog and schema enumeration, metadata visibility, and inspection
 
 **SQL primary**
 
+- `sql-case:hive/hive_metadata_columns`
 - `sql-case:iceberg-ddl/trc7_jdbc_metadata`
 - `sql-case:iceberg-ddl/trc7_jdbc_predicate_order`
 - `sql-case:iceberg-ddl/trino_information_schema_views`
@@ -195,7 +198,9 @@ Catalog and schema enumeration, metadata visibility, and inspection
 - `system-scenario:catalog/sdk-listing` · [definition](../system-test-runner/src/scenarios/listing.rs)
 - `system-scenario:catalog/sdk-listing-cancellation` · [definition](../system-test-runner/src/scenarios/listing.rs)
 - `system-scenario:connector/hive-catalog-discovery` · [definition](../system-test-runner/src/scenarios/hive_catalog_discovery.rs)
+- `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
 - `system-scenario:connector/hive-read-authorization` · [definition](../system-test-runner/src/scenarios/hive_read_authorization.rs)
+- `system-scenario:connector/hive-show-create` · [definition](../system-test-runner/src/scenarios/hive_show_create.rs)
 
 **System secondary**
 
@@ -246,6 +251,10 @@ Connector metadata planning, admission, and scan preparation
 **System secondary**
 
 - `system-scenario:connector/hive-file-discovery` · [definition](../system-test-runner/src/scenarios/hive_file_discovery.rs)
+- `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
+- `system-scenario:connector/hive-hms-cache` · [definition](../system-test-runner/src/scenarios/hive_hms_cache.rs)
+- `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
+- `system-scenario:connector/hive-parquet-pruning` · [definition](../system-test-runner/src/scenarios/hive_parquet_pruning.rs)
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
 - `system-scenario:connector/hive-temporal-files` · [definition](../system-test-runner/src/scenarios/hive_temporal_files.rs)
 - `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
@@ -327,6 +336,10 @@ Array construction, indexing, ordering, coercion, and value comparison
 - `sql-case:complex-type/single_expression_depth63_map`
 - `sql-case:function/concat_array_family`
 
+**System secondary**
+
+- `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
+
 ### `collection.lambda`
 
 Lambda binding and evaluation in higher-order collection functions
@@ -355,6 +368,10 @@ Map construction, lookup, key identity, and entry manipulation
 - `sql-case:complex-type/complex_map_subscript_access`
 - `sql-case:complex-type/map_null_values_lookup`
 - `sql-case:function/function_str_to_map`
+
+**System secondary**
+
+- `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
 
 ### `coordinator.lifecycle`
 
@@ -878,6 +895,7 @@ Iceberg metadata projections and snapshot or manifest inspection
 **System secondary**
 
 - `system-scenario:auth-g2/metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:connector/hive-show-create` · [definition](../system-test-runner/src/scenarios/hive_show_create.rs)
 
 ### `iceberg.partitioning`
 
@@ -1196,6 +1214,7 @@ Join matching, multiplicity, null semantics, and outer row preservation
 
 **System secondary**
 
+- `system-scenario:connector/hive-dynamic-open` · [definition](../system-test-runner/src/scenarios/hive_dynamic_open.rs)
 - `system-scenario:subquery/correlated-membership` · [definition](../system-test-runner/src/scenarios/correlated_membership.rs)
 
 ### `json`
@@ -1673,12 +1692,19 @@ Object-store access and object read, write, and delete behavior
 - `system-scenario:connector/access-domain-cache-isolation` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/aws-storage-identity` · [definition](../system-test-runner/src/scenarios/aws_storage.rs)
 - `system-scenario:connector/hive-file-discovery` · [definition](../system-test-runner/src/scenarios/hive_file_discovery.rs)
+- `system-scenario:connector/hive-parquet-pruning` · [definition](../system-test-runner/src/scenarios/hive_parquet_pruning.rs)
 - `system-scenario:connector/hive-storage-roles` · [definition](../system-test-runner/src/scenarios/hive_storage_roles.rs)
 - `system-scenario:connector/managed-output-storage-conformance` · [definition](../system-test-runner/src/scenarios/managed_output_storage.rs)
 - `system-scenario:connector/static-credential-generation` · [definition](../system-test-runner/src/scenarios/connector.rs)
 
 **System secondary**
 
+- `system-scenario:connector/hive-cache-flush` · [definition](../system-test-runner/src/scenarios/hive_cache_flush.rs)
+- `system-scenario:connector/hive-dynamic-open` · [definition](../system-test-runner/src/scenarios/hive_dynamic_open.rs)
+- `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
+- `system-scenario:connector/hive-hms-cache` · [definition](../system-test-runner/src/scenarios/hive_hms_cache.rs)
+- `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
+- `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
 - `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
 - `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
@@ -1694,6 +1720,7 @@ Aggregate rewrites, stage splitting, and placement in optimized plans
 
 **SQL primary**
 
+- `sql-case:hive/hive_metadata_aggregates`
 - `sql-case:optimizer/aggregate_filter_left_outer_join`
 - `sql-case:optimizer/aggregate_pushdown_count_star_rejected`
 - `sql-case:optimizer/aggregate_pushdown_disabled`
@@ -1705,6 +1732,10 @@ Aggregate rewrites, stage splitting, and placement in optimized plans
 - `sql-case:optimizer/split_aggregate_scalar`
 - `sql-case:optimizer/union_distinct_to_aggregate_dist`
 
+**System primary**
+
+- `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
+
 ### `optimizer.column-pruning`
 
 Column demand and output layout through optimized relational plans
@@ -1714,6 +1745,10 @@ Column demand and output layout through optimized relational plans
 - `sql-case:optimizer/oq1c_cte_receive_column_remap`
 - `sql-case:optimizer/oq1w_window_pruning`
 - `sql-case:optimizer/p8_boundary_schema_explain`
+
+**System secondary**
+
+- `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
 
 ### `optimizer.distribution`
 
@@ -1798,8 +1833,13 @@ Plan inspection and general optimizer decisions visible in the plan
 
 - `sql-case:optimizer/optimizer_rule_stats_dist`
 
+**System primary**
+
+- `system-scenario:connector/hive-scan-statistics` · [definition](../system-test-runner/src/scenarios/hive_scan_statistics.rs)
+
 **System secondary**
 
+- `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
 - `system-scenario:web-ui/execution-diagnostics` · [definition](../system-test-runner/src/scenarios/web_ui/execution_diagnostics.rs)
 
 ### `optimizer.predicate`
@@ -1830,7 +1870,10 @@ Predicate derivation, movement, and pushdown in optimized plans
 
 **System secondary**
 
+- `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
+- `system-scenario:connector/hive-parquet-pruning` · [definition](../system-test-runner/src/scenarios/hive_parquet_pruning.rs)
 - `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
+- `system-scenario:connector/hive-scan-statistics` · [definition](../system-test-runner/src/scenarios/hive_scan_statistics.rs)
 
 ### `optimizer.subquery`
 
@@ -2087,10 +2130,16 @@ Query result layout, delivery, replay, and retention
 
 **System secondary**
 
+- `system-scenario:connector/hive-cache-flush` · [definition](../system-test-runner/src/scenarios/hive_cache_flush.rs)
+- `system-scenario:connector/hive-dynamic-open` · [definition](../system-test-runner/src/scenarios/hive_dynamic_open.rs)
 - `system-scenario:connector/hive-file-discovery` · [definition](../system-test-runner/src/scenarios/hive_file_discovery.rs)
+- `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
+- `system-scenario:connector/hive-hms-cache` · [definition](../system-test-runner/src/scenarios/hive_hms_cache.rs)
+- `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
 - `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
+- `system-scenario:connector/hive-scan-statistics` · [definition](../system-test-runner/src/scenarios/hive_scan_statistics.rs)
 - `system-scenario:connector/hive-split-pressure` · [definition](../system-test-runner/src/scenarios/hive_split_pressure.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
@@ -2139,6 +2188,8 @@ Native role settings, directories, and startup readiness
 - `system-scenario:auth-g1/insecure` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/query-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:connector/hive-cache-flush` · [definition](../system-test-runner/src/scenarios/hive_cache_flush.rs)
+- `system-scenario:connector/hive-hms-cache` · [definition](../system-test-runner/src/scenarios/hive_hms_cache.rs)
 - `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
@@ -2184,6 +2235,11 @@ ROW fields, nested structure, ordering, and type compatibility
 - `sql-case:complex-type/complex_struct_uppercase`
 - `sql-case:complex-type/row_projection`
 - `sql-case:complex-type/temporal_nested_grouping`
+- `sql-case:hive/hive_nested_projection`
+
+**System primary**
+
+- `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
 
 ### `rpc.ingress`
 
@@ -2282,6 +2338,7 @@ Runtime filter generation, delivery, and safe application
 
 **System primary**
 
+- `system-scenario:connector/hive-dynamic-open` · [definition](../system-test-runner/src/scenarios/hive_dynamic_open.rs)
 - `system-scenario:runtime-filter/accepted-after-ack-drop` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 - `system-scenario:runtime-filter/cancel-terminal-ack-replay` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 - `system-scenario:runtime-filter/feedback-contract-digest-corrupt` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
@@ -2409,6 +2466,8 @@ Data-split placement and scan producer execution across pipelines
 
 **System secondary**
 
+- `system-scenario:connector/hive-dynamic-open` · [definition](../system-test-runner/src/scenarios/hive_dynamic_open.rs)
+- `system-scenario:connector/hive-parquet-pruning` · [definition](../system-test-runner/src/scenarios/hive_parquet_pruning.rs)
 - `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
 
 ### `set-operation`
@@ -2552,6 +2611,8 @@ SQL session configuration and property semantics
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
+- `system-scenario:connector/hive-scan-statistics` · [definition](../system-test-runner/src/scenarios/hive_scan_statistics.rs)
 - `system-scenario:connector/static-page-index-defaults` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/heterogeneous-query-memory-limits-per-node` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
@@ -2824,6 +2885,7 @@ SQL client session, statement completion, and query control
 **System secondary**
 
 - `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:connector/hive-show-create` · [definition](../system-test-runner/src/scenarios/hive_show_create.rs)
 - `system-scenario:oauth/explicit-catalog-credentials` · [definition](../system-test-runner/src/scenarios/oauth/explicit_catalog_credentials.rs)
 - `system-scenario:oauth/migration-edge-ui` · [definition](../system-test-runner/src/scenarios/oauth/migration_edge_ui.rs)
 - `system-scenario:oauth/migration-sql-catalog` · [definition](../system-test-runner/src/scenarios/oauth/migration_sql_catalog.rs)
@@ -2904,7 +2966,10 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-insert` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
+- `system-scenario:connector/hive-cache-flush` · [definition](../system-test-runner/src/scenarios/hive_cache_flush.rs)
+- `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
 - `system-scenario:connector/hive-incremental-splits` · [definition](../system-test-runner/src/scenarios/hive_incremental_splits.rs)
+- `system-scenario:connector/hive-show-create` · [definition](../system-test-runner/src/scenarios/hive_show_create.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)
 - `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)

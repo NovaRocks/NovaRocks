@@ -227,7 +227,8 @@ pub(super) fn collect(
     }
 
     let mut scans = Vec::new();
-    for input in &inputs {
+    let mut selected = BTreeSet::new();
+    for (index, input) in inputs.iter().enumerate() {
         let Kind::Scan(scan) = &input.node.kind else {
             continue;
         };
@@ -239,10 +240,21 @@ pub(super) fn collect(
             continue;
         }
         let demand = demands.get_mut(&source.binding).expect("indexed scan");
-        if common.is_show
+        let statement = common.is_show
             || common.display_intent == super::SqlDisplayIntent::Io
-            || !matches!(common.intent, SqlCompileIntent::Query)
-        {
+            || !matches!(common.intent, SqlCompileIntent::Query);
+        if source.pushdown == novarocks_connector_types::RelationPushdown::PartitionSelection {
+            if statement
+                || input
+                    .visited
+                    .iter()
+                    .any(|v| matches!(v, Visit::Statistics(_)))
+            {
+                selected.insert(index);
+            }
+            continue;
+        }
+        if statement {
             demand.reasons.insert(Reason::Statement);
         }
         for visit in &input.visited {
@@ -266,6 +278,24 @@ pub(super) fn collect(
             if let Some(demand) = demands.get_mut(&binding) {
                 demand.reasons.insert(Reason::MaterializedView);
             }
+        }
+    }
+
+    // Use the same pre-order as the input index. A second occurrence of
+    // this binding need not feed the same optimizer choice.
+    if !selected.is_empty() {
+        let mut pending = vec![&mut analyzed.logical_plan];
+        let mut index = 0;
+        while let Some(node) = pending.pop() {
+            control.check()?;
+            if selected.contains(&index)
+                && let Kind::Scan(scan) = &mut node.kind
+            {
+                let ScanSource::Sql(source) = &mut scan.table.source;
+                source.request_selection_statistics = true;
+            }
+            index += 1;
+            pending.extend(node.children.iter_mut().rev());
         }
     }
 

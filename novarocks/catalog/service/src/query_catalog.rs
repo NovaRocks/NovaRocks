@@ -279,9 +279,9 @@ pub fn connector_table_materialization_from_metadata(
             ordinal,
         )?;
         match fact.map(|fact| fact.role()) {
-            Some(ConnectorTableColumnRole::RowLineageSystem) => {
-                row_lineage_metadata_columns.push(column)
-            }
+            Some(
+                ConnectorTableColumnRole::RowLineageSystem | ConnectorTableColumnRole::FileMetadata,
+            ) => row_lineage_metadata_columns.push(column),
             _ if matches!(
                 fact.map(|fact| fact.visibility()),
                 Some(ConnectorTableColumnVisibility::Hidden)

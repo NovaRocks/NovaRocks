@@ -36,6 +36,13 @@ impl RuntimeFilterParticipant {
     pub(crate) fn install_membership_controls(&self, controls: Arc<RpcTestControls>) {
         assert!(
             self.outbound
+                .observation
+                .test_controls
+                .set((self.execution_id, Arc::downgrade(&controls)))
+                .is_ok()
+        );
+        assert!(
+            self.outbound
                 .handoff
                 .controls
                 .set((self.execution_id, controls))

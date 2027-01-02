@@ -291,6 +291,7 @@ pub(crate) fn discover_columns(
             None
         };
         result.push(DiscoveredColumn {
+            extra_info: None,
             name: DiscoveredColumn::copy_text(&column.name, creation)?,
             data_type: projection.data_type.then_some(data_type),
             nullable: !column.not_null,

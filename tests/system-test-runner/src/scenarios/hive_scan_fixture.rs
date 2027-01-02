@@ -88,6 +88,16 @@ impl Fixture {
         let mut launch = ScenarioLaunchConfig::default();
         let mut catalogs = additional(&catalog);
         catalogs.push(catalog);
+        // Apply the script default after deriving each catalog. Some tests
+        // reuse the metastore and storage settings with an Iceberg connector.
+        for catalog in &mut catalogs {
+            if catalog.properties.get("connector.name").map(String::as_str) == Some("hive") {
+                catalog
+                    .properties
+                    .entry("hive.table-statistics-enabled".into())
+                    .or_insert_with(|| "false".into());
+            }
+        }
         install_role_local_catalogs(root, &mut launch, &catalogs)?;
         let env = &mut launch.child_environment;
         env.fe.insert("HIVE_ACCESS".into(), READERS[0].into());

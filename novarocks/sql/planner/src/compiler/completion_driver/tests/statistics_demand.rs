@@ -957,3 +957,38 @@ fn unnest_keeps_missing_rows_and_only_the_outer_limit_supplies_a_bound() {
 }
 
 mod pushdown;
+
+mod metadata_queries;
+
+#[test]
+fn partition_statistics_follow_each_rewritten_scan_instead_of_a_table_request() {
+    use crate::compiler::RelationRequest;
+    use novarocks_connector_types::RelationPushdown;
+    for (sql, count, requested) in [
+        ("select order_key from orders", 1, false),
+        (
+            "select a.order_key from orders a join orders b on a.order_key=b.order_key",
+            2,
+            true,
+        ),
+    ] {
+        let step = bind_capable(query(sql), RelationPushdown::PartitionSelection);
+        let SqlNeedBatch::ConnectorRelations(needs) = step.needs() else {
+            panic!(
+                "expected selection without table statistics: {:?}",
+                step.needs()
+            );
+        };
+        assert_eq!(needs.len(), count);
+        let mut ids = std::collections::BTreeSet::new();
+        for need in needs {
+            let RelationRequest::Base { read, .. } = &need.request else {
+                panic!("expected a selection")
+            };
+            assert!(ids.insert(need.id));
+            assert_eq!(read.binding(), binding(41));
+            assert!(read.partition_filter().is_some());
+            assert_eq!(read.requests_selection_statistics(), requested);
+        }
+    }
+}

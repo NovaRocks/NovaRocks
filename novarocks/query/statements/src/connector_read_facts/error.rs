@@ -69,8 +69,8 @@ pub enum ConnectorReadError {
     ActualExit(crate::api::StatementBackendHealthFailure),
 }
 impl ConnectorReadError {
-    /// Carry the Connector's typed admission refusal through SQL completion.
-    /// Other creator errors keep their existing compilation classification.
+    /// Preserve the original cause when a connector failure during planning
+    /// has a specific client error code.
     pub fn into_compile(self) -> novarocks_sql::compiler::SqlCompileError {
         use novarocks_sql::compiler::SqlCompileError;
         if let Self::Connector { error, .. } = &self
@@ -78,6 +78,7 @@ impl ConnectorReadError {
                 error.failure_fact().reason(),
                 novarocks_failure_types::connector_reason::PARTITION_FILTER_REQUIRED
                     | novarocks_failure_types::connector_reason::INVALID_COLUMN_PROPERTY
+                    | novarocks_failure_types::connector_reason::HIVE_CORRUPTED_COLUMN_STATISTICS
             ) || (error.kind() == novarocks_connector_types::ConnectorErrorKind::Unsupported
                 && error.source().is_none()
                 && error.public_failure_detail().is_some()))

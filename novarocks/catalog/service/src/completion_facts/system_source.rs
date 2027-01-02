@@ -503,6 +503,20 @@ impl<V: CatalogViews> StatementSystemTableSource for CoordinatorSystemTableFacts
             || self.pin(catalog)?.can_probe_discovery_name(name))
     }
 
+    fn may_inherit_column_permissions(
+        &self,
+        catalog: &str,
+        name: &str,
+    ) -> Result<bool, SystemTableError> {
+        Ok(catalog != novarocks_catalog_types::naming::DEFAULT_CATALOG
+            && self
+                .pin(catalog)?
+                .pin()
+                .binding()
+                .metadata()
+                .may_inherit_column_permissions(name))
+    }
+
     fn has_public_iceberg_views(&self, catalog: &str) -> Result<bool, SystemTableError> {
         Ok(catalog != novarocks_catalog_types::naming::DEFAULT_CATALOG
             && self
@@ -678,6 +692,7 @@ impl<V: CatalogViews> StatementSystemTableSource for CoordinatorSystemTableFacts
                         .work(1)
                         .map_err(novarocks_query::schema_creation::connector_schema_error)?;
                     columns.push(DiscoveredColumn {
+                        extra_info: None,
                         name: Arc::clone(&column.name),
                         data_type: projection.data_type.then(|| column.value_type.clone()),
                         nullable: column.value_type.nullable(),
@@ -690,6 +705,7 @@ impl<V: CatalogViews> StatementSystemTableSource for CoordinatorSystemTableFacts
                 Vec::new()
             };
             return Ok(Some(DiscoveredRelation {
+                connector_column_source: None,
                 identity: ConnectorTableIdentity {
                     catalog_name: CatalogName::try_from_canonical(catalog)
                         .expect("the built-in default catalog is a valid catalog name"),

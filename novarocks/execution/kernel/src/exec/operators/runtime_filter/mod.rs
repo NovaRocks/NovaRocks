@@ -29,6 +29,7 @@ use crate::runtime_filter::RuntimeFilterExecutionContract;
 use arrow::array::ArrayRef;
 
 mod compiled;
+pub use compiled::ScanRuntimeFilters;
 mod compiled_ordered;
 pub(crate) use compiled_ordered::{CompiledOrderedScanEvaluator, CompiledOrderedScanFactory};
 mod live_cursor;
@@ -142,6 +143,11 @@ pub(crate) struct RuntimeFilterConsumerState {
     bindings: Arc<Mutex<Vec<ConsumerBinding>>>,
 }
 
+struct PublishedSets {
+    active: Vec<(usize, Arc<execution::RuntimeFilterSnapshot>)>,
+    complete: bool,
+}
+
 struct ConsumerBinding {
     contract: execution::RuntimeFilterConsumerContract,
     state: ConsumerBindingState,
@@ -250,7 +256,7 @@ impl RuntimeFilterConsumerState {
         chunk: Chunk,
         keys: &mut K,
     ) -> ExecutionResult<(Option<Chunk>, Vec<execution::RuntimeFilterRowEffect>)> {
-        let active = self.active_snapshots()?;
+        let active = self.active_snapshots()?.active;
         if active.is_empty() {
             return Ok((Some(chunk), Vec::new()));
         }
@@ -279,10 +285,9 @@ impl RuntimeFilterConsumerState {
     /// Takes what was published since the last chunk and returns the sets this
     /// chunk passes through, in binding order. Drivers share the bindings, so
     /// one that is no longer pending is never polled again.
-    fn active_snapshots(
-        &self,
-    ) -> ExecutionResult<Vec<(usize, Arc<execution::RuntimeFilterSnapshot>)>> {
+    fn active_snapshots(&self) -> ExecutionResult<PublishedSets> {
         let mut active = Vec::new();
+        let mut complete = true;
         for (index, binding) in self.bindings().iter_mut().enumerate() {
             if let ConsumerBindingState::Pending(subscription) = &binding.state
                 && let Some(settled) = settle_complete_set(
@@ -301,10 +306,11 @@ impl RuntimeFilterConsumerState {
                 ConsumerBindingState::Active(snapshot) => {
                     active.push((index, Arc::clone(snapshot)));
                 }
-                ConsumerBindingState::Pending(_) | ConsumerBindingState::PassThrough => {}
+                ConsumerBindingState::Pending(_) => complete = false,
+                ConsumerBindingState::PassThrough => {}
             }
         }
-        Ok(active)
+        Ok(PublishedSets { active, complete })
     }
 }
 

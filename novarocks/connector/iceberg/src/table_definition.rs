@@ -137,6 +137,7 @@ pub(crate) fn discover_columns(
             creation,
         )?;
         columns.push(DiscoveredColumn {
+            extra_info: None,
             name: DiscoveredColumn::copy_text(&field.name, creation)?,
             data_type: projection.data_type.then_some(data_type),
             nullable: !field.required,

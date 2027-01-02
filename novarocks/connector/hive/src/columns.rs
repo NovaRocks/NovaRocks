@@ -2,7 +2,9 @@
 
 //! Hive file ordinals are independent of SQL-visible column positions.
 // Design: ADR-0484 (docs/adr/ADR-0484-bind-hive-discovery-to-the-installed-catalog.md)
+mod nested;
 use arrow_schema::DataType;
+pub(crate) use nested::HiveType;
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation as Creation;
 use novarocks_connector_types::{
     ConnectorError as Error, ConnectorErrorKind as Kind, PureConnectorCompileError as Compile,
@@ -15,9 +17,9 @@ use novarocks_scalar_types::{
 use std::collections::BTreeSet;
 
 pub(crate) fn invalid(reason: &str) -> Error {
-    Error::new(
+    Error::from_domain(
         Kind::CorruptData,
-        format!("HIVE_INVALID_METADATA: {reason}"),
+        novarocks_failure_types::connector_reason::HiveInvalidMetadata(reason.to_owned()),
     )
     .with_public_failure_detail()
 }
@@ -25,7 +27,7 @@ pub(crate) fn invalid(reason: &str) -> Error {
 #[derive(Debug)]
 pub(crate) struct Column {
     pub name: String,
-    pub ty: Scalar,
+    pub ty: HiveType,
     pub ordinal: usize,
     pub comment: Option<String>,
 }
@@ -167,6 +169,14 @@ pub(crate) fn columns(table: &Table, precision: &str) -> Result<Vec<Column>, Err
     bind(file, partitions, precision)
 }
 
+pub(crate) fn partition_columns(table: &Table) -> Result<Vec<Column>, Error> {
+    bind(
+        &[],
+        table.partition_keys.as_deref().unwrap_or_default(),
+        "MILLISECONDS",
+    )
+}
+
 fn bind(file: &[Field], partitions: &[Field], precision: &str) -> Result<Vec<Column>, Error> {
     let mut names = BTreeSet::new();
     let mut result = Vec::new();
@@ -187,7 +197,9 @@ fn bind(file: &[Field], partitions: &[Field], precision: &str) -> Result<Vec<Col
                 .hive_type
                 .as_deref()
                 .ok_or_else(|| invalid("Missing Hive column type"))?;
-            let Some(ty) = Scalar::parse(ty, precision)? else {
+            let Some(ty) = HiveType::parse(ty, precision)?
+                .filter(|t| !partition || matches!(t, HiveType::Scalar(_)))
+            else {
                 if partition {
                     return Err(Error::new(
                         Kind::Unsupported,
@@ -213,7 +225,7 @@ impl Column {
         &self,
         creation: &mut Creation<'_>,
     ) -> Result<(DataType, FunctionValueType), Compile<Error>> {
-        typed(self.ty.kind()?, creation)
+        self.ty.typed(creation)
     }
 }
 
@@ -227,20 +239,6 @@ pub(crate) fn layout(kind: &ValueKind) -> Result<DataType, Error> {
             .ok_or_else(invalid_type)?,
     };
     Ok(ty)
-}
-
-pub(crate) fn typed(
-    kind: ValueKind,
-    creation: &mut Creation<'_>,
-) -> Result<(DataType, FunctionValueType), Compile<Error>> {
-    let invalid_type = || invalid("Invalid Hive value layout");
-    let ty = layout(&kind)?;
-    creation.request(ValueTypeRef::storage_allocation_layout().map_err(|_| invalid_type())?)?;
-    let value =
-        ValueTypeRef::try_new(kind, true, creation.storage()).map_err(|_| invalid_type())?;
-    let layout = ValueLayout::try_new(&ty, creation.storage()).map_err(|_| invalid_type())?;
-    let binding = FunctionValueType::try_from_value(value, layout).map_err(|_| invalid_type())?;
-    Ok((ty, binding))
 }
 
 #[cfg(test)]

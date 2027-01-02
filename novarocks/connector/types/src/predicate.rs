@@ -957,16 +957,29 @@ impl<C: Ord + Clone + Debug> TupleDomain<C> {
 pub type PartitionPredicate =
     dyn Fn(&BTreeMap<String, Option<ConnectorValue>>) -> Result<bool, ConnectorError> + Send + Sync;
 
+/// A coordinator-side predicate for facts available only while enumerating
+/// splits. It owns no planning controls. The caller supplies the deadline
+/// and cancellation view of the current enumeration, including retries.
+pub type SplitPredicate = dyn Fn(
+        &BTreeMap<String, Option<ConnectorValue>>,
+        std::time::Instant,
+        Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<bool, ConnectorError>
+    + Send
+    + Sync;
+
 #[derive(Clone)]
 pub struct PartitionFilter {
     pub summary: TupleDomain<String>,
     pub predicate: Option<Arc<PartitionPredicate>>,
+    pub split_predicate: Option<Arc<SplitPredicate>>,
 }
 
 impl Debug for PartitionFilter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PartitionFilter")
             .field("has_predicate", &self.predicate.is_some())
+            .field("has_split_predicate", &self.split_predicate.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -975,6 +988,11 @@ impl PartialEq for PartitionFilter {
     fn eq(&self, other: &Self) -> bool {
         self.summary == other.summary
             && match (&self.predicate, &other.predicate) {
+                (None, None) => true,
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                _ => false,
+            }
+            && match (&self.split_predicate, &other.split_predicate) {
                 (None, None) => true,
                 (Some(left), Some(right)) => Arc::ptr_eq(left, right),
                 _ => false,

@@ -22,7 +22,7 @@ rand.workspace = true
 rustls = { workspace = true, features = ["tls12", "ring"] }
 tokio-rustls.workspace = true
 url.workspace = true
-thrift = "=0.25.0"
+thrift.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
 x509-parser.workspace = true

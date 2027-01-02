@@ -29,9 +29,8 @@
 //! Key exported interfaces:
 //! - Types: `ConnectorScanSource`, `ConnectorScanOp`.
 //!
-//! Current limitations:
-//! - The provider receives the descriptor's complete, unconstrained filter.
-//!   Runtime filters apply to rows in the compiled scan source.
+//! Once a driver claims its stream, the provider can also consult the
+//! completed sets of that very scan. Row evaluation remains in Execution.
 //!
 //! Connector neutrality: this file holds protocol-validated carriers and trait
 //! objects only. It never matches a connector variant and never downcasts, so it
@@ -58,6 +57,7 @@ use novarocks_execution::exec::node::scan::{ScanOp, ScanSource, ScanStreamSource
 use novarocks_local_program::SlotId;
 use novarocks_resource_api::stop::StopSource;
 
+mod dynamic_filter;
 mod stream;
 
 pub use stream::TaskScanCapacity;

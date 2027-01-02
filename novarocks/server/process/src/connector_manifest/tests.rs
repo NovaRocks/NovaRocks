@@ -220,17 +220,23 @@ fn sealed_fe_catalog_registry_keeps_connector_properties_separate() {
     .unwrap();
     let reference = &hive_inventory["sessions"]["timestamp_precision"];
     for (catalog, default) in [("warehouse", "MILLISECONDS"), ("precise", "NANOSECONDS")] {
-        let config = novarocks_hive::properties::Config::parse(
-            &std::collections::BTreeMap::from([
-                (
-                    "hive.metastore.uri".into(),
-                    "thrift://localhost:9083".into(),
-                ),
-                ("hive.timestamp-precision".into(), default.into()),
-            ]),
-            true,
-        )
-        .unwrap();
+        let mut settings = std::collections::BTreeMap::from([
+            (
+                "hive.metastore.uri".into(),
+                "thrift://localhost:9083".into(),
+            ),
+            ("hive.timestamp-precision".into(), default.into()),
+        ]);
+        settings.insert("hive.ignore-absent-partitions".into(), "true".into());
+        let wait = if catalog == "precise" {
+            settings.insert("hive.dynamic-filtering.wait-timeout".into(), "135ms".into());
+            "135.00ms"
+        } else {
+            hive_inventory["sessions"]["dynamic_filtering_wait_timeout"]["default"]
+                .as_str()
+                .unwrap()
+        };
+        let config = novarocks_hive::properties::Config::parse(&settings, true).unwrap();
         let hive = registry
             .bind_catalog_with_defaults(
                 catalog,
@@ -238,7 +244,71 @@ fn sealed_fe_catalog_registry_keeps_connector_properties_separate() {
                 &config.session_defaults(),
             )
             .unwrap();
-        assert_eq!(hive.declarations().count(), 10);
+        assert_eq!(hive.declarations().count(), 21);
+        for (key, expected) in [
+            ("statistics_enabled", SessionPropertyValue::Boolean(true)),
+            (
+                "partition_statistics_sample_size",
+                SessionPropertyValue::Integer(100),
+            ),
+            (
+                "ignore_corrupted_statistics",
+                SessionPropertyValue::Boolean(false),
+            ),
+        ] {
+            assert_eq!(hive.lookup(key).unwrap().default_value(), Some(&expected));
+        }
+        assert_eq!(
+            hive.lookup("ignore_absent_partitions")
+                .unwrap()
+                .default_value(),
+            Some(&SessionPropertyValue::Boolean(true))
+        );
+        assert_eq!(
+            hive.lookup("parquet_ignore_statistics")
+                .unwrap()
+                .default_value(),
+            Some(&SessionPropertyValue::Boolean(false))
+        );
+        for (key, raw, valid) in [
+            ("partition_statistics_sample_size", "0", false),
+            ("partition_statistics_sample_size", "1", true),
+            ("parquet_max_read_block_row_count", "127", false),
+            ("parquet_max_read_block_row_count", "128", true),
+            ("parquet_max_read_block_row_count", "65536", true),
+            ("parquet_max_read_block_row_count", "65537", false),
+            ("parquet_max_read_block_size", "0B", true),
+            ("parquet_small_file_threshold", "15MB", true),
+            ("parquet_small_file_threshold", "16MB", false),
+            ("parquet_vectorized_decoding_enabled", "true", false),
+            ("parquet_vectorized_decoding_enabled", "false", false),
+        ] {
+            assert_eq!(
+                hive.prepare_header(catalog, key, raw).is_ok(),
+                valid,
+                "{key}={raw}"
+            );
+        }
+        let key = "dynamic_filtering_wait_timeout";
+        assert_eq!(
+            hive.lookup(key).unwrap().default_value(),
+            Some(&SessionPropertyValue::Varchar(wait.into()))
+        );
+        for value in [
+            "0s", "500us", "1ms", "1s", "1m", "1h", "1d", "-1s", "1", "nonsense",
+        ] {
+            assert_eq!(
+                hive_inventory["sessions"][key]["samples"][value],
+                hive.prepare_header(catalog, key, value).is_ok(),
+                "{value}"
+            );
+        }
+        let projection = hive.lookup("projection_pushdown_enabled").unwrap();
+        assert!(!projection.hidden());
+        assert_eq!(
+            hive_inventory["sessions"]["projection_pushdown_enabled"]["description"],
+            projection.description()
+        );
         let names = hive.lookup("parquet_use_column_names").unwrap();
         assert!(!names.hidden());
         assert_eq!(
@@ -257,8 +327,18 @@ fn sealed_fe_catalog_registry_keeps_connector_properties_separate() {
         }
         let schemas = "query_partition_filter_required_schemas";
         for name in [
+            key,
             "max_split_size",
             "parquet_max_split_size",
+            "statistics_enabled",
+            "ignore_corrupted_statistics",
+            "partition_statistics_sample_size",
+            "parquet_ignore_statistics",
+            "parquet_use_bloom_filter",
+            "parquet_use_column_index",
+            "parquet_max_read_block_row_count",
+            "parquet_max_read_block_size",
+            "parquet_small_file_threshold",
             "size_based_split_weights_enabled",
             "minimum_assigned_split_weight",
             "ignore_absent_partitions",
@@ -316,8 +396,8 @@ fn sealed_fe_catalog_registry_keeps_connector_properties_separate() {
                 .is_err()
         );
         assert!(
-            hive.prepare_header(catalog, "parquet_use_column_index", "true")
-                .is_err()
+            hive.prepare_header(catalog, "parquet_use_column_index", "false")
+                .is_ok()
         );
     }
     let paimon = registry

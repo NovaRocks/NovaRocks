@@ -3,7 +3,7 @@
 //! A leaf has two independently selected conversions. A conversion may
 //! produce NULL without consuming another value from the dense stream.
 mod coercion;
-mod numeric;
+pub(super) mod numeric;
 mod physical;
 #[cfg(test)]
 mod tests;
@@ -44,6 +44,34 @@ pub(super) struct Leaf {
 }
 
 impl Leaf {
+    /// Only a value-preserving read can compare the logical domain with
+    /// physical statistics. The storage reader also checks the annotation,
+    /// signedness and writer order of each endpoint before using it.
+    pub(super) fn carries_domain(&self, ty: novarocks_connector_types::ConnectorValueType) -> bool {
+        use Scalar::*;
+        use novarocks_connector_types::ConnectorValueType as T;
+        matches!(
+            (self.file, self.read, self.target, ty),
+            (Physical::Boolean, Boolean, Boolean, T::Boolean)
+                | (Physical::Integer, Tinyint, Tinyint, T::TinyInt)
+                | (Physical::Integer, Tinyint | Smallint, Smallint, T::SmallInt)
+                | (
+                    Physical::Integer,
+                    Tinyint | Smallint | Integer,
+                    Integer,
+                    T::Integer
+                )
+                | (
+                    Physical::Integer,
+                    Tinyint | Smallint | Integer | Bigint,
+                    Bigint,
+                    T::BigInt
+                )
+                | (Physical::Date, Date, Date, T::Date)
+                | (Physical::Bytes, String, String, T::Varchar)
+        )
+    }
+
     pub(super) fn bind(
         field: &ColumnDescriptor,
         read: Scalar,
@@ -61,22 +89,34 @@ impl Leaf {
         &self,
         column: &ParquetLeafColumn,
         rows: usize,
+        minimum: i16,
         zone: Zone,
     ) -> Result<ArrayRef, Error> {
         let mut index = 0;
-        let values = (0..rows).map(|row| {
-            if self.definition > 0 && column.definitions[row] < self.definition {
-                return Ok(None);
-            }
-            let value = self.file.decode(&column.values, index, self.read, zone)?;
-            index += 1;
-            if self.read == self.target {
-                Ok(Some(value))
-            } else {
-                coercion::convert(value, self.target)
-            }
-        });
-        build(self.target, rows, values)
+        let count = if self.definition == 0 {
+            rows
+        } else {
+            column.definitions.len()
+        };
+        let values = (0..count)
+            .filter(|&row| minimum == 0 || column.definitions[row] >= minimum)
+            .map(|row| {
+                if self.definition > 0 && column.definitions[row] < self.definition {
+                    return Ok(None);
+                }
+                let value = self.file.decode(&column.values, index, self.read, zone)?;
+                index += 1;
+                if self.read == self.target {
+                    Ok(Some(value))
+                } else {
+                    coercion::convert(value, self.target)
+                }
+            });
+        let array = build(self.target, rows, values)?;
+        if array.len() != rows {
+            return Err(bad("Invalid Parquet leaf position count"));
+        }
+        Ok(array)
     }
 }
 

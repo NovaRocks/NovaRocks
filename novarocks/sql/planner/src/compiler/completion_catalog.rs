@@ -2001,6 +2001,44 @@ impl FactBackedCatalog {
         }
     }
 
+    // Deferred quoted references were collected under the full authored
+    // name. An ordinary identifier cannot contain '$'. Only a captured
+    // connector metadata binding (or its missing result) can answer here.
+    fn deferred_table_entry(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+        subject: Option<&super::CheckSubject>,
+    ) -> Option<&CatalogEntry> {
+        if !table.contains('$') {
+            return None;
+        }
+        let identity = TableIdentity::new(
+            catalog.or(self.current_catalog.as_deref())?,
+            database,
+            table,
+        );
+        let mut key = CatalogFactKey::new(
+            identity,
+            CatalogLookupTarget::Table {
+                mode: self.lookup_mode,
+            },
+        );
+        key.subject = self.lookup_subject(subject);
+        key.definition_context = subject.is_some() || !self.root_local_view_shadow;
+        key.local_view_shadow = !key.definition_context && catalog.is_none();
+        let entry = self.entries.get(&key)?;
+        match entry {
+            CatalogEntry::Resolved(resolved) => {
+                let ScanSource::Sql(source) = &resolved.planner.source;
+                source.connector_column_source.as_ref().map(|_| entry)
+            }
+            CatalogEntry::Missing { .. } => Some(entry),
+            _ => None,
+        }
+    }
+
     fn entry_selected_in_context(
         &self,
         catalog: Option<&str>,
@@ -2010,6 +2048,16 @@ impl FactBackedCatalog {
         selection: Option<&PeriodKey>,
         definition_subject: Option<&super::CheckSubject>,
     ) -> Result<&CatalogEntry, String> {
+        if selection.is_none()
+            && target
+                == (CatalogLookupTarget::Table {
+                    mode: self.lookup_mode,
+                })
+            && let Some(entry) =
+                self.deferred_table_entry(catalog, database, table, definition_subject)
+        {
+            return Ok(entry);
+        }
         let parts = match catalog {
             Some(catalog) => vec![catalog.to_string(), database.to_string(), table.to_string()],
             None => vec![database.to_string(), table.to_string()],
@@ -2151,6 +2199,12 @@ impl FactBackedCatalog {
         }
         novarocks_catalog_types::naming::normalize_namespace(database)
             .map_err(crate::analyze_error::AnalyzeError::unsupported_expression_without_span)?;
+        if self
+            .deferred_table_entry(catalog, database, view, definition_subject)
+            .is_some()
+        {
+            return Ok(None);
+        }
         normalize_identifier(view)
             .map_err(crate::analyze_error::AnalyzeError::unsupported_expression_without_span)?;
         let entry = self

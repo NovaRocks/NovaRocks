@@ -33,6 +33,7 @@ use crate::optimizer::statistics::{
     CostEstimate, DEFAULT_CPU_COST_WEIGHT, DEFAULT_MEMORY_COST_WEIGHT, DEFAULT_NETWORK_COST_WEIGHT,
     KnownCosts, MAX_FINITE_COST, Statistics, TableStatistics, finite_non_negative_dimension,
 };
+use crate::optimizer::stats::selection;
 use crate::optimizer::stats_input::OptimizerStatsInput;
 
 /// Fixed startup cost for distribution/exchange operators and enforcers.
@@ -452,6 +453,13 @@ fn scan_input_cost_size(scan: &ScanOp, input: &CostInput<'_>) -> f64 {
     if let Some(bytes) = scan_file_bytes(scan, input) {
         return finite_non_negative_cost(bytes as f64);
     }
+    if let Some((estimate, _)) = input
+        .stats_input
+        .and_then(|stats| selection::input(scan, stats))
+        && estimate.rows.is_some()
+    {
+        return scan_cost_size(scan, &selection::base(scan, estimate));
+    }
     let Some(table_stats) = scan_bound_table_statistics(scan, input.stats_input) else {
         return scan_cost_size(scan, input.own_stats);
     };
@@ -467,6 +475,12 @@ fn scan_input_cost_size(scan: &ScanOp, input: &CostInput<'_>) -> f64 {
 }
 
 fn scan_input_row_count(scan: &ScanOp, input: &CostInput<'_>) -> f64 {
+    if let Some(rows) = input
+        .stats_input
+        .and_then(|stats| selection::input(scan, stats)?.0.rows)
+    {
+        return rows.get().max(1.);
+    }
     scan_bound_table_statistics(scan, input.stats_input)
         .map(|stats| table_scan_row_count(&stats))
         .unwrap_or_else(|| cost_row_count(input.own_stats))

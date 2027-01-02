@@ -305,7 +305,7 @@ async fn denied_statement_never_reaches_the_connector_or_the_mutation_owner() {
                 "CREATE BRANCH dev IN TABLE lake.db.t",
                 "DROP BRANCH dev IN TABLE lake.db.t",
                 "DROP VIEW IF EXISTS lake.db.v",
-                "SHOW CREATE TABLE lake.db.t",
+                "SHOW CREATE VIEW lake.db.t",
             ] {
                 let count = policy.calls().len();
                 let session = service

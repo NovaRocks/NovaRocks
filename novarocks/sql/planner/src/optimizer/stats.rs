@@ -24,6 +24,7 @@
 // Design: ADR-0385 (docs/adr/ADR-0385-estimate-filters-from-their-original-input.md)
 mod filter;
 mod join;
+pub(super) mod selection;
 mod subset;
 
 pub(crate) use join::{JoinInput, estimate_join};
@@ -2034,7 +2035,10 @@ pub(crate) fn derive_scan(
         .as_ref()
         .and_then(|s| s.rows)
         .or_else(|| source.estimate.as_ref()?.rows);
-    let mut stats = if let Some(rows) = hint {
+    let selected = selection::input(scan, stats_input);
+    let mut stats = if let Some((estimate, _)) = selected {
+        selection::base(scan, estimate)
+    } else if let Some(rows) = hint {
         let column_statistics = scan
             .columns
             .iter()
@@ -2142,6 +2146,17 @@ pub(crate) fn derive_scan(
         }
     }
     stats.row_layout = scan.output_columns()?.iter().map(|c| c.column_id).collect();
+    if let Some((_, selection)) = selected
+        && !selection.applied.is_empty()
+    {
+        let residuals = scan
+            .predicates
+            .iter()
+            .copied()
+            .filter(|p| !selection.applied.contains(p))
+            .collect::<Vec<_>>();
+        return filter_statistics(scalars, stats, &residuals, work);
+    }
     filter_statistics(scalars, stats, &scan.predicates, work)
 }
 

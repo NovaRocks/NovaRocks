@@ -52,7 +52,9 @@ fn supports_connector_scan_comparison(ty: &novarocks_physical_plan::ValueType) -
                     | TemporalType::TimestampWithTimeZone(_)
             );
         }
-        ValueKind::BoundedCharacter(_) => return false,
+        // VARCHAR width constrains stored values, not their comparison.
+        // CHAR padding is not represented by the connector string domain.
+        ValueKind::BoundedCharacter(_) if !is_varchar(ty) => return false,
         _ => {}
     }
     ty.logical_type() == ValueLogicalType::Physical

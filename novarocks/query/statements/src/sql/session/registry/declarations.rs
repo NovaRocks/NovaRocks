@@ -364,6 +364,16 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
+        "optimize_metadata_queries",
+        Boolean,
+        Some(V::Boolean(baseline.optimize_metadata_queries)),
+        "Enable optimization for metadata queries",
+        Any,
+        |state, value| {
+            state.optimizer_settings.optimize_metadata_queries = Some(*value);
+        }
+    );
+    declaration!(
         "optimize_top_n_ranking",
         Boolean,
         Some(V::Boolean(baseline.optimize_top_n_ranking)),
@@ -608,6 +618,10 @@ pub(super) fn system_declarations(
             "skip_redundant_sort" => {
                 property.default_visibility = baseline.skip_redundant_sort_visibility;
                 property.default_source = Source::Deployment("optimizer.skip-redundant-sort");
+            }
+            "optimize_metadata_queries" => {
+                property.default_visibility = baseline.optimize_metadata_queries_visibility;
+                property.default_source = Source::Deployment("optimizer.optimize-metadata-queries");
             }
             "optimize_top_n_ranking" => {
                 property.default_visibility = baseline.optimize_top_n_ranking_visibility;

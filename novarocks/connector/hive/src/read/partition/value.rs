@@ -41,7 +41,7 @@ fn date(text: &str) -> Option<i32> {
 
 // The metastore decimal suffix and exponent are accepted, but losing
 // nonzero digits while changing the scale is a partition error.
-fn exact_decimal(raw: &str, p: u8, s: u8) -> Option<i128> {
+pub(in crate::read) fn exact_decimal(raw: &str, p: u8, s: u8) -> Option<i128> {
     let raw = raw.strip_suffix("BD").unwrap_or(raw);
     let (base, exponent) = match raw.split_once(['E', 'e']) {
         None => (raw, 0),

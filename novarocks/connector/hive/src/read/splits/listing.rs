@@ -2,6 +2,7 @@
 
 //! Interpret a listing relative to one location. A zero-length target must
 //! remain visible until the manifest has checked its existence.
+use super::cache::Lookup;
 use super::*;
 use crate::properties::GlacierFilter;
 use novarocks_fs::S3Archive;
@@ -42,22 +43,58 @@ pub(super) struct Status {
     pub(super) modified_ms: i64,
 }
 
-pub(super) fn files<'a>(
+pub(super) struct Files<'a> {
+    pub(super) cached: bool,
+    pub(super) entries: BoxStream<'a, Result<Status, Error>>,
+}
+
+pub(super) async fn files<'a>(
     listing: &'a Listing,
     request: &'a ConnectorRequestContext,
+    table: &'a SchemaTableName,
     directory: &'a str,
     recursive: bool,
     ignore_absent: bool,
-    stop: &'a FileCancellation,
-) -> BoxStream<'a, Result<Status, Error>> {
-    Box::pin(async_stream::try_stream! {
-        let root = prefix(directory);
-        let mut entries = listing.storage.list(request, directory, recursive, stop).await?;
+    mut scan: DirectoryScan<'a>,
+) -> Result<Files<'a>, Error> {
+    let stop = scan.stop;
+    // RoleStorage resolves the exact prefix for this request. Its object
+    // stream sends the first LIST only when polled, which a hit never does.
+    let mut remote = listing
+        .storage
+        .list(request, directory, recursive, stop)
+        .await?;
+    stop.check()?;
+    let root = prefix(directory);
+    let mut lookup = listing.file_cache.lookup(request, table, &root, recursive);
+    let cached = matches!(lookup, Lookup::Hit(_));
+    let entries = Box::pin(async_stream::try_stream! {
+        let mut cursor = 0;
         let mut found = false;
-        while let Some(entry) = entries.next().await {
-            stop.check()?;
-            let (path, size, is_dir, modified, archive) = entry?.into_parts();
-            if is_dir || !listing.settings.glacier.allows(archive) || !visible(&root, &path, recursive) {
+        loop {
+            // Dropping a partially enumerated directory must not publish
+            // its prefix to the shared cache, even on an all-hidden page.
+            if !scan.allows()? {
+                return;
+            }
+            let entry = match &mut lookup {
+                Lookup::Hit(data) => {
+                    let Some(entry) = data.files.get(cursor) else { break };
+                    cursor += 1;
+                    entry.clone()
+                }
+                Lookup::Miss(load) => {
+                    let Some(entry) = remote.next().await else { break };
+                    let entry = entry?;
+                    if entry.is_dir() || !listing.settings.glacier.allows(entry.archive()) {
+                        continue;
+                    }
+                    load.push(&entry);
+                    entry
+                }
+            };
+            let (path, size, _, modified, _) = entry.into_parts();
+            if !visible(&root, &path, recursive) {
                 continue;
             }
             found = true;
@@ -66,11 +103,23 @@ pub(super) fn files<'a>(
             })?;
             yield Status { path, size, modified_ms };
         }
+        if !scan.allows()? {
+            return;
+        }
         if !found && !ignore_absent
+            && !matches!(&lookup, Lookup::Hit(data) if data.checked_absence)
             && listing.storage.directory_exists(request, directory, stop).await? == Some(false)
         {
             Err(Error::new(Kind::NotFound, "HIVE_FILE_NOT_FOUND: Partition location does not exist")
                 .with_public_failure_detail())?;
         }
-    })
+        stop.check()?;
+        if let Lookup::Miss(load) = lookup {
+            load.finish(!ignore_absent);
+        }
+    });
+    Ok(Files { cached, entries })
 }
+
+#[cfg(test)]
+mod tests;
