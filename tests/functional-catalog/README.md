@@ -133,6 +133,7 @@ Group formation, aggregate evaluation, and partial-state merging
 - `sql-case:aggregate/group_by_auto`
 - `sql-case:aggregate/group_concat_persisted_semantics`
 - `sql-case:aggregate/grouping_sets_original_aggregate_input`
+- `sql-case:aggregate/having_and_ungrouped_columns`
 - `sql-case:aggregate/ordered_aggregate_topn`
 - `sql-case:aggregate/pattern_aggregation`
 - `sql-case:aggregate/pivot`
@@ -1718,6 +1719,10 @@ Aggregate rewrites, stage splitting, and placement in optimized plans
 - `sql-case:optimizer/split_aggregate_scalar`
 - `sql-case:optimizer/union_distinct_to_aggregate_dist`
 
+**SQL secondary**
+
+- `sql-case:aggregate/having_and_ungrouped_columns`
+
 ### `optimizer.column-pruning`
 
 Column demand and output layout through optimized relational plans
@@ -2691,6 +2696,7 @@ Subquery evaluation, cardinality checks, and correlated results
 
 **SQL secondary**
 
+- `sql-case:aggregate/having_and_ungrouped_columns`
 - `sql-case:complex-type/row_projection`
 
 **System primary**
@@ -3020,6 +3026,7 @@ Window partitions, frames, offsets, and ranking results
 
 - `sql-case:aggregate/agg_test_count_if`
 - `sql-case:aggregate/agg_test_min_max_n`
+- `sql-case:aggregate/having_and_ungrouped_columns`
 - `sql-case:complex-type/complex_any_value`
 
 **System primary**
