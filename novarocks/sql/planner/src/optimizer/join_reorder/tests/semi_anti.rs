@@ -578,7 +578,9 @@ fn query_memo(sql: &str, enabled: bool) -> (Memo, GroupId) {
             },
         );
     }
-    let functions = installation![Value, Aggregate, Numeric, Text, Temporal, Conversion];
+    let functions = installation![
+        Value, Aggregate, Numeric, Text, Temporal, Conversion, Window
+    ];
     let control = crate::compiler::SqlCompileControl::unbounded();
     let query =
         novarocks_sql_parser::parser::parse_query(sql.trim().trim_end_matches(';')).unwrap();

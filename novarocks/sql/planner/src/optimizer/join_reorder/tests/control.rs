@@ -71,6 +71,10 @@ fn stop_requests_keep_their_kind_at_every_checkpoint() {
         .unwrap();
     let mut tests = ScalarArena::new();
     let mixed = semi_anti::two_tests(&mut tests, JoinKind::LeftSemi, JoinKind::LeftAnti);
+    // Include both ordinary splits and alternative last matches in the
+    // interrupted pass, including splits with matches below an inner join.
+    let key = equal(&mut tests, 101, 401);
+    let mixed = join(&mut tests, mixed, scan(&[401]), &[key]);
     for query in [(arena, plan), (view_arena, view), (tests, mixed)] {
         let (result, calls, _) = run(&query, usize::MAX, CompileControlError::Cancelled);
         result.unwrap();

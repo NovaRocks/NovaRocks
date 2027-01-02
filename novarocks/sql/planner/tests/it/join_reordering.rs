@@ -42,7 +42,7 @@ fn planned_with_rules(
     disabled: &[&str],
 ) -> Joins {
     let compiled = try_sql_source_with_optimizer_in(
-        installed![Numeric, Value, Aggregate],
+        installed![Numeric, Value, Aggregate, Window],
         sql,
         &[Field::new("x", DataType::Int64, false)],
         Default::default(),
