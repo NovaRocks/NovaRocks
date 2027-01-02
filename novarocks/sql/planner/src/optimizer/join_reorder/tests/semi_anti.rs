@@ -17,7 +17,7 @@
 //! The position of each match input and the prerequisites of its ON
 //! condition are visible only while building the join region.
 
-use super::super::region::{Region, find_regions_with_matches};
+use super::super::region::{Region, find_regions};
 use super::*;
 
 pub(super) fn matching(
@@ -52,8 +52,7 @@ pub(super) fn discover(
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate).unwrap();
     let kinds = [PartitionKind::Crossing, PartitionKind::AsWritten];
     let regions =
-        find_regions_with_matches(&mut memo, root, max_joins, &kinds, true, control, &mut work)
-            .unwrap();
+        find_regions(&mut memo, root, max_joins, &kinds, true, control, &mut work).unwrap();
     (memo, root, regions)
 }
 
@@ -236,5 +235,208 @@ fn only_plain_deterministic_left_matches_join_the_region() {
         assert!(!regions.contains_key(&root), "{kind:?}");
         let child = memo.groups[root].logical_exprs[0].children[0];
         assert!(regions.contains_key(&child));
+    }
+}
+
+/// Use the original scan ids as bits (A=1, B=2, C=4, D=8). Neither
+/// connectivity nor eligibility comes from the production enumerator.
+#[test]
+fn a_multi_input_match_needs_both_operands_and_cannot_connect_them() {
+    for bridge in [false, true] {
+        let mut arena = ScalarArena::new();
+        let ad = equal(&mut arena, 101, 401);
+        let bd = equal(&mut arena, 201, if bridge { 402 } else { 401 });
+        let first = join(&mut arena, scan(&[101, 102]), scan(&[401, 402]), &[ad]);
+        let input = join(&mut arena, first, scan(&[201, 202]), &[bd]);
+        let on = [equal(&mut arena, 102, 301), equal(&mut arena, 202, 302)];
+        let plan = matching(
+            &mut arena,
+            JoinKind::LeftSemi,
+            input,
+            scan(&[301, 302]),
+            &on,
+        );
+        let plan = select_join(plan, &[101, 202, 401, 101]);
+        let (mut memo, root) = memo_of(arena, &plan);
+        known_rows(&mut memo, 100.);
+        let before = memo.groups.len();
+        let reports = reorder(&mut memo, root, 8);
+        let mut expected = BTreeSet::from([(1, 8), (2, 8), (1, 10), (2, 9), (4, 11)]);
+        if !bridge {
+            expected.extend([(1, 2), (3, 8), (3, 4), (7, 8)]);
+        }
+        assert_eq!(
+            only(reports.last().unwrap()).outcome,
+            RegionOutcome::Enumerated {
+                subsets: if bridge { 4 } else { 6 },
+                splits: expected.len(),
+            }
+        );
+        assert_eq!(reachable_splits(&memo, root), expected);
+        assert_eq!(
+            props(&memo, root).row_layout,
+            [id(101), id(202), id(401), id(101)]
+        );
+        for g in before..memo.groups.len() {
+            let ids = &props(&memo, g).row_layout;
+            assert!(!ids.contains(&id(301)) && !ids.contains(&id(302)));
+            match members(&memo, g) {
+                3 | 11 => assert!(ids.contains(&id(102)) && ids.contains(&id(202))),
+                7 => assert!(!ids.contains(&id(102))),
+                _ => {}
+            }
+        }
+    }
+}
+
+pub(super) fn two_tests(arena: &mut ScalarArena, first: JoinKind, second: JoinKind) -> OptExpr {
+    let ab = equal(arena, 101, 201);
+    let ac = equal(arena, 101, 301);
+    let left = matching(arena, first, scan(&[101]), scan(&[201]), &[ab]);
+    matching(arena, second, left, scan(&[301]), &[ac])
+}
+
+#[test]
+fn each_test_can_be_last_and_only_inner_joins_commute() {
+    use crate::optimizer::{cascades_rules, explore, options::OptimizerOptions};
+    use JoinKind::{LeftAnti, LeftSemi};
+    for first in [LeftSemi, LeftAnti] {
+        for second in [LeftSemi, LeftAnti] {
+            let mut arena = ScalarArena::new();
+            let plan = two_tests(&mut arena, first, second);
+            let (mut memo, root) = memo_of(arena, &plan);
+            known_rows(&mut memo, 100.);
+            let reports = reorder(&mut memo, root, 8);
+            assert_eq!(
+                only(reports.last().unwrap()).outcome,
+                RegionOutcome::Enumerated {
+                    subsets: 3,
+                    splits: 4
+                }
+            );
+            explore(
+                &mut memo,
+                &cascades_rules::all_transformation_rules(),
+                &OptimizerOptions::default_settings(),
+                test_optimizer_control(),
+                &RuleRecorder::default(),
+            )
+            .unwrap();
+            let mut rights = BTreeSet::new();
+            for expr in joins_of(&memo, root) {
+                let Operator::LogicalJoin(op) = &expr.op else {
+                    unreachable!()
+                };
+                let right = members(&memo, expr.children[1]);
+                assert_eq!(op.join_type, if right == 2 { first } else { second });
+                assert_eq!(members(&memo, expr.children[0]), 7 ^ right);
+                rights.insert(right);
+            }
+            assert_eq!(rights, BTreeSet::from([2, 4]));
+            assert_eq!(props(&memo, root).row_layout, [id(101)]);
+        }
+    }
+}
+
+#[test]
+fn an_inner_split_can_use_two_independently_filtered_children() {
+    let mut arena = ScalarArena::new();
+    let [ac, bd, ab] = [(101, 301), (201, 401), (101, 201)].map(|(l, r)| equal(&mut arena, l, r));
+    let a = matching(
+        &mut arena,
+        JoinKind::LeftSemi,
+        scan(&[101]),
+        scan(&[301]),
+        &[ac],
+    );
+    let b = matching(
+        &mut arena,
+        JoinKind::LeftAnti,
+        scan(&[201]),
+        scan(&[401]),
+        &[bd],
+    );
+    let plan = select_join(join(&mut arena, a, b, &[ab]), &[]);
+    let (mut memo, root) = memo_of(arena, &plan);
+    known_rows(&mut memo, 100.);
+    reorder(&mut memo, root, 8);
+    let steps: BTreeSet<_> = joins_of(&memo, root)
+        .iter()
+        .map(|expr| {
+            (
+                members(&memo, expr.children[0]),
+                members(&memo, expr.children[1]),
+            )
+        })
+        .collect();
+    assert_eq!(steps, BTreeSet::from([(5, 10), (11, 4), (7, 8)]));
+    assert!(props(&memo, root).row_layout.is_empty());
+    assert!(props(&memo, root).column_statistics.is_empty());
+}
+
+/// Exercise implementation and cost search after the private Memo pass.
+/// Each input has one equally wide key. Changing its coverage changes the
+/// cheapest first operation even though the set of legal splits is identical.
+fn first_pair(mut memo: Memo, root: GroupId, b: f64, c: f64) -> u64 {
+    use crate::optimizer::{
+        cascades_rules, explore, implement, options::OptimizerOptions,
+        property::PhysicalPropertySet, search::SearchContext,
+    };
+    with_facts(
+        &mut memo,
+        &[
+            (100_000., &[(101, Some(100_000.))]),
+            (b, &[(201, Some(b))]),
+            (c, &[(301, Some(c))]),
+        ],
+    );
+    let control = test_optimizer_control();
+    let options = OptimizerOptions::default_settings();
+    let recorder = RuleRecorder::default();
+    reorder(&mut memo, root, 8);
+    let rows = props(&memo, root).row_count;
+    explore(
+        &mut memo,
+        &cascades_rules::all_transformation_rules(),
+        &options,
+        control,
+        &recorder,
+    )
+    .unwrap();
+    implement(
+        &mut memo,
+        &cascades_rules::all_implementation_rules(),
+        &options,
+        control,
+        &recorder,
+    )
+    .unwrap();
+    stats::derive_group_statistics(&mut memo, &no_statistics(), control).unwrap();
+    assert_eq!(props(&memo, root).row_count, rows);
+    let mut ctx = SearchContext::new(no_statistics(), options.cost_options, control);
+    let required = PhysicalPropertySet::any();
+    ctx.optimize_group(&memo, root, &required).unwrap();
+    let winner = &ctx.winners[&(root, required)];
+    let join = &memo.groups[root].physical_exprs[winner.expr_index];
+    join.children
+        .iter()
+        .map(|&child| members(&memo, child))
+        .find(|set| set.count_ones() == 2)
+        .unwrap()
+}
+
+#[test]
+fn the_cost_search_can_prefer_either_first_operation() {
+    for first in [JoinKind::Inner, JoinKind::LeftAnti] {
+        for (b, c, expected) in [(100_000., 10., 5), (10., 100_000., 3)] {
+            let mut arena = ScalarArena::new();
+            let plan = two_tests(&mut arena, first, JoinKind::LeftSemi);
+            let (memo, root) = memo_of(arena, &plan);
+            assert_eq!(
+                first_pair(memo, root, b, c),
+                expected,
+                "{first:?}, B={b}, C={c}"
+            );
+        }
     }
 }

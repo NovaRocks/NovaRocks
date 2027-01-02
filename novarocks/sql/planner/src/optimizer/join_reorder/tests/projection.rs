@@ -63,7 +63,10 @@ fn partitions(
     let control = test_optimizer_control();
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate).unwrap();
     let kinds = [PartitionKind::Crossing, PartitionKind::AsWritten];
-    let regions = find_regions(&mut memo, root, max_joins, &kinds, control, &mut work).unwrap();
+    let regions = find_regions(
+        &mut memo, root, max_joins, &kinds, false, control, &mut work,
+    )
+    .unwrap();
     let mut regions: Vec<_> = regions.into_values().collect();
     regions.sort_by_key(|region| region.root);
     let mut found = Vec::new();
@@ -148,7 +151,7 @@ fn a_crossed_region_reads_the_columns_below_its_projections() {
     let control = test_optimizer_control();
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate).unwrap();
     let kinds = [PartitionKind::Crossing];
-    let regions = find_regions(&mut memo, root, 8, &kinds, control, &mut work).unwrap();
+    let regions = find_regions(&mut memo, root, 8, &kinds, false, control, &mut work).unwrap();
     let part = &regions[&root].partitions[0];
     assert_eq!(part.terms, expected);
     assert_eq!(part.outputs, [(id(32), id(12)), (id(21), id(21))]);
@@ -335,6 +338,7 @@ fn reorder_as(
         root,
         max_joins,
         kinds,
+        true,
         &no_statistics(),
         test_optimizer_control(),
         &mut RegionClock::start(&RuleRecorder::default()),

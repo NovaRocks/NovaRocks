@@ -51,6 +51,7 @@ fn run(
         &mut memo,
         root,
         8,
+        true,
         &no_statistics(),
         &control,
         &RuleRecorder::default(),
@@ -68,7 +69,9 @@ fn stop_requests_keep_their_kind_at_every_checkpoint() {
         .into_iter()
         .find(|(name, ..)| *name == "a filter between two views")
         .unwrap();
-    for query in [(arena, plan), (view_arena, view)] {
+    let mut tests = ScalarArena::new();
+    let mixed = semi_anti::two_tests(&mut tests, JoinKind::LeftSemi, JoinKind::LeftAnti);
+    for query in [(arena, plan), (view_arena, view), (tests, mixed)] {
         let (result, calls, _) = run(&query, usize::MAX, CompileControlError::Cancelled);
         result.unwrap();
         assert!(calls > 20);

@@ -20,7 +20,6 @@ mod control;
 mod projection;
 mod semi_anti;
 
-use super::partitions::{connected_subsets, splits};
 use super::*;
 use crate::common::{BinOp, OutputColumn};
 use crate::optimizer::join_graph::fixtures::*;
@@ -105,6 +104,7 @@ fn reorder(memo: &mut Memo, root: GroupId, max_joins: usize) -> Vec<RegionReport
         memo,
         root,
         max_joins,
+        true,
         &no_statistics(),
         test_optimizer_control(),
         &RuleRecorder::default(),
@@ -315,12 +315,25 @@ fn a_chain_of_sixty_three_inputs_is_enumerated_along_its_edges() {
         .collect();
     let mut work =
         CompileCheckpoints::try_new(test_optimizer_control(), CompilePhase::Validate).unwrap();
-    let subsets = connected_subsets(&neighbors, &mut work).unwrap();
-    assert_eq!(subsets.len() + 63, 2016);
-    let total: usize = subsets
-        .iter()
-        .map(|&subset| splits(&neighbors, subset, &mut work).unwrap().len())
-        .sum();
+    let sets = JoinSets::new(&neighbors, &[]);
+    let mut level = sets.seeds();
+    let mut ready: HashSet<_> = level.iter().copied().collect();
+    let mut total = 0;
+    while !level.is_empty() {
+        level = sets
+            .next_level(&level, &mut work)
+            .unwrap()
+            .into_iter()
+            .collect();
+        for &subset in &level {
+            total += sets
+                .splits(subset, |side| ready.contains(&side), &mut work)
+                .unwrap()
+                .len();
+            ready.insert(subset);
+        }
+    }
+    assert_eq!(ready.len(), 2016);
     assert_eq!(total, 41_664);
 }
 

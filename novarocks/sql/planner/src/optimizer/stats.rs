@@ -26,7 +26,8 @@ mod filter;
 mod join;
 mod subset;
 
-pub(crate) use join::{JoinInput, estimate_join};
+pub(super) use join::JoinInput;
+use join::estimate_join;
 pub(crate) use subset::SubsetEstimate;
 
 use crate::compiler::SqlCompileError;

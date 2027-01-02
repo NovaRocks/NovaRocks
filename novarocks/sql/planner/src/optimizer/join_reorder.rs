@@ -14,13 +14,13 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Add every connected join order of a region to the memo.
+//! Add every legal join order of a region to the memo.
 //!
 //! The rewritten plan is already in the memo with its statistics. For each run
-//! of inner joins this pass registers one group per connected subset of the
+//! of joins this pass registers one group per legal subset of the
 //! inputs and one expression per way to split it, and gives every group its
 //! final statistics. The cost search then chooses the order together with the
-//! distribution. Trino 484 enumerates the same splits in `ReorderJoins`.
+//! distribution. Matches keep their right input intact and their original direction.
 
 mod partitions;
 mod region;
@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
-use self::partitions::{connected_subsets, splits};
+use self::partitions::JoinSets;
 use self::region::{Input, Partition, PartitionKind, Region, find_regions, props};
 use super::join_graph::JoinGraph;
 use super::join_projection::{InputStep, Levels, input_steps};
@@ -53,7 +53,7 @@ use crate::compiler::rule_statistics::{RuleCheck, RuleRecorder};
 /// is not accepted by `novarocks_disable_optimizer_rules`.
 pub(crate) const REORDER_JOINS: &str = "ReorderJoins";
 
-/// What happened to one run of inner joins.
+/// What happened to one run of joins.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RegionReport {
     pub root: GroupId,
@@ -84,6 +84,7 @@ pub(crate) fn reorder_joins(
     memo: &mut Memo,
     root: GroupId,
     max_reordered_joins: usize,
+    include_matches: bool,
     stats_input: &OptimizerStatsInput,
     control: &dyn PureCompileControl,
     recorder: &RuleRecorder,
@@ -95,6 +96,7 @@ pub(crate) fn reorder_joins(
         root,
         max_reordered_joins,
         &kinds,
+        include_matches,
         stats_input,
         control,
         &mut clock,
@@ -165,12 +167,21 @@ fn reorder_partitions(
     root: GroupId,
     max_reordered_joins: usize,
     kinds: &[PartitionKind],
+    include_matches: bool,
     stats_input: &OptimizerStatsInput,
     control: &dyn PureCompileControl,
     clock: &mut RegionClock<'_>,
 ) -> Result<Vec<RegionReport>, SqlCompileError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
-    let mut regions = find_regions(memo, root, max_reordered_joins, kinds, control, &mut work)?;
+    let mut regions = find_regions(
+        memo,
+        root,
+        max_reordered_joins,
+        kinds,
+        include_matches,
+        control,
+        &mut work,
+    )?;
     let mut reports = Vec::new();
     let mut updated = HashSet::new();
     // Inner regions come before the ones that use their results.
@@ -314,14 +325,22 @@ impl Pass<'_, '_> {
         root: GroupId,
         partition: &Partition,
     ) -> Result<(RegionOutcome, LogicalProperties), SqlCompileError> {
-        let columns: Vec<_> = partition
+        let mut columns: Vec<_> = partition
             .inputs
             .iter()
             .map(|input| input.columns(self.memo))
             .collect();
+        // Match inputs occupy positions but never own ordinary predicates.
+        for edge in &partition.matches {
+            columns[edge.right].clear();
+        }
         let mut graph =
             JoinGraph::new(&self.memo.scalars, &columns, &partition.terms, self.control)?
-                .expect("the terms of a region read only its inputs");
+                .ok_or_else(|| {
+                    SqlCompileError::Compilation(
+                        "join region condition references an unavailable input".into(),
+                    )
+                })?;
         let functions = self.memo.function_catalog().snapshot();
 
         // Root occurrences and terms that must run after the last join read
@@ -350,6 +369,10 @@ impl Pass<'_, '_> {
             let side = 1u64 << position;
             let mut needed = graph.crossing_columns(side);
             needed.extend(above.iter().copied());
+            // The right input needs its own keys and residuals too.
+            for edge in &partition.matches {
+                needed.extend(&edge.referenced_columns);
+            }
             let group = self.input(input, terms, &needed)?;
             done.insert(side, self.subset(group));
         }
@@ -362,87 +385,125 @@ impl Pass<'_, '_> {
         let direct = graph.top().is_empty() && restored.is_none();
         let mut result = None;
         let (mut subset_count, mut split_count) = (0, 0);
-        for subset in connected_subsets(&neighbors, self.work)? {
-            let mut group = (subset == whole && direct).then_some(root);
-            // Every split of a subset publishes the same ordered occurrences.
-            // A final join can also select and reorder the root's columns
-            // directly, unless a rename or a late filter needs a projection.
-            let output: Arc<[OutputColumn]> = if subset == whole && restored.is_none() {
-                Arc::from(props(self.memo, root).output_columns.as_slice())
-            } else {
-                let crossing = graph.crossing_columns(subset);
-                (0..graph.len())
-                    .filter(|position| subset >> position & 1 == 1)
-                    .flat_map(|position| {
-                        &props(self.memo, done[&(1 << position)].group).output_columns
-                    })
-                    .filter(|column| {
-                        above.contains(&column.column_id) || crossing.contains(&column.column_id)
-                    })
-                    .cloned()
-                    .collect()
-            };
-            let mut estimate = SubsetEstimate::default();
-            for left in splits(&neighbors, subset, self.work)? {
-                let right = subset & !left;
-                let (l, r) = (&done[&left], &done[&right]);
-                let terms = graph.split_conditions(
-                    functions.as_ref(),
-                    &mut self.memo.scalars,
-                    &left,
-                    &right,
-                    self.control,
-                )?;
-                estimate.add(stats::estimate_join(
-                    &self.memo.scalars,
-                    JoinKind::Inner,
-                    JoinInput {
-                        stats: &l.stats,
-                        classes: &l.classes,
-                    },
-                    JoinInput {
-                        stats: &r.stats,
-                        classes: &r.classes,
-                    },
-                    &terms,
-                    self.work,
-                )?);
-                let children = vec![l.group, r.group];
-                let condition =
-                    scalar_expr::combine_conjuncts(&mut self.memo.scalars, terms, self.control)?;
-                let op = Operator::LogicalJoin(LogicalJoinOp {
-                    output_columns: Some(Arc::clone(&output)),
-                    naa_author: None,
-                    join_type: JoinKind::Inner,
-                    condition,
-                });
-                match group {
-                    Some(group) => {
-                        self.memo
-                            .add_expr_to_group(group, NewExpr { op, children }, self.work)?;
-                    }
-                    None => group = Some(self.new_group(op, children)),
+        let sets = JoinSets::new(&neighbors, &partition.matches);
+        let mut level = sets.seeds();
+        while !level.is_empty() {
+            let next = sets.next_level(&level, self.work)?;
+            level.clear();
+            for subset in next {
+                let splits = sets.splits(subset, |side| done.contains_key(&side), self.work)?;
+                if splits.is_empty() {
+                    continue;
                 }
-                split_count += 1;
+                let mut group = (subset == whole && direct).then_some(root);
+                // Every split of a subset publishes the same ordered occurrences.
+                // A final join can also select and reorder the root's columns
+                // directly, unless a rename or a late filter needs a projection.
+                let output: Arc<[OutputColumn]> = if subset == whole && restored.is_none() {
+                    Arc::from(props(self.memo, root).output_columns.as_slice())
+                } else {
+                    let mut crossing = graph.crossing_columns(subset);
+                    for edge in &partition.matches {
+                        if subset & (1 << edge.right) == 0 {
+                            crossing.extend(&edge.referenced_columns);
+                        }
+                    }
+                    (0..graph.len())
+                        .filter(|position| (subset & sets.ordinary) >> position & 1 == 1)
+                        .flat_map(|position| {
+                            &props(self.memo, done[&(1 << position)].group).output_columns
+                        })
+                        .filter(|column| {
+                            above.contains(&column.column_id)
+                                || crossing.contains(&column.column_id)
+                        })
+                        .cloned()
+                        .collect()
+                };
+                let mut estimate = SubsetEstimate::default();
+                for split in splits {
+                    let (left, right) = (split.left, split.right);
+                    let (l, r) = (&done[&left], &done[&right]);
+                    let (join_type, condition) = if let Some(edge) = split.edge {
+                        (edge.kind, edge.condition)
+                    } else {
+                        let terms = graph.split_conditions(
+                            functions.as_ref(),
+                            &mut self.memo.scalars,
+                            &left,
+                            &right,
+                            self.control,
+                        )?;
+                        (
+                            JoinKind::Inner,
+                            scalar_expr::combine_conjuncts(
+                                &mut self.memo.scalars,
+                                terms,
+                                self.control,
+                            )?,
+                        )
+                    };
+                    estimate.add(stats::estimate_logical_join(
+                        &self.memo.scalars,
+                        join_type,
+                        JoinInput {
+                            stats: &l.stats,
+                            classes: &l.classes,
+                        },
+                        JoinInput {
+                            stats: &r.stats,
+                            classes: &r.classes,
+                        },
+                        condition,
+                        self.work,
+                    )?);
+                    let children = vec![l.group, r.group];
+                    let op = Operator::LogicalJoin(LogicalJoinOp {
+                        output_columns: Some(Arc::clone(&output)),
+                        naa_author: None,
+                        join_type,
+                        condition,
+                    });
+                    match group {
+                        Some(group) => {
+                            self.memo.add_expr_to_group(
+                                group,
+                                NewExpr { op, children },
+                                self.work,
+                            )?;
+                        }
+                        None => group = Some(self.new_group(op, children)),
+                    }
+                    split_count += 1;
+                }
+                subset_count += 1;
+                let group = group.expect("a nonempty split list registered a join");
+                self.memo.reordered_joins.insert(group);
+                let stats = estimate
+                    .finish()
+                    .expect("a nonempty split list registered a join");
+                let props = self.split_props(group, &output, stats);
+                if group == root {
+                    result = Some(props);
+                } else {
+                    self.memo.groups[group].logical_props = Some(props);
+                    done.insert(subset, self.subset(group));
+                    level.push(subset);
+                }
+                self.work.step()?;
             }
-            subset_count += 1;
-            let group = group.expect("a connected subset has a split");
-            self.memo.reordered_joins.insert(group);
-            let stats = estimate.finish().expect("a connected subset has a split");
-            let props = self.split_props(group, &output, stats);
-            if group == root {
-                result = Some(props);
-            } else {
-                self.memo.groups[group].logical_props = Some(props);
-                done.insert(subset, self.subset(group));
-            }
-            self.work.step()?;
         }
-
         let result = match result {
             Some(result) => result,
             None => {
-                let full = done[&whole].group;
+                let full = done
+                    .get(&whole)
+                    .ok_or_else(|| {
+                        SqlCompileError::Compilation(
+                            "join enumeration lost the complete region".into(),
+                        )
+                    })?
+                    .group;
                 self.finish_root(root, full, graph.top().to_vec(), restored)?
             }
         };
@@ -508,9 +569,9 @@ impl Pass<'_, '_> {
         Ok(group)
     }
 
-    /// Properties of a group from its splits. All of them join the same
-    /// classes, so any one derives the same structure. The last one is never
-    /// the original plan.
+    /// All splits give the same visible equivalences. Keep the unique keys
+    /// proved by the chosen representative, which can differ when a match
+    /// rather than an inner join is last.
     fn split_props(
         &self,
         group: GroupId,

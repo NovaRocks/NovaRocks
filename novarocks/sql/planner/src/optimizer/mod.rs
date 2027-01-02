@@ -608,6 +608,7 @@ fn search_recorded(
             &mut memo,
             root_group,
             options.max_reordered_joins,
+            false,
             &stats_input,
             control,
             recorder,

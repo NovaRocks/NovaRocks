@@ -131,17 +131,6 @@ pub(super) fn find_regions(
     root: GroupId,
     max_reordered_joins: usize,
     kinds: &[PartitionKind],
-    control: &dyn PureCompileControl,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<HashMap<GroupId, Region>, SqlCompileError> {
-    find_regions_with_matches(memo, root, max_reordered_joins, kinds, false, control, work)
-}
-
-pub(super) fn find_regions_with_matches(
-    memo: &mut Memo,
-    root: GroupId,
-    max_reordered_joins: usize,
-    kinds: &[PartitionKind],
     include_matches: bool,
     control: &dyn PureCompileControl,
     work: &mut CompileCheckpoints<'_>,
