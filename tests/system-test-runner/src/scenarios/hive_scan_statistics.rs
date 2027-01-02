@@ -267,6 +267,11 @@ impl Scenario for ScanStatistics {
             let mut stats = shop.clone();
             stats.name = "stats".into();
             stats.properties.remove("hive.table-statistics-enabled");
+            // Each statement installs independent statistics, including
+            // corrupt replies. Keep only the query-local cache for this test.
+            stats
+                .properties
+                .insert("hive.metastore-stats-cache-ttl".into(), "0s".into());
             let mut deferred = stats.clone();
             deferred.name = "deferred".into();
             deferred

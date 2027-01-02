@@ -1832,6 +1832,10 @@ Plan inspection and general optimizer decisions visible in the plan
 
 - `sql-case:optimizer/optimizer_rule_stats_dist`
 
+**System primary**
+
+- `system-scenario:connector/hive-scan-statistics` · [definition](../system-test-runner/src/scenarios/hive_scan_statistics.rs)
+
 **System secondary**
 
 - `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
@@ -1868,6 +1872,7 @@ Predicate derivation, movement, and pushdown in optimized plans
 - `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
 - `system-scenario:connector/hive-parquet-pruning` · [definition](../system-test-runner/src/scenarios/hive_parquet_pruning.rs)
 - `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
+- `system-scenario:connector/hive-scan-statistics` · [definition](../system-test-runner/src/scenarios/hive_scan_statistics.rs)
 
 ### `optimizer.subquery`
 
@@ -2133,6 +2138,7 @@ Query result layout, delivery, replay, and retention
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
 - `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
+- `system-scenario:connector/hive-scan-statistics` · [definition](../system-test-runner/src/scenarios/hive_scan_statistics.rs)
 - `system-scenario:connector/hive-split-pressure` · [definition](../system-test-runner/src/scenarios/hive_split_pressure.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
@@ -2605,6 +2611,7 @@ SQL session configuration and property semantics
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/hive-metadata-queries` · [definition](../system-test-runner/src/scenarios/hive_metadata_queries.rs)
+- `system-scenario:connector/hive-scan-statistics` · [definition](../system-test-runner/src/scenarios/hive_scan_statistics.rs)
 - `system-scenario:connector/static-page-index-defaults` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/heterogeneous-query-memory-limits-per-node` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)

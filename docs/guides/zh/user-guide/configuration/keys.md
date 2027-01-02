@@ -27,6 +27,7 @@
 | [`hive.file-status-cache.max-retained-size`](connector-keys.md#hivefile-status-cachemax-retained-size) | coordinator, worker | supported |
 | [`hive.iceberg-catalog-name`](connector-keys.md#hiveiceberg-catalog-name) | coordinator, worker | supported |
 | [`hive.ignore-absent-partitions`](connector-keys.md#hiveignore-absent-partitions) | coordinator, worker | supported |
+| [`hive.ignore-corrupted-statistics`](connector-keys.md#hiveignore-corrupted-statistics) | coordinator, worker | supported |
 | [`hive.max-outstanding-splits`](connector-keys.md#hivemax-outstanding-splits) | coordinator, worker | supported |
 | [`hive.max-outstanding-splits-size`](connector-keys.md#hivemax-outstanding-splits-size) | coordinator, worker | supported |
 | [`hive.max-partitions-for-eager-load`](connector-keys.md#hivemax-partitions-for-eager-load) | coordinator, worker | supported |
@@ -91,6 +92,7 @@
 | [`hive.metastore.thrift.client.ssl.trust-certificate`](connector-keys.md#hivemetastorethriftclientssltrust-certificate) | coordinator | supported |
 | [`hive.metastore.thrift.client.ssl.trust-certificate`](connector-keys.md#hivemetastorethriftclientssltrust-certificate) | coordinator | supported |
 | [`hive.metastore.thrift.impersonation.enabled`](connector-keys.md#hivemetastorethriftimpersonationenabled) | coordinator, worker | supported |
+| [`hive.metastore.thrift.use-spark-table-statistics-fallback`](connector-keys.md#hivemetastorethriftuse-spark-table-statistics-fallback) | coordinator, worker | supported |
 | [`hive.metastore.uri`](connector-keys.md#hivemetastoreuri) | coordinator, worker | required |
 | [`hive.metastore.uri`](connector-keys.md#hivemetastoreuri) | coordinator | required |
 | [`hive.metastore.username`](connector-keys.md#hivemetastoreusername) | coordinator | supported |
@@ -100,6 +102,7 @@
 | [`hive.parquet.time-zone`](connector-keys.md#hiveparquettime-zone) | coordinator, worker | supported |
 | [`hive.parquet.use-column-names`](connector-keys.md#hiveparquetuse-column-names) | coordinator, worker | supported |
 | [`hive.partition-projection-enabled`](connector-keys.md#hivepartition-projection-enabled) | coordinator, worker | supported |
+| [`hive.partition-statistics-sample-size`](connector-keys.md#hivepartition-statistics-sample-size) | coordinator, worker | supported |
 | [`hive.per-transaction-file-status-cache-maximum-size`](connector-keys.md#hiveper-transaction-file-status-cache-maximum-size) | coordinator, worker | mapped |
 | [`hive.per-transaction-file-status-cache.max-retained-size`](connector-keys.md#hiveper-transaction-file-status-cachemax-retained-size) | coordinator, worker | supported |
 | [`hive.per-transaction-metastore-cache-maximum-size`](connector-keys.md#hiveper-transaction-metastore-cache-maximum-size) | coordinator, worker | supported |
@@ -112,6 +115,7 @@
 | [`hive.security`](connector-keys.md#hivesecurity) | coordinator, worker | supported |
 | [`hive.size-based-split-weights-enabled`](connector-keys.md#hivesize-based-split-weights-enabled) | coordinator, worker | supported |
 | [`hive.split-loader-concurrency`](connector-keys.md#hivesplit-loader-concurrency) | coordinator, worker | supported |
+| [`hive.table-statistics-enabled`](connector-keys.md#hivetable-statistics-enabled) | coordinator, worker | supported |
 | [`hive.timestamp-precision`](connector-keys.md#hivetimestamp-precision) | coordinator, worker | supported |
 | [`iceberg.add-files-procedure.enabled`](connector-keys.md#icebergadd-files-procedureenabled) | coordinator | supported |
 | [`iceberg.catalog.type`](connector-keys.md#icebergcatalogtype) | coordinator, worker | required |

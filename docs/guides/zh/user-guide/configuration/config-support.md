@@ -92,6 +92,7 @@
 | `hive.file-status-cache.max-retained-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Retained size of shared directory listings |
 | `hive.iceberg-catalog-name` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Catalog for Iceberg tables |
 | `hive.ignore-absent-partitions` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Ignore missing partition directories |
+| `hive.ignore-corrupted-statistics` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Ignore corrupted statistics |
 | `hive.max-outstanding-splits` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Number of queued Hive split descriptors per scan |
 | `hive.max-outstanding-splits-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum retained size of queued Hive split descriptors per scan |
 | `hive.max-partitions-for-eager-load` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum partitions retained during planning |
@@ -172,7 +173,7 @@
 | `hive.metastore.thrift.delete-files-on-drop` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.metastore.thrift.impersonation.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | User impersonation must be disabled |
 | `hive.metastore.thrift.txn-lock-max-wait` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `hive.metastore.thrift.use-spark-table-statistics-fallback` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `hive.metastore.thrift.use-spark-table-statistics-fallback` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Use Spark statistics when Hive statistics are unavailable |
 | `hive.metastore.thrift.write-statistics-threads` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.metastore.uri` | `catalog/*.properties` | coordinator, worker | required |  | novarocks-hive | Ordered Thrift endpoints |
 | `hive.metastore.uri` | `catalog/*.properties` | coordinator | required |  | novarocks-iceberg | Ordered Hive Metastore Thrift endpoints |
@@ -211,6 +212,7 @@
 | `hive.parquet.writer.block-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.parquet.writer.page-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.partition-projection-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Enable AWS Athena partition projection |
+| `hive.partition-statistics-sample-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum partition statistics sample size |
 | `hive.per-transaction-file-status-cache-maximum-size` | `catalog/*.properties` | coordinator, worker | mapped |  | novarocks-hive | Alias of hive.per-transaction-file-status-cache.max-retained-size in kilobytes |
 | `hive.per-transaction-file-status-cache.max-retained-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Retained size of directory listings per request |
 | `hive.per-transaction-metastore-cache-maximum-size` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum entries per metastore cache within a request |
@@ -223,6 +225,7 @@
 | `hive.security` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Hive catalog policy, allow-all, read-only, file or system |
 | `hive.size-based-split-weights-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Estimate Hive split weights from range lengths |
 | `hive.split-loader-concurrency` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Concurrent split loaders per Hive scan |
+| `hive.table-statistics-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Expose table statistics |
 | `hive.target-max-file-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.timestamp-precision` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Timestamp precision for data columns |
 | `hive.user-metastore-cache-maximum-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |

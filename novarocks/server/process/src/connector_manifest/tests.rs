@@ -244,7 +244,20 @@ fn sealed_fe_catalog_registry_keeps_connector_properties_separate() {
                 &config.session_defaults(),
             )
             .unwrap();
-        assert_eq!(hive.declarations().count(), 18);
+        assert_eq!(hive.declarations().count(), 21);
+        for (key, expected) in [
+            ("statistics_enabled", SessionPropertyValue::Boolean(true)),
+            (
+                "partition_statistics_sample_size",
+                SessionPropertyValue::Integer(100),
+            ),
+            (
+                "ignore_corrupted_statistics",
+                SessionPropertyValue::Boolean(false),
+            ),
+        ] {
+            assert_eq!(hive.lookup(key).unwrap().default_value(), Some(&expected));
+        }
         assert_eq!(
             hive.lookup("ignore_absent_partitions")
                 .unwrap()
