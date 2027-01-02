@@ -610,6 +610,7 @@ async fn original_table_discovery_separates_missing_identity_mismatch_and_creden
     assert!(observe().await.unwrap().is_none());
 
     connector.set_table_observation(Ok(DiscoveredRelation {
+        connector_column_source: None,
         identity: ConnectorTableIdentity {
             catalog_name: CatalogName::try_from_canonical("catalog").unwrap(),
             namespace: "a".into(),

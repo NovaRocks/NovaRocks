@@ -47,6 +47,34 @@ pub(in crate::read) struct Prepared {
     source: Source,
 }
 
+/// A metadata relation reads partition names, never their storage descriptors.
+/// Retain the exact domain for the local pass even if the RPC used a span.
+pub(in crate::read) struct MetadataPartitions {
+    plan: Plan,
+    origin: Origin,
+    effective: Domains,
+}
+
+impl MetadataPartitions {
+    pub(in crate::read) fn rows<'a>(
+        &'a self,
+        stop: &'a FileCancellation,
+    ) -> impl Iterator<Item = Result<Vec<String>, Error>> + Send + 'a {
+        self.origin.names(stop).filter_map(move |name| {
+            let keep = |name: String| -> Result<Option<Vec<String>>, Error> {
+                stop.check()?;
+                let raw = decode(&name)?;
+                Ok(self.plan.match_values(&raw, &self.effective)?.map(|_| raw))
+            };
+            name.and_then(keep).transpose()
+        })
+    }
+}
+
+fn decode(name: &str) -> Result<Vec<String>, Error> {
+    partition_values(name).ok_or_else(|| bad_metadata("Malformed Hive partition name"))
+}
+
 fn simplify(domains: &Domains, threshold: usize) -> Result<Domains, Error> {
     let Some(input) = domains.domains() else {
         return Ok(Domains::none());
@@ -108,8 +136,14 @@ impl Plan {
         name: &str,
         domains: &Domains,
     ) -> Result<Option<PartitionValues>, Error> {
-        let raw =
-            partition_values(name).ok_or_else(|| bad_metadata("Malformed Hive partition name"))?;
+        self.match_values(&decode(name)?, domains)
+    }
+
+    fn match_values(
+        &self,
+        raw: &[String],
+        domains: &Domains,
+    ) -> Result<Option<PartitionValues>, Error> {
         if raw.len() != self.keys.len() {
             return Err(bad_metadata("Wrong Hive partition key count"));
         }
@@ -119,7 +153,7 @@ impl Plan {
             let PhysicalType::Partition(ty) = key.ty else {
                 return Err(invalid());
             };
-            let value = ty.candidate(&text)?;
+            let value = ty.candidate(text)?;
             if let Some(domain) = domains.domain_for(&key.name) {
                 keep &= match &value {
                     None => domain.null_allowed(),
@@ -167,15 +201,15 @@ impl Plan {
         })
     }
 
-    pub(in crate::read) async fn prepare(
-        self,
+    async fn origin(
+        &self,
         client: &Metastore,
         request: &ConnectorRequestContext,
         settings: PartitionSettings,
         projection: Option<(&Parameters, &Storage)>,
-        filter: &PartitionFilter,
-    ) -> Result<Prepared, Error> {
-        let effective = filter.summary.transform_keys(|name| {
+        summary: &Domains,
+    ) -> Result<(Origin, Domains, Domains), Error> {
+        let effective = summary.transform_keys(|name| {
             self.keys
                 .iter()
                 .any(|key| &key.name == name)
@@ -184,7 +218,7 @@ impl Plan {
         let compact = simplify(&effective, settings.compact)?;
         let stop = FileCancellation::from_connector_request(request);
         stop.check()?;
-        let mut origin = if compact.is_none() {
+        let origin = if compact.is_none() {
             Origin::Metastore(Vec::new())
         } else if let Some((attributes, storage)) = projection {
             Origin::Projected(Box::new(Projection::bind(
@@ -214,6 +248,50 @@ impl Plan {
                     })?,
             )
         };
+        Ok((origin, effective, compact))
+    }
+
+    pub(in crate::read) async fn metadata(
+        self,
+        client: &Metastore,
+        request: &ConnectorRequestContext,
+        settings: PartitionSettings,
+        table: &novarocks_hive_metastore::Table,
+        summary: &Domains,
+    ) -> Result<MetadataPartitions, Error> {
+        let projection = if settings.projection
+            && let Some(properties) = projection::enabled(table.parameters.as_ref())
+        {
+            let storage = table
+                .storage
+                .as_ref()
+                .ok_or_else(|| bad_metadata("Missing Hive table storage descriptor"))?;
+            Some((properties, storage))
+        } else {
+            None
+        };
+        let (origin, effective, _) = self
+            .origin(client, request, settings, projection, summary)
+            .await?;
+        Ok(MetadataPartitions {
+            plan: self,
+            origin,
+            effective,
+        })
+    }
+
+    pub(in crate::read) async fn prepare(
+        self,
+        client: &Metastore,
+        request: &ConnectorRequestContext,
+        settings: PartitionSettings,
+        projection: Option<(&Parameters, &Storage)>,
+        filter: &PartitionFilter,
+    ) -> Result<Prepared, Error> {
+        let stop = FileCancellation::from_connector_request(request);
+        let (mut origin, effective, compact) = self
+            .origin(client, request, settings, projection, &filter.summary)
+            .await?;
         let source =
             self.select_names(&origin, effective, compact, filter, settings.eager, &stop)?;
         if matches!(source, Source::Complete { .. })

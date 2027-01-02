@@ -79,6 +79,7 @@ async fn reused_description_still_checks_every_endpoint_name_for_each_caller() {
         span,
         target: novarocks_sql::compiler::AccessTarget::Relation(
             novarocks_sql::compiler::RelationRead {
+                connector_column_source: None,
                 relation: TableIdentity::new("ice", "db", "events"),
                 branch: None,
                 columns: [
@@ -177,6 +178,7 @@ async fn stored_call_observes_the_description_without_early_reader_checks() {
                     context: Default::default(),
                     span,
                     target: AccessTarget::Relation(novarocks_sql::compiler::RelationRead {
+                        connector_column_source: None,
                         relation: TableIdentity::new("ice", "db", "events"),
                         branch: None,
                         columns: ["id".to_owned()].into(),
@@ -204,6 +206,7 @@ async fn view_checks_project_the_subject_and_delegation_for_both_actions() {
         .into_iter()
         .collect::<novarocks_access_control::Names>();
     let relation = AccessTarget::Relation(RelationRead {
+        connector_column_source: None,
         relation: TableIdentity::new("ice", "db", "events"),
         branch: None,
         columns: columns.clone(),

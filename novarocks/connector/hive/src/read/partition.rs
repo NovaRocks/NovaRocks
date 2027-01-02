@@ -14,10 +14,19 @@ use futures::stream::BoxStream;
 use novarocks_fs::FileCancellation;
 use novarocks_hive_metastore::{Parameters, Partition, partition_values};
 use projection::Projection;
-pub(super) use selection::Prepared;
 use selection::{Domains, Origin};
+pub(super) use selection::{MetadataPartitions, Prepared};
 use std::collections::BTreeMap;
 pub(super) use value::{Constant, KeyType};
+
+// $partitions exposes the key parsed from the name, including its distinct
+// empty-value and null rules. File prefill reads descriptor values instead.
+pub(super) fn metadata_value(
+    ty: KeyType,
+    raw: &str,
+) -> Result<Option<novarocks_connector_types::ConnectorValue>, Error> {
+    ty.candidate(raw)
+}
 
 pub(super) fn projection_settings<'a>(
     table: &'a novarocks_hive_metastore::Table,

@@ -144,6 +144,7 @@ async fn installed_hive_catalog_keeps_service_identity_separate_from_sql_callers
             ("alice", "orders"),
             ("bob", "orders"),
             ("bob", "orders$properties"),
+            ("bob", "orders$partitions"),
         ] {
             let context = ConnectorRequestContext::try_new(
                 deadline,
@@ -190,13 +191,37 @@ async fn installed_hive_catalog_keeps_service_identity_separate_from_sql_callers
             let (result, ()) = tokio::time::timeout_at(deadline.into(), async {
                 tokio::join!(
                     load_coordinator_table_async(metadata.as_ref(), request),
-                    serve(&peer, service, catalog, name)
+                    serve(&peer, service, catalog, "orders")
                 )
             })
             .await
             .unwrap();
+            let table = result.unwrap();
+            let facts = &table.planning_facts;
+            assert_eq!(table.identity.table.as_ref(), name);
             if name == "orders" {
-                let table = result.unwrap();
+                use novarocks_connector_types::{
+                    ConnectorTableColumnRole, ConnectorTableColumnVisibility,
+                };
+                assert!(facts.connector_column_source().is_none());
+                assert_eq!(
+                    table
+                        .schema()
+                        .fields()
+                        .iter()
+                        .skip(2)
+                        .map(|f| f.name().as_str())
+                        .collect::<Vec<_>>(),
+                    ["$path", "$file_size", "$file_modified_time", "$partition"]
+                );
+                assert!(
+                    facts.column_facts()[2..]
+                        .iter()
+                        .all(
+                            |fact| fact.visibility() == ConnectorTableColumnVisibility::Hidden
+                                && fact.role() == ConnectorTableColumnRole::FileMetadata
+                        )
+                );
                 assert_eq!(table.schema().field(0).name(), "created");
                 let bindings = table.execution_schema().bindings();
                 let timestamp = |digits| {
@@ -211,13 +236,22 @@ async fn installed_hive_catalog_keeps_service_identity_separate_from_sql_callers
                 assert_eq!(bindings[1].value_type().kind(), &timestamp(3));
                 assert_eq!(table.schema().field(1).name(), "ds");
             } else {
-                assert!(
-                    result
-                        .err()
-                        .unwrap()
-                        .message()
-                        .contains("HIVE_INVALID_METADATA")
+                assert_eq!(
+                    facts.connector_column_source().map(AsRef::as_ref),
+                    Some("orders")
                 );
+                if name == "orders$partitions" {
+                    assert_eq!(table.schema().fields().len(), 1);
+                    assert_eq!(table.schema().field(0).name(), "ds");
+                    assert_eq!(
+                        table.execution_schema().bindings()[0].value_type().kind(),
+                        &ValueKind::Temporal(TemporalType::Timestamp(
+                            TemporalPrecision::new(3).unwrap()
+                        ))
+                    );
+                } else {
+                    assert!(table.schema().fields().is_empty());
+                }
             }
         }
     }

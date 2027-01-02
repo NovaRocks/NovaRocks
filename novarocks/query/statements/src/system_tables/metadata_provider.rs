@@ -1001,7 +1001,11 @@ impl ColumnBatch {
             .iter()
             .map(|relation| {
                 (
-                    TableName::new(schema, relation.identity.table.as_ref()),
+                    TableName::for_column_access(
+                        schema,
+                        relation.identity.table.as_ref(),
+                        relation.connector_column_source.as_deref(),
+                    ),
                     relation
                         .columns
                         .iter()
@@ -1013,7 +1017,11 @@ impl ColumnBatch {
         let columns = batches.listing().columns(actual, proposed).await?;
         for relation in self.relations.drain(..) {
             let name = relation.identity.table.as_ref();
-            let Some(names) = columns.get(&TableName::new(schema, name)) else {
+            let Some(names) = columns.get(&TableName::for_column_access(
+                schema,
+                name,
+                relation.connector_column_source.as_deref(),
+            )) else {
                 continue;
             };
             for (index, column) in relation

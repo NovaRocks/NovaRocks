@@ -176,6 +176,7 @@ Catalog and schema enumeration, metadata visibility, and inspection
 
 **SQL primary**
 
+- `sql-case:hive/hive_metadata_columns`
 - `sql-case:iceberg-ddl/trc7_jdbc_metadata`
 - `sql-case:iceberg-ddl/trc7_jdbc_predicate_order`
 - `sql-case:iceberg-ddl/trino_information_schema_views`
@@ -197,6 +198,7 @@ Catalog and schema enumeration, metadata visibility, and inspection
 - `system-scenario:catalog/sdk-listing` · [definition](../system-test-runner/src/scenarios/listing.rs)
 - `system-scenario:catalog/sdk-listing-cancellation` · [definition](../system-test-runner/src/scenarios/listing.rs)
 - `system-scenario:connector/hive-catalog-discovery` · [definition](../system-test-runner/src/scenarios/hive_catalog_discovery.rs)
+- `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
 - `system-scenario:connector/hive-read-authorization` · [definition](../system-test-runner/src/scenarios/hive_read_authorization.rs)
 
 **System secondary**
@@ -248,6 +250,7 @@ Connector metadata planning, admission, and scan preparation
 **System secondary**
 
 - `system-scenario:connector/hive-file-discovery` · [definition](../system-test-runner/src/scenarios/hive_file_discovery.rs)
+- `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
 - `system-scenario:connector/hive-hms-cache` · [definition](../system-test-runner/src/scenarios/hive_hms_cache.rs)
 - `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
 - `system-scenario:connector/hive-partition-requests` · [definition](../system-test-runner/src/scenarios/hive_partition_requests.rs)
@@ -1692,6 +1695,7 @@ Object-store access and object read, write, and delete behavior
 **System secondary**
 
 - `system-scenario:connector/hive-cache-flush` · [definition](../system-test-runner/src/scenarios/hive_cache_flush.rs)
+- `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
 - `system-scenario:connector/hive-hms-cache` · [definition](../system-test-runner/src/scenarios/hive_hms_cache.rs)
 - `system-scenario:connector/hive-nested-projection` · [definition](../system-test-runner/src/scenarios/hive_nested_projection.rs)
 - `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
@@ -2108,6 +2112,7 @@ Query result layout, delivery, replay, and retention
 
 - `system-scenario:connector/hive-cache-flush` · [definition](../system-test-runner/src/scenarios/hive_cache_flush.rs)
 - `system-scenario:connector/hive-file-discovery` · [definition](../system-test-runner/src/scenarios/hive_file_discovery.rs)
+- `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
 - `system-scenario:connector/hive-hms-cache` · [definition](../system-test-runner/src/scenarios/hive_hms_cache.rs)
 - `system-scenario:connector/hive-partition-access` · [definition](../system-test-runner/src/scenarios/hive_partition_access.rs)
 - `system-scenario:connector/hive-partition-projection` · [definition](../system-test-runner/src/scenarios/hive_partition_projection.rs)
@@ -2933,6 +2938,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:auth-g4/policy-insert` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 - `system-scenario:connector/hive-cache-flush` · [definition](../system-test-runner/src/scenarios/hive_cache_flush.rs)
+- `system-scenario:connector/hive-hidden-access` · [definition](../system-test-runner/src/scenarios/hive_hidden_access.rs)
 - `system-scenario:connector/hive-incremental-splits` · [definition](../system-test-runner/src/scenarios/hive_incremental_splits.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)

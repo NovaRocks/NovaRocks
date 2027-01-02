@@ -17,9 +17,9 @@ use novarocks_scalar_types::{
 use std::collections::BTreeSet;
 
 pub(crate) fn invalid(reason: &str) -> Error {
-    Error::new(
+    Error::from_domain(
         Kind::CorruptData,
-        format!("HIVE_INVALID_METADATA: {reason}"),
+        novarocks_failure_types::connector_reason::HiveInvalidMetadata(reason.to_owned()),
     )
     .with_public_failure_detail()
 }
@@ -167,6 +167,14 @@ pub(crate) fn columns(table: &Table, precision: &str) -> Result<Vec<Column>, Err
         .ok_or_else(|| invalid("Missing Hive storage columns"))?;
     let partitions = table.partition_keys.as_deref().unwrap_or_default();
     bind(file, partitions, precision)
+}
+
+pub(crate) fn partition_columns(table: &Table) -> Result<Vec<Column>, Error> {
+    bind(
+        &[],
+        table.partition_keys.as_deref().unwrap_or_default(),
+        "MILLISECONDS",
+    )
 }
 
 fn bind(file: &[Field], partitions: &[Field], precision: &str) -> Result<Vec<Column>, Error> {

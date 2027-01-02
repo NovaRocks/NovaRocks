@@ -1952,6 +1952,7 @@ impl IcebergMetadata {
             .transpose()?;
         self.validate_context(&facts.request.context)?;
         Ok(DiscoveredRelation {
+            connector_column_source: None,
             identity: facts.request.table,
             kind: DiscoveryRelationKind::Table,
             columns,

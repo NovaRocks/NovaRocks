@@ -730,6 +730,12 @@ pub trait ConnectorMetadata: Send + Sync {
         false
     }
 
+    /// A hint to resolve a relation before checking SHOW COLUMNS. Only
+    /// the discovered relation can identify the source of its permissions.
+    fn may_inherit_column_permissions(&self, _name: &str) -> bool {
+        false
+    }
+
     /// Whether a direct name probe would preserve this exact SQL metadata key.
     /// Other spellings are matched against the original bounded inventory.
     fn can_probe_discovery_name(&self, _name: &str) -> bool {

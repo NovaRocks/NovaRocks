@@ -4,6 +4,8 @@
 // Design: ADR-0484 (docs/adr/ADR-0484-bind-hive-discovery-to-the-installed-catalog.md)
 use crate::{
     columns::{Column, columns, invalid},
+    hidden::Hidden,
+    metadata_table::MetadataTable,
     properties::{SESSION_NAMES, SESSION_PRECISION, precision},
     role::Catalog,
 };
@@ -74,7 +76,6 @@ fn ordinary(table: &Table) -> Result<()> {
     // A physical name occupying a metadata-table suffix must never acquire
     // permissions for the base name.
     let name = table.name.to_lowercase();
-    use crate::metadata_table::MetadataTable;
     if [MetadataTable::Partitions, MetadataTable::Properties]
         .into_iter()
         .any(|kind| {
@@ -100,6 +101,7 @@ fn ordinary(table: &Table) -> Result<()> {
 }
 
 pub(crate) struct Binding {
+    pub(crate) metadata_table: Option<MetadataTable>,
     key: LocalConnectorBindingKey,
     pub(crate) identity: ConnectorTableIdentity,
     pub(crate) columns: Vec<Column>,
@@ -108,11 +110,29 @@ pub(crate) struct Binding {
     pub(crate) row_count: Arc<str>,
 }
 impl Binding {
+    fn connector_column_source(&self) -> Option<Arc<str>> {
+        self.metadata_table
+            .map(|_| Arc::from(self.original.name.as_str()))
+    }
+
+    pub(crate) fn hidden(&self) -> &'static [Hidden] {
+        if self.metadata_table.is_some() {
+            return &[];
+        }
+        Hidden::fields(
+            self.original
+                .partition_keys
+                .as_ref()
+                .is_some_and(|keys| !keys.is_empty()),
+        )
+    }
+
     fn discover(
         self,
         projection: DiscoveryProjection,
         creation: &mut Creation<'_>,
     ) -> SchemaResult<DiscoveredRelation> {
+        let connector_column_source = self.connector_column_source();
         let mut columns = Vec::new();
         if let Some(p) = projection.columns {
             columns = creation.reserve(self.columns.len())?;
@@ -137,6 +157,7 @@ impl Binding {
             }
         }
         Ok(DiscoveredRelation {
+            connector_column_source,
             identity: self.identity,
             kind: DiscoveryRelationKind::Table,
             columns,
@@ -146,15 +167,53 @@ impl Binding {
         })
     }
     fn metadata(self, creation: &mut Creation<'_>) -> SchemaResult<ConnectorTableMetadata> {
-        let mut fields = creation.reserve(self.columns.len())?;
-        let mut types = creation.reserve(self.columns.len())?;
+        use novarocks_connector_types::{
+            ConnectorTableColumnPlanningFact as Fact, ConnectorTableColumnRole as Role,
+            ConnectorTableColumnVisibility as Visibility, RelationPushdown,
+        };
+        let total = self.columns.len() + self.hidden().len();
+        let mut fields = creation.reserve(total)?;
+        let mut types = creation.reserve(total)?;
+        let mut facts = creation.reserve(total)?;
         for c in &self.columns {
             creation.work(1)?;
             let (ty, binding) = c.typed(creation)?;
+            facts.push(Fact::new(
+                fields.len() as u32,
+                Visibility::Sql,
+                Role::Ordinary,
+            ));
             fields.push(creation.arc(Field::new(&c.name, ty, true))?);
             types.push(binding);
         }
+        for column in self.hidden() {
+            creation.work(1)?;
+            let (ty, binding) = column.typed(creation)?;
+            facts.push(Fact::new(
+                fields.len() as u32,
+                Visibility::Hidden,
+                Role::FileMetadata,
+            ));
+            fields.push(creation.arc(Field::new(column.name(), ty, true))?);
+            types.push(binding);
+        }
         let schema = creation.arc(Schema::new(fields))?;
+        let planning_facts = ConnectorTablePlanningFacts::try_new(
+            &schema,
+            facts,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )?
+        .with_row_count_column(self.row_count.clone())
+        .with_connector_column_source(self.connector_column_source())
+        .with_relation_pushdown(
+            if self.metadata_table == Some(MetadataTable::Properties) {
+                RelationPushdown::Disabled
+            } else {
+                RelationPushdown::PartitionSelection
+            },
+        );
         let execution = ConnectorReadExecutionSchema::try_new(
             schema.clone(),
             types.into_boxed_slice(),
@@ -169,20 +228,7 @@ impl Binding {
         )?;
         let header = ConnectorTableMetadataHeader {
             identity: self.identity.clone(),
-            planning_facts: ConnectorTablePlanningFacts::empty()
-                .with_row_count_column(self.row_count.clone())
-                .with_relation_pushdown(
-                    if self
-                        .original
-                        .partition_keys
-                        .as_ref()
-                        .is_some_and(|keys| !keys.is_empty())
-                    {
-                        novarocks_connector_types::RelationPushdown::PartitionSelection
-                    } else {
-                        novarocks_connector_types::RelationPushdown::Disabled
-                    },
-                ),
+            planning_facts,
             definition_facts: ConnectorTableDefinitionFacts::empty(),
             version: None,
             statistics_data_version: None,
@@ -201,7 +247,7 @@ impl Binding {
 }
 
 impl Catalog {
-    async fn observe(&self, r: &ConnectorTableRequest) -> Result<Table> {
+    async fn observe(&self, r: &ConnectorTableRequest) -> Result<(Table, Option<MetadataTable>)> {
         if matches!(
             r.resolution,
             ConnectorTableResolution::HistoricalSnapshot(_)
@@ -211,13 +257,35 @@ impl Catalog {
                 "Hive does not support snapshot selection",
             ));
         }
-        self.client
+        let missing = || Error::new(Kind::NotFound, "Hive table not found");
+        if let Some((kind, base)) = MetadataTable::requested(&r.table.table) {
+            match self
+                .client
+                .table(&r.context, &r.table.namespace, base)
+                .await?
+            {
+                Some(table) if kind.provided(&table)? => return Ok((table, Some(kind))),
+                None if kind == MetadataTable::Properties => return Err(missing()),
+                _ => {}
+            }
+        }
+        // An inapplicable system relation can still collide with a real HMS
+        // object. Only an ordinary lookup can distinguish it from absence.
+        let table = self
+            .client
             .table(&r.context, &r.table.namespace, &r.table.table)
             .await?
-            .ok_or_else(|| Error::new(Kind::NotFound, "Hive table not found"))
+            .ok_or_else(missing)?;
+        Ok((table, None))
     }
-    fn bind(&self, r: &ConnectorTableRequest, table: Table) -> Result<Binding> {
-        ordinary(&table)?;
+    fn bind(
+        &self,
+        r: &ConnectorTableRequest,
+        (table, metadata_table): (Table, Option<MetadataTable>),
+    ) -> Result<Binding> {
+        if metadata_table.is_none() {
+            ordinary(&table)?;
+        }
         let session = r.context.metadata_session(&self.key, self.runtime)?;
         let selected = match session.as_ref().and_then(|s| s.property(SESSION_PRECISION)) {
             None => self.precision,
@@ -231,7 +299,25 @@ impl Catalog {
                 ));
             }
         };
-        let columns = columns(&table, selected)?;
+        let columns = match metadata_table {
+            Some(kind) => kind.columns(&table)?,
+            None => {
+                let fields = columns(&table, selected)?;
+                let hidden = Hidden::fields(
+                    table
+                        .partition_keys
+                        .as_ref()
+                        .is_some_and(|keys| !keys.is_empty()),
+                );
+                if fields
+                    .iter()
+                    .any(|field| hidden.iter().any(|h| h.name() == field.name))
+                {
+                    return Err(invalid("Duplicate Hive column"));
+                }
+                fields
+            }
+        };
         let mut name = String::from("$rows");
         while columns.iter().any(|c| c.name == name) {
             name.push('_');
@@ -247,6 +333,7 @@ impl Catalog {
             }
         };
         Ok(Binding {
+            metadata_table,
             by_name,
             key: self.key.clone(),
             identity: r.table.clone(),
@@ -372,6 +459,10 @@ impl ConnectorMetadata for Catalog {
     ) -> SchemaResult<ConnectorTableMetadata> {
         Err(unsupported().into())
     }
+    fn may_inherit_column_permissions(&self, name: &str) -> bool {
+        MetadataTable::requested(name).is_some()
+    }
+
     fn supports_table_discovery(&self) -> bool {
         true
     }

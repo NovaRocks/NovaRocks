@@ -57,3 +57,6 @@ primary = "sql.cast"
 
 [case_functions.hive_nested_projection]
 primary = "row-type"
+
+[case_functions.hive_metadata_columns]
+primary = "catalog.listing"

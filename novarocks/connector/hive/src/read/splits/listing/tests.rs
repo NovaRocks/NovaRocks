@@ -183,6 +183,115 @@ fn object(path: &str, size: usize) -> String {
     )
 }
 
+#[test]
+fn path_matcher_distinguishes_null_domains_unknown_roots_and_errors() {
+    use novarocks_connector_types::{ConnectorValueType, Domain};
+
+    let ctx = request();
+    let stop = FileCancellation::from_connector_request(&ctx);
+    let path = "s3://one/p//f";
+    let domain = |domain| {
+        TupleDomain::with_column_domains(BTreeMap::from([("$path".into(), domain)])).unwrap()
+    };
+    for summary in [
+        TupleDomain::none(),
+        domain(Domain::only_null(ConnectorValueType::Varchar)),
+    ] {
+        let filter = PathFilter {
+            summary,
+            predicate: Some(Arc::new(|_, _, _| panic!("domain rejects first"))),
+        };
+        assert!(!path_matcher(Some(&filter), &ctx, &stop)(path).unwrap());
+    }
+    let deadline = ctx.deadline();
+    let mixed = PathFilter {
+        summary: TupleDomain::all(),
+        predicate: Some(Arc::new(move |values, limit, cancelled| {
+            assert_eq!(limit, deadline);
+            if cancelled() {
+                return Err(Error::new(Kind::Cancelled, "stopped path predicate"));
+            }
+            assert_eq!(values.len(), 1);
+            assert_eq!(values["$path"], Some(ConnectorValue::Varchar(path.into())));
+            // The other side of the OR still needs a row value.
+            Ok(!values.contains_key("amount"))
+        })),
+    };
+    let matches = path_matcher(Some(&mixed), &ctx, &stop);
+    assert!(matches(path).unwrap());
+    stop.cancel();
+    assert_eq!(matches(path).unwrap_err().kind(), Kind::Cancelled);
+}
+
+#[tokio::test]
+async fn path_filters_see_manifest_targets_without_changing_cached_directories_or_duplicates() {
+    use novarocks_connector_types::Domain;
+
+    let (listener, listing) = fixture("READ_ALL").await;
+    let body = "s3://one/p//a\ns3://one/p//b\ns3://one/p//a";
+    let mut script = Vec::new();
+    for first in [true, false] {
+        script.push(Response::page(
+            "prefix=links/",
+            &object("links/ref", body.len()),
+            false,
+        ));
+        script.push(Response {
+            expected: "/one/links/ref ",
+            status: "200 OK",
+            body: body.into(),
+        });
+        if first {
+            let contents = object("p//a", 7) + &object("p//b", 9);
+            script.push(Response::page("prefix=p//", &contents, false));
+        }
+    }
+    exercise(listener, script, async {
+        let b = Domain::single_value(ConnectorValue::Varchar("s3://one/p//b".into())).unwrap();
+        let by_domain = PathFilter {
+            summary: TupleDomain::with_column_domains(BTreeMap::from([("$path".into(), b)])).unwrap(),
+            predicate: None,
+        };
+        let by_expression = PathFilter {
+            summary: TupleDomain::all(),
+            predicate: Some(Arc::new(|values, _, _| {
+                Ok(matches!(&values["$path"], Some(ConnectorValue::Varchar(s)) if s.ends_with("/a")))
+            })),
+        };
+        for (filter, expected) in [
+            (by_domain, vec![("s3://one/p//b", 9)]),
+            (by_expression, vec![("s3://one/p//a", 7), ("s3://one/p//a", 7)]),
+        ] {
+            let table = Table {
+                id: [3; 16],
+                source: Some(SchemaTableName::try_new("sales", "orders").unwrap()),
+                directory: Some(Directory::Symlink("s3://one/links".into())),
+                path_filter: Some(filter),
+                metadata_kind: None,
+                metadata: None,
+                partitions: None,
+                recursive: false,
+                by_name: true,
+                blocked: false,
+                splittable: true,
+                columns: Vec::new(),
+                row_count: "$rows".into(),
+            };
+            let ctx = request();
+            let stop = FileCancellation::from_connector_request(&ctx);
+            let mut files = directory(&listing, &ctx, &table, None, false, &stop);
+            for (path, size) in expected {
+                let mut file = files.try_next().await.unwrap().unwrap();
+                let split = file.take(table.id, listing.loaders.splits).unwrap();
+                assert!(split.belongs_to(&table));
+                assert_eq!(split.path, path);
+                assert_eq!(split.size, size);
+            }
+            assert!(files.try_next().await.unwrap().is_none());
+        }
+    }).await;
+}
+
 #[tokio::test]
 async fn a_hit_replays_only_the_archive_filtered_files_across_pages() {
     // Same wire observations as the storage deployment pagination fixture.

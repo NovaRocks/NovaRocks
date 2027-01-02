@@ -132,6 +132,13 @@ fn single(path: &str) -> File {
     }
 }
 
+fn range(split: &Split) -> &FileSplit {
+    let Split::File(file) = split else {
+        panic!("expected a file range")
+    };
+    file
+}
+
 #[tokio::test]
 async fn wake_before_pending_and_a_nonempty_terminal_batch_are_not_lost() {
     let mut position = 0;
@@ -195,7 +202,7 @@ async fn a_pending_tail_allows_delivery_and_its_failure_is_retained_until_close(
     let Poll::Ready(Ok(batch)) = source.poll_next_batch(&mut cx, 2, &all) else {
         panic!("first file missing")
     };
-    assert_eq!(batch.splits()[0].path, "a");
+    assert_eq!(range(&batch.splits()[0]).path, "a");
     assert!(!batch.no_more_splits());
     assert!(source.poll_next_batch(&mut cx, 2, &all).is_pending());
     assert!(
@@ -223,15 +230,16 @@ fn metadata_limit_counts_exactly_one_charge_until_the_last_range_or_discard() {
     queue.push(short).unwrap();
     let take = |file: &mut File| file.take([0; 16], SETTINGS).map(Some);
     let first = queue.borrow(1, take).unwrap();
-    assert_eq!(first[0].length, 75 * 1024 * 1024);
+    assert_eq!(range(&first[0]).length, 75 * 1024 * 1024);
     let discarded = queue.borrow(1, |_| Ok(None)).unwrap();
     assert!(discarded.is_empty());
     let error = queue.push(single("bbb")).unwrap_err();
     assert!(error.message().contains(&(limit + 1).to_string()));
     queue.push(single("bb")).unwrap();
     let last = queue.borrow(2, take).unwrap();
+    let end = range(&last[0]);
     assert_eq!(
-        (last[0].start, last[0].length),
+        (end.start, end.length),
         (75 * 1024 * 1024, 75 * 1024 * 1024)
     );
     queue.push(single("long")).unwrap();
@@ -259,7 +267,7 @@ async fn count_limit_resumes_the_producer_only_after_finishing_a_file() {
             .await
             .unwrap();
         assert_eq!(batch.splits().len(), 1);
-        assert_eq!(batch.splits()[0].path, path);
+        assert_eq!(range(&batch.splits()[0]).path, path);
         assert_eq!(pulled.load(Ordering::Relaxed), count);
         assert!(!source.is_finished());
     }

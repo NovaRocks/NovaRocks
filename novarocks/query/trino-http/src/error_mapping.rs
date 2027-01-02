@@ -23,10 +23,10 @@ use novarocks_execution_types::failure::connector_reason::{
     CatalogDdlFailure, DDL_CATALOG_ALREADY_EXISTS, DDL_CATALOG_NOT_FOUND, DDL_COLUMN_NOT_FOUND,
     DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND, DDL_MATERIALIZED_VIEW_ALREADY_EXISTS, DDL_NOT_SUPPORTED,
     DDL_RELATION_ALREADY_EXISTS, DDL_RELATION_NOT_FOUND, DDL_SCHEMA_NOT_EMPTY,
-    DDL_SCHEMA_NOT_FOUND, HIVE_INVALID_TIMESTAMP_COERCION, ICEBERG_COMMIT_ERROR,
-    ICEBERG_CREATE_NAMESPACE_NOT_FOUND, ICEBERG_DUPLICATE_ROW_FIELD_NAME, ICEBERG_FILESYSTEM_ERROR,
-    ICEBERG_INVALID_METADATA, ICEBERG_TABLE_ALREADY_EXISTS, PROCEDURE_ARGUMENT_INVALID,
-    REGISTER_TABLE_DISABLED,
+    DDL_SCHEMA_NOT_FOUND, HIVE_INVALID_METADATA, HIVE_INVALID_TIMESTAMP_COERCION,
+    ICEBERG_COMMIT_ERROR, ICEBERG_CREATE_NAMESPACE_NOT_FOUND, ICEBERG_DUPLICATE_ROW_FIELD_NAME,
+    ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA, ICEBERG_TABLE_ALREADY_EXISTS,
+    PROCEDURE_ARGUMENT_INVALID, REGISTER_TABLE_DISABLED,
 };
 use novarocks_execution_types::failure::{
     FailureClass, FailureEvidence, FailureProjection, domain,
@@ -225,6 +225,7 @@ enum Code {
     HiveExceededPartitionLimit,
     HivePartitionDroppedDuringQuery,
     HivePartitionSchemaMismatch,
+    HiveInvalidMetadata,
     HiveInvalidTimestampCoercion,
     IcebergFilesystemError,
     IcebergCommitError,
@@ -373,6 +374,7 @@ impl Code {
             IcebergInvalidMetadata => (0x0504_0001, "ICEBERG_INVALID_METADATA", EXTERNAL),
             IcebergFilesystemError => (0x0504_0008, "ICEBERG_FILESYSTEM_ERROR", EXTERNAL),
             IcebergCommitError => (0x0504_000C, "ICEBERG_COMMIT_ERROR", EXTERNAL),
+            HiveInvalidMetadata => (0x0100_000c, "HIVE_INVALID_METADATA", EXTERNAL),
             HiveInvalidTimestampCoercion => {
                 (0x0100_002b, "HIVE_INVALID_TIMESTAMP_COERCION", EXTERNAL)
             }
@@ -958,6 +960,7 @@ fn service_error(
                 | Code::HiveExceededSplitBufferingLimit
                 | Code::HiveExceededPartitionLimit
                 | Code::HivePartitionSchemaMismatch
+                | Code::HiveInvalidMetadata
                 | Code::HiveInvalidTimestampCoercion
                 | Code::TableAlreadyExists
                 | Code::NoNodesAvailable
@@ -1118,6 +1121,7 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
             Code::HiveExceededSplitBufferingLimit
                 | Code::HiveExceededPartitionLimit
                 | Code::HivePartitionSchemaMismatch
+                | Code::HiveInvalidMetadata
                 | Code::HiveInvalidTimestampCoercion
                 | Code::TableAlreadyExists
                 | Code::NoNodesAvailable
@@ -1239,6 +1243,11 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     };
     use novarocks_execution_types::failure::sql_reason::OPTIMIZER_TIMEOUT;
     match (fact.class(), fact.reason()) {
+        (FailureClass::Data, HIVE_INVALID_METADATA)
+            if fact.evidence() == FailureEvidence::Originating =>
+        {
+            return Code::HiveInvalidMetadata;
+        }
         (FailureClass::Data, HIVE_INVALID_TIMESTAMP_COERCION)
             if fact.evidence() == FailureEvidence::Originating =>
         {

@@ -4,6 +4,7 @@
 pub mod cache;
 mod columns;
 mod discovery;
+mod hidden;
 pub mod metadata_table;
 mod partition_name;
 pub mod properties;
