@@ -114,6 +114,14 @@ pub(crate) fn query_rewrite_pipeline() -> RewritePipeline {
             RewritePhase::StructuralRewrite,
             rules::column_pruning_rules(),
         ),
+        // Only retained calls may introduce grouping expressions.
+        RewriteStage::new(
+            "SingleDistinctAggregationToGroupBy",
+            RewritePhase::StructuralRewrite,
+            vec![Box::new(
+                rules::single_distinct_aggregation_to_group_by::SingleDistinctAggregationToGroupBy,
+            )],
+        ),
         // Only the surviving calls decide the ranking path and its bound.
         RewriteStage::new(
             "RankingWindowPredicatePushdown",

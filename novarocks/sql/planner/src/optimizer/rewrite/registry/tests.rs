@@ -50,6 +50,7 @@ fn query_pipeline_uses_expected_stage_order_and_rules() {
             "AggregatePushdown",
             "TagRequiredColumns",
             "ColumnPruning",
+            "SingleDistinctAggregationToGroupBy",
             "RankingWindowPredicatePushdown",
         ]
     );
@@ -104,6 +105,7 @@ fn query_pipeline_uses_expected_stage_order_and_rules() {
             "PushSemiAntiRightOnlyCondition",
             "RankingWindowPredicatePushdown",
             "RewriteCalendarPreimage",
+            "SingleDistinctAggregationToGroupBy",
             "TagRequiredColumns",
             "UnionDistinctToAggregate",
         ]
@@ -148,6 +150,9 @@ fn rewrite_registry_recognizes_migrated_query_rules() {
     assert!(is_known_rewrite_rule_name("ApplyToWindow"));
     // Ranking window predicate pushdown skeleton (Tasks 4.1+4.2).
     assert!(is_known_rewrite_rule_name("RankingWindowPredicatePushdown"));
+    assert!(is_known_rewrite_rule_name(
+        "SingleDistinctAggregationToGroupBy"
+    ));
     assert!(is_known_rewrite_rule_name("UnionDistinctToAggregate"));
     // Constant folding (LogicalNormalize, before any structural rewrite).
     assert!(is_known_rewrite_rule_name("FoldConstant"));
