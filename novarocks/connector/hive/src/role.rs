@@ -66,6 +66,7 @@ impl ConnectorExecutionDistribution for Catalog {
 }
 
 pub(crate) struct Catalog {
+    pub(crate) parquet: crate::properties::parquet::Settings,
     pub(crate) recursive: bool,
     pub(crate) partitions: crate::properties::PartitionSettings,
     pub(crate) iceberg_catalog: Option<String>,
@@ -184,6 +185,7 @@ impl ConnectorCatalogControlFactory for Factory {
                 .cloned()
                 .ok_or_else(|| invalid_definition("Missing Hive catalog policy"))?;
             let catalog = Arc::new(Catalog {
+                parquet: config.parquet,
                 file_cache: Arc::new(crate::read::DirectoryCache::new(
                     runtime,
                     config.file_cache.clone(),

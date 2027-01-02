@@ -21,11 +21,13 @@ pub const FOOTER: &str = "parquet.footer-read-size";
 pub const MAX_FOOTER: &str = "parquet.max-footer-read-size";
 pub const MAX_PAGE: &str = "parquet.max-page-read-size";
 
+pub(crate) const MAX_SMALL_FILE_BYTES: u64 = 15 * 1024 * 1024;
+
 pub fn size(key: &str, raw: &str) -> Option<u64> {
     const MB: u64 = 1024 * 1024;
     let bytes = novarocks_config_value::parse_data_size(raw).ok()?;
     match key {
-        SMALL if bytes > 15 * MB => None,
+        SMALL if bytes > MAX_SMALL_FILE_BYTES => None,
         BUFFER if bytes < MB => None,
         FOOTER if !(8..=128 * MB).contains(&bytes) => None,
         MAX_PAGE if bytes < 4 * MB => None,

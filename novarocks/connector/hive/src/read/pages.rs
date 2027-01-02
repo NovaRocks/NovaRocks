@@ -334,8 +334,45 @@ struct Pages {
     cancellation: FileCancellation,
 }
 
+// The scan carries only the six session-dependent values. Footer, page
+// and range limits remain local to the installed worker catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ParquetExecution {
+    ignore_statistics: bool,
+    column_index: bool,
+    bloom: bool,
+    small: u64,
+    rows: std::num::NonZeroUsize,
+    bytes: u64,
+}
+
+impl ParquetExecution {
+    pub(super) fn validate(&self) -> Result<(), Error> {
+        if i32::try_from(self.rows.get())
+            .ok()
+            .and_then(settings::row_count)
+            .is_none()
+            || self.small > settings::MAX_SMALL_FILE_BYTES
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn apply(&self, mut settings: ParquetSettings) -> ParquetSettings {
+        settings.ignore_statistics = self.ignore_statistics;
+        settings.io.enable_parquet_reader_page_index = self.column_index;
+        settings.leaf.use_bloom_filter = self.bloom;
+        settings.leaf.small_file_threshold = self.small;
+        settings.sizing.max_read_rows = self.rows;
+        settings.sizing.max_read_bytes = self.bytes;
+        settings
+    }
+}
+
 impl ParquetSettings {
-    fn resolve(mut self, session: &ConnectorSession) -> Result<Self, Error> {
+    pub(super) fn freeze(self, session: &ConnectorSession) -> Result<ParquetExecution, Error> {
         use settings::*;
         let flag = |name, default| match session.property(name) {
             Some(ConnectorValue::Boolean(v)) => Ok(*v),
@@ -347,29 +384,28 @@ impl ParquetSettings {
             None => Ok(default),
             _ => Err(invalid()),
         };
-        self.ignore_statistics = flag(SESSION_IGNORE, self.ignore_statistics)?;
-        self.io.enable_parquet_reader_page_index =
-            flag(SESSION_INDEX, self.io.enable_parquet_reader_page_index)?;
-        self.leaf.use_bloom_filter = flag(SESSION_BLOOM, self.leaf.use_bloom_filter)?;
-        self.leaf.small_file_threshold =
-            bytes(SESSION_SMALL, SMALL, self.leaf.small_file_threshold)?;
-        self.sizing.max_read_bytes = bytes(SESSION_BLOCK, BLOCK, self.sizing.max_read_bytes)?;
-        if let Some(value) = session.property(SESSION_ROWS) {
-            let ConnectorValue::Integer(n) = value else {
-                return Err(invalid());
-            };
-            self.sizing.max_read_rows = row_count(*n).ok_or_else(invalid)?;
-        }
-        Ok(self)
+        let rows = match session.property(SESSION_ROWS) {
+            Some(ConnectorValue::Integer(n)) => row_count(*n).ok_or_else(invalid)?,
+            None => self.sizing.max_read_rows,
+            _ => return Err(invalid()),
+        };
+        Ok(ParquetExecution {
+            ignore_statistics: flag(SESSION_IGNORE, self.ignore_statistics)?,
+            column_index: flag(SESSION_INDEX, self.io.enable_parquet_reader_page_index)?,
+            bloom: flag(SESSION_BLOOM, self.leaf.use_bloom_filter)?,
+            small: bytes(SESSION_SMALL, SMALL, self.leaf.small_file_threshold)?,
+            bytes: bytes(SESSION_BLOCK, BLOCK, self.sizing.max_read_bytes)?,
+            rows,
+        })
     }
 }
 
 impl TypedConnectorPageSourceProvider<Runtime> for Provider {
     fn create_page_stream(
         &self,
-        session: &ConnectorSession,
+        _: &ConnectorSession,
         table: &Table,
-        _: Option<&()>,
+        execution: Option<&ParquetExecution>,
         split: &Split,
         _: u64,
         keys: &[Assignment<Key>],
@@ -392,7 +428,7 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
         let zone = self.zone;
         let resources = self.resources.clone();
         let request = self.request.clone();
-        let options = self.options.resolve(session)?;
+        let options = execution.ok_or_else(invalid)?.apply(self.options);
         let storage = self.storage.clone();
         let turn = turn.clone();
         let context = storage.scan_context(

@@ -16,7 +16,7 @@
 // under the License.
 
 //! The wire payload contains only selected fields and statement-local facts.
-use super::{Key, Runtime, Split, Table};
+use super::{Key, Runtime, Split, Table, pages::ParquetExecution};
 use novarocks_connector_api::{
     ConnectorReadProgramCompiler,
     connector::{
@@ -96,14 +96,16 @@ fn relation(
     b: &ConnectorReadBinding,
     r: &ConnectorReadRelationPayload,
     control: &dyn PureCompileControl,
-) -> Result<Table, Error> {
+) -> Result<(Table, ParquetExecution), Error> {
     if b.connector_name().as_str() != crate::CONNECTOR_NAME {
         return Err(invalid());
     }
     decode::<()>(b, r.view(), Category::ReadView, control)?;
-    let t = decode(b, r.table(), Category::ReadTable, control)?;
+    let (t, execution): (Table, ParquetExecution) =
+        decode(b, r.table(), Category::ReadTable, control)?;
+    execution.validate().map_err(domain)?;
     verify_kind(r.kind())?;
-    Ok(t)
+    Ok((t, execution))
 }
 impl ConnectorReadWireEncoder for Codec {
     fn owner(&self) -> &str {
@@ -114,10 +116,15 @@ impl ConnectorReadWireEncoder for Codec {
         r: &ConnectorReadRelation,
     ) -> Result<ConnectorReadRelationPayload, Error> {
         let table = self.0.table(r.table()).map_err(domain)?;
+        let execution = self
+            .0
+            .read_execution(r)
+            .map_err(domain)?
+            .ok_or_else(invalid)?;
         verify_kind(r.kind())?;
         Ok(ConnectorReadRelationPayload::new(
             r.kind(),
-            self.encode(Category::ReadTable, table)?,
+            self.encode(Category::ReadTable, &(table, execution))?,
             self.encode_transaction_payload(r.transaction())?,
         ))
     }
@@ -149,12 +156,12 @@ impl ConnectorReadWireDecoder for Codec {
         r: &ConnectorReadRelationPayload,
         control: &dyn PureCompileControl,
     ) -> Result<ConnectorReadRelation, Error> {
-        let t = relation(self.0.binding(), r, control)?;
-        Ok(ConnectorReadRelation::new(
-            r.kind(),
-            self.0.wrap_table(t),
-            self.0.wrap_transaction(()),
-        ))
+        let (t, execution) = relation(self.0.binding(), r, control)?;
+        let decoded =
+            ConnectorReadRelation::new(r.kind(), self.0.wrap_table(t), self.0.wrap_transaction(()));
+        self.0
+            .bind_read_execution(decoded, execution)
+            .map_err(domain)
     }
     fn decode_column_payload(
         &self,
@@ -226,7 +233,7 @@ impl ConnectorReadProgramCompiler for ReadCompiler {
     ) -> Result<ConnectorReadRelationRecipeDraft, Failure> {
         let draft = frozen.scan().recipe();
         let b = draft.binding();
-        let table = relation(b, draft.relation(), control).map_err(lift)?;
+        let (table, _) = relation(b, draft.relation(), control).map_err(lift)?;
         let keys = table.keys();
         if keys.len() != draft.columns().len() {
             return Err(lift(invalid()));

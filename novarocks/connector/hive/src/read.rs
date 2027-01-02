@@ -453,7 +453,15 @@ impl TypedConnectorReadRuntime for Runtime {
     type Table = Table;
     type Transaction = ();
     type Column = Key;
-    type Execution = ();
+    type Execution = pages::ParquetExecution;
+    fn freeze_read_execution(
+        &self,
+        session: &ConnectorSession,
+        _: &Table,
+    ) -> Result<Option<Self::Execution>, Error> {
+        let catalog = self.catalog.as_ref().ok_or_else(invalid)?;
+        catalog.parquet.freeze(session).map(Some)
+    }
     type Split = Split;
     fn binding(&self) -> &ConnectorReadBinding {
         &self.binding
