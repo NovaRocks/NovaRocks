@@ -60,7 +60,7 @@ fn try_compile(
         true,
     ));
     try_sql_source_with_optimizer_in(
-        installed![Window, Aggregate, Numeric, Value, Conversion],
+        installed![Window, Aggregate, Numeric, Value, Conversion, System],
         sql,
         &fields,
         Default::default(),
@@ -541,6 +541,9 @@ fn check_grouping_before_distinct_sort_key_membership() {
         "SELECT DISTINCT a FROM fixture.source GROUP BY a ORDER BY max(b), k",
         "SELECT (SELECT t.a) FROM fixture.source t ORDER BY count(*)",
         "SELECT 1 FROM fixture.source t ORDER BY (SELECT t.a), count(*)",
+        "SELECT DISTINCT 1 FROM fixture.source t ORDER BY (SELECT t.a), count(*)",
+        "SELECT a FROM fixture.source ORDER BY count(*) IN (SELECT BIGINT '1')",
+        "SELECT a FROM fixture.source ORDER BY count(*) = ANY (SELECT BIGINT '1')",
     ] {
         let error = rejection(sql, None);
         assert_eq!(
@@ -556,6 +559,18 @@ fn check_grouping_before_distinct_sort_key_membership() {
         )
         .kind(),
         AnalyzeErrorKind::ExpressionNotInDistinct
+    );
+    assert_eq!(
+        rejection(
+            "SELECT DISTINCT 1 FROM fixture.source t ORDER BY (SELECT 1), count(*)",
+            None
+        )
+        .kind(),
+        AnalyzeErrorKind::ExpressionNotInDistinct
+    );
+    compile(
+        "SELECT 1 FROM fixture.source ORDER BY count(*) IN (SELECT BIGINT '1')",
+        None,
     );
     compile(
         "SELECT (SELECT 1) FROM fixture.source ORDER BY count(*)",

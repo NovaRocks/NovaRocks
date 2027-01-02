@@ -140,10 +140,23 @@ impl AnalyzerContext<'_> {
         // An ordinary aggregate in any sort key groups the entire input.
         // Check grouping before DISTINCT and before binding output references.
         if let (Some(select), ast::SetExpr::Select(input)) = (scope.select, syntax) {
-            let grouped = select.has_aggregation || sort_items.iter().any(|item| {
-                matches!(&item.key, QuerySortKey::Computed(key)
-                    if any_expression(key, &|expr| matches!(expr.kind, ExprKind::AggregateCall { .. })))
-            });
+            // IN and quantified comparisons keep the left operand on the
+            // subquery request. It belongs to this SELECT, unlike the RHS.
+            let aggregates = |key: &TypedExpr| {
+                any_expression(key, &|expr| {
+                    matches!(expr.kind, ExprKind::AggregateCall { .. })
+                })
+            };
+            let grouped = select.has_aggregation
+                || sort_items.iter().any(
+                    |item| matches!(&item.key, QuerySortKey::Computed(key) if aggregates(key)),
+                )
+                || self
+                    .collected_subqueries
+                    .borrow()
+                    .iter()
+                    .filter_map(|info| info.bound.probe())
+                    .any(aggregates);
             if grouped && !select.has_aggregation {
                 self.check_grouped_window_definitions(&input.windows, &select.group_by)?;
                 // Only ORDER BY introduced aggregation. SELECT subqueries
@@ -204,15 +217,16 @@ impl AnalyzerContext<'_> {
                         .collect();
                 }
             }
+            // Validate the correlations in sort keys before DISTINCT, too.
+            if let QueryBody::Select(select) = body {
+                select.has_aggregation = grouped;
+                self.rewrite_order_aggregate_subqueries(select, &mut sort_items)?;
+            }
             if let Some(span) = missing_output {
                 return Err(AnalyzeError::expression_not_in_distinct(
                     "For SELECT DISTINCT, ORDER BY expressions must appear in select list",
                     span,
                 ));
-            }
-            // ORDER BY subqueries must see the same grouping as the sort keys.
-            if let QueryBody::Select(select) = body {
-                select.has_aggregation = grouped;
             }
         }
         Ok(sort_items)
@@ -438,7 +452,7 @@ impl AnalyzerContext<'_> {
 
     /// Compute the scalar subqueries that the aggregates of the sort keys read,
     /// below the same aggregation as those of SELECT and HAVING.
-    pub(super) fn rewrite_order_aggregate_subqueries(
+    fn rewrite_order_aggregate_subqueries(
         &self,
         select: &mut ResolvedSelect,
         order_by: &mut [QuerySortItem],

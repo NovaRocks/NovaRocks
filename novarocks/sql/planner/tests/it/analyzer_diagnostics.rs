@@ -707,3 +707,17 @@ fn distinct_lexical_bindings_do_not_match_group_keys() {
         );
     }
 }
+
+#[test]
+fn grouping_recognizes_aggregates_inside_datetime_expressions() {
+    for expr in ["max(ts) AT TIME ZONE 'UTC'", "max(ts) AT LOCAL"] {
+        let sql =
+            format!("SELECT a, {expr} FROM (VALUES (1, TIMESTAMP '2020-01-01 00:00:00')) t(a, ts)");
+        let error = rejection(&sql, &[&Aggregate, &Temporal, &Value, &Text]);
+        assert_eq!(
+            error.kind(),
+            AnalyzeErrorKind::ExpressionNotAggregate,
+            "{sql}: {error}"
+        );
+    }
+}

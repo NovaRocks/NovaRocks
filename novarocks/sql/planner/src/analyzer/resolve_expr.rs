@@ -3827,6 +3827,15 @@ impl<'a> super::AnalyzerContext<'a> {
                         .as_ref()
                         .is_some_and(|value| self.expr_contains_aggregate(value))
             }
+            ast::Expr::AtLocal(node) => self.expr_contains_aggregate(&node.value),
+            ast::Expr::AtTimeZone(node) => {
+                self.expr_contains_aggregate(&node.value)
+                    || self.expr_contains_aggregate(&node.time_zone)
+            }
+            ast::Expr::IntervalValueExpression(node) => {
+                self.expr_contains_aggregate(&node.left)
+                    || self.expr_contains_aggregate(&node.right)
+            }
             ast::Expr::Extract(node) => self.expr_contains_aggregate(&node.expression),
             ast::Expr::If(node) => {
                 self.expr_contains_aggregate(&node.condition)

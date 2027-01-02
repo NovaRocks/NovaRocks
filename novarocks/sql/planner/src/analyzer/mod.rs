@@ -1463,14 +1463,13 @@ impl<'a> AnalyzerContext<'a> {
             let (mut body, body_output) = ctx.analyze_set_expr(set_expr)?;
 
             // Analyze ORDER BY
-            let mut order_by = ctx.analyze_order_by(
+            let order_by = ctx.analyze_order_by(
                 modifiers.order_by.as_ref(),
                 set_expr,
                 &body_output,
                 &mut body,
             )?;
             if let QueryBody::Select(select) = &mut body {
-                ctx.rewrite_order_aggregate_subqueries(select, &mut order_by)?;
                 ctx.validate_grouping_calls(&select.group_by)?;
                 ctx.append_grouping_calls(select);
             }
