@@ -33,8 +33,8 @@ use crate::analysis::walk::{
     Visit, rewrite_expression, try_for_each_query_expression, try_walk_expression,
 };
 use crate::analysis::{
-    AggregateOccurrence, AnalyzedOutputField, ExprKind, LocalBindingId, QueryBody, QuerySortItem,
-    QuerySortKey, ResolvedSelect, SubqueryInfo, TypedExpr, any_expression,
+    AggregateOccurrence, AnalyzedOutputField, ExprKind, QueryBody, QuerySortItem, QuerySortKey,
+    ResolvedSelect, SubqueryInfo, TypedExpr, any_expression,
 };
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 use crate::column_id::ColumnId;
@@ -138,7 +138,7 @@ impl AnalyzerContext<'_> {
             });
         }
         // An ordinary aggregate in any sort key groups the entire input.
-        // Check every window before replacing the temporary output bindings.
+        // Check grouping before DISTINCT and before binding output references.
         if let (Some(select), ast::SetExpr::Select(input)) = (scope.select, syntax) {
             let grouped = select.has_aggregation || sort_items.iter().any(|item| {
                 matches!(&item.key, QuerySortKey::Computed(key)
@@ -146,42 +146,38 @@ impl AnalyzerContext<'_> {
             });
             if grouped && !select.has_aggregation {
                 self.check_grouped_window_definitions(&input.windows, &select.group_by)?;
+                // Only ORDER BY introduced aggregation. SELECT subqueries
+                // already have result symbols, so validate their inputs too.
+                let results = select
+                    .subqueries
+                    .iter()
+                    .map(|q| q.output_column.column_ref())
+                    .collect::<Vec<_>>();
                 for item in &select.projection {
-                    self.check_grouped_window_inputs(
-                        &item.expr,
-                        &select.group_by,
-                        input.span,
-                        false,
-                    )?;
+                    self.check_projection_grouping(item, &results, input.span)?;
+                }
+                if !select.subqueries.is_empty() {
+                    self.check_grouped_subqueries(select, &scope.names, &select.subqueries)?;
                 }
             }
+            let mut missing_output = None;
             for (item, original) in sort_items.iter_mut().zip(&order_by.items) {
                 let QuerySortKey::Computed(key) = &mut item.key else {
                     continue;
                 };
                 if grouped {
-                    // SELECT outputs are available on every grouped row. Columns
-                    // of an enclosing query hold one value for all rows.
+                    // SELECT outputs are available on every grouped row.
                     let mut inputs = key.clone();
-                    let mut keys = select.group_by.clone();
                     rewrite_expression(&mut inputs, &mut |expr| {
                         if scope.bindings.position(expr).is_some() {
                             expr.kind = ExprKind::StaticMark;
-                        } else if let ExprKind::ColumnRef { column_id, .. } = &expr.kind
-                            && (scope.names.level(*column_id) > 0
-                                || self.is_enclosing_column(*column_id))
-                        {
-                            keys.push(expr.clone());
                         }
                         true
                     });
-                    self.check_grouped_window_inputs(
-                        &inputs,
-                        &keys,
-                        original.sort_key.span(),
-                        true,
-                    )?;
-                    self.check_auto_grouped(&inputs, original.sort_key.span())?;
+                    self.check_grouped(&inputs, &select.group_by, original.sort_key.span())?;
+                }
+                if select.distinct {
+                    missing_output.get_or_insert(original.sort_key.span());
                 }
                 bind_outputs(key, &scope);
                 for info in self.collected_subqueries.borrow_mut().iter_mut() {
@@ -201,6 +197,12 @@ impl AnalyzerContext<'_> {
                         })
                         .collect();
                 }
+            }
+            if let Some(span) = missing_output {
+                return Err(AnalyzeError::expression_not_in_distinct(
+                    "For SELECT DISTINCT, ORDER BY expressions must appear in select list",
+                    span,
+                ));
             }
         }
         Ok(sort_items)
@@ -308,12 +310,6 @@ impl AnalyzerContext<'_> {
             if let Some(position) = self.matching_select_item(&key, &subqueries, items)? {
                 return Ok(QuerySortKey::Output(position));
             }
-        }
-        if select.distinct {
-            return Err(AnalyzeError::expression_not_in_distinct(
-                "For SELECT DISTINCT, ORDER BY expressions must appear in select list",
-                span,
-            ));
         }
         Ok(QuerySortKey::Computed(key))
     }
@@ -566,15 +562,9 @@ impl AnalyzerContext<'_> {
         keys: &mut SelectItemKeys,
         subquery: impl Fn(usize) -> Option<&'s SubqueryInfo>,
     ) -> Result<(), AnalyzeError> {
-        let mut slots = HashMap::new();
-        let mut locals = HashMap::new();
         let mut missing = false;
         let state = self.grouping_scope.borrow().clone();
         let calls = state.as_ref().map(|state| state.calls.borrow());
-        let mut slot_of = |slot: i32| {
-            let next = slots.len() as i32;
-            *slots.entry(slot).or_insert(next)
-        };
         let mut failure = None;
         rewrite_expression(expr, &mut |expr| {
             if failure.is_some() || missing {
@@ -587,16 +577,6 @@ impl AnalyzerContext<'_> {
                 }
             }
             match &mut expr.kind {
-                ExprKind::LambdaFunction { params, .. } => {
-                    for param in params {
-                        param.slot_id = slot_of(param.slot_id);
-                    }
-                }
-                ExprKind::LambdaParamRef { slot_id, .. } => *slot_id = slot_of(*slot_id),
-                ExprKind::Let { binding, .. } | ExprKind::LocalValue(binding) => {
-                    let next = LocalBindingId(locals.len() as u32);
-                    *binding = *locals.entry(*binding).or_insert(next);
-                }
                 ExprKind::AggregateCall { occurrence, .. } => {
                     *occurrence = keys.occurrence.clone();
                 }

@@ -3396,20 +3396,15 @@ impl<'a> super::AnalyzerContext<'a> {
             let spec = &definition.specification;
             if let Some(frame) = &spec.window_frame {
                 for input in window.frame.iter().flat_map(WindowFrame::inputs) {
-                    self.check_grouped_window_inputs(input, keys, frame.span, true)?;
+                    self.check_grouped(input, keys, frame.span)?;
                 }
             }
             for (key, syntax) in window.partition_by.iter().zip(&spec.partition_by) {
-                self.check_grouped_window_inputs(key, keys, syntax.span(), true)?;
+                self.check_grouped(key, keys, syntax.span())?;
             }
             if let Some(order) = &spec.order_by {
                 for (key, syntax) in window.order_by.iter().zip(&order.items) {
-                    self.check_grouped_window_inputs(
-                        &key.expr,
-                        keys,
-                        syntax.sort_key.span(),
-                        true,
-                    )?;
+                    self.check_grouped(&key.expr, keys, syntax.sort_key.span())?;
                 }
             }
         }

@@ -650,3 +650,59 @@ fn nearest_limits_the_left_scope_to_predicates_and_hides_the_original_alias() {
     assert_eq!(error.kind(), K::TypeMismatch, "{error}");
     assert_eq!(error.span().unwrap().start(), sql.rfind("t.k").unwrap());
 }
+
+#[test]
+fn grouped_inputs_report_the_ungrouped_column_and_clause() {
+    for (projection, tail, clause) in [
+        ("b, count(*)", "", "b"),
+        ("b + 1", " GROUP BY a", "b + 1"),
+        ("*", " GROUP BY a", "*"),
+        ("(ROW(a, b)).*", " GROUP BY a", "(ROW(a, b)).*"),
+        ("a", " GROUP BY a HAVING b > 1", "b > 1"),
+        ("count(*)", " HAVING max(a) > b", "max(a) > b"),
+        ("1", " HAVING b > 0", "b > 0"),
+        (
+            "a",
+            " GROUP BY GROUPING SETS ((a), ()) HAVING b > 1",
+            "b > 1",
+        ),
+        ("DISTINCT b, min(a)", " HAVING min(a) >= 1", "b"),
+    ] {
+        let sql = format!("SELECT {projection} FROM (VALUES (1, 2)) t(a, b){tail}");
+        let error = rejection(&sql, &[&Aggregate, &Numeric, &Value, &Collection]);
+        assert_eq!(
+            error.kind(),
+            AnalyzeErrorKind::ExpressionNotAggregate,
+            "{sql}: {error}"
+        );
+        assert!(
+            error.message().to_ascii_lowercase().contains("'b'"),
+            "{sql}: {error}"
+        );
+        let span = error.span().unwrap();
+        assert_eq!(&sql[span.start()..span.end()], clause, "{sql}");
+    }
+}
+
+#[test]
+fn distinct_lexical_bindings_do_not_match_group_keys() {
+    for (selected, key) in [
+        ("abs(a) BETWEEN 1 AND 3", "abs(a) BETWEEN 1 AND 4"),
+        (
+            "transform(ARRAY[a], x -> x + 1)",
+            "transform(ARRAY[a], y -> y + 1)",
+        ),
+        (
+            "transform(ARRAY[a], x -> transform(ARRAY[1], y -> x))",
+            "transform(ARRAY[a], x -> transform(ARRAY[1], y -> y))",
+        ),
+    ] {
+        let sql = format!("SELECT {selected} FROM (VALUES 1, 2) t(a) GROUP BY {key}");
+        let error = rejection(&sql, &[&Aggregate, &Collection, &Numeric, &Value]);
+        assert_eq!(
+            error.kind(),
+            AnalyzeErrorKind::ExpressionNotAggregate,
+            "{sql}: {error}"
+        );
+    }
+}
