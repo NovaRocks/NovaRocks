@@ -1906,6 +1906,7 @@ fn merge_join_column_statistics(
             mark,
             ColumnStatistic {
                 width: ColumnWidth::Fixed(1.),
+                base_rows: Some(output_rows.max(1.)),
                 ..ColumnStatistic::unknown()
             },
         );
@@ -2376,31 +2377,43 @@ fn derive_join(
     memo: &Memo,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Statistics, SqlCompileError> {
-    let arena = &memo.scalars;
     with_join_inputs(memo, expr, |left, right| {
-        if keeps_match_formula(kind) {
-            let condition = estimate_join_condition_scalar(
-                arena,
-                condition,
-                &left.stats.column_statistics,
-                &right.stats.column_statistics,
-                work,
-            )?;
-            let grounded = condition.grounded_rows(kind, left.stats, right.stats);
-            return Ok(match_statistics(
-                kind,
-                left.stats,
-                right.stats,
-                condition,
-                grounded,
-            ));
-        }
-        let mut conjuncts = Vec::new();
-        if let Some(condition) = condition {
-            flatten_and_scalar(arena, condition, &mut conjuncts, work)?;
-        }
-        estimate_join(arena, kind, left, right, &conjuncts, work)
+        estimate_logical_join(&memo.scalars, kind, left, right, condition, work)
     })
+}
+
+/// Estimate the same logical operation for a written join and for a split
+/// whose children have fixed estimates but whose group is still being built.
+pub(super) fn estimate_logical_join(
+    arena: &ScalarArena,
+    kind: JoinKind,
+    left: JoinInput<'_>,
+    right: JoinInput<'_>,
+    condition: Option<ScalarId>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Statistics, SqlCompileError> {
+    if keeps_match_formula(kind) {
+        let condition = estimate_join_condition_scalar(
+            arena,
+            condition,
+            &left.stats.column_statistics,
+            &right.stats.column_statistics,
+            work,
+        )?;
+        let grounded = condition.grounded_rows(kind, left.stats, right.stats);
+        return Ok(match_statistics(
+            kind,
+            left.stats,
+            right.stats,
+            condition,
+            grounded,
+        ));
+    }
+    let mut conjuncts = Vec::new();
+    if let Some(condition) = condition {
+        flatten_and_scalar(arena, condition, &mut conjuncts, work)?;
+    }
+    estimate_join(arena, kind, left, right, &conjuncts, work)
 }
 
 fn match_statistics(
@@ -2440,7 +2453,7 @@ fn match_statistics(
         RightSemi | RightAnti => right_stats.row_layout.clone(),
         _ => left_stats.row_layout.clone(),
     };
-    Statistics {
+    let mut stats = Statistics {
         row_layout,
         grounded_rows,
         reported_scan_rows: None,
@@ -2448,7 +2461,10 @@ fn match_statistics(
         output_row_count: output_rows,
         row_count_confidence,
         column_statistics,
-    }
+    };
+    // A split can feed the next join without passing through derive_statistics.
+    stats.cap_grounded_ndvs();
+    stats
 }
 
 /// Widen the nullable flags of `left_cols` and `right_cols` according to the

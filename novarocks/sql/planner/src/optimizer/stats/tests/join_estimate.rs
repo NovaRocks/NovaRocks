@@ -68,6 +68,28 @@ fn relation(rows: f64, columns: &[Column]) -> Side {
 }
 
 impl Side {
+    fn register(&self, memo: &mut Memo) -> GroupId {
+        let columns = self
+            .stats
+            .row_layout
+            .iter()
+            .map(|c| stats_output_column(c.0, "c"))
+            .collect();
+        let mut props =
+            crate::optimizer::memo::LogicalProperties::from_statistics(columns, self.stats.clone());
+        props.equivalence_classes = self.classes.clone();
+        let group = memo.new_group(MExpr {
+            id: memo.next_expr_id(),
+            op: Operator::LogicalValues(crate::optimizer::operator::ValuesOp {
+                rows: vec![],
+                columns: props.output_columns.clone(),
+            }),
+            children: vec![],
+        });
+        memo.groups[group].logical_props = Some(props);
+        group
+    }
+
     fn equal(mut self, left: u32, right: u32) -> Self {
         self.classes.merge_pair(id(left), id(right));
         self
@@ -458,34 +480,106 @@ fn saturated_products_are_low_confidence_and_never_grounded() {
     both(&on(BinOp::Eq, &left, &right, &[(1, 2)]), 1e12);
 }
 
+/// Compare the split's private statistics with the full Memo path, including
+/// the column estimates that will be read by the next join.
+#[test]
+fn written_and_enumerated_joins_agree_on_matches_and_pair_counts() {
+    let mut memo = Memo::new();
+    let left = relation(
+        100.,
+        &[(1, Some(100.), Some(0.)), (2, Some(100.), Some(0.))],
+    );
+    let right = relation(
+        1000.,
+        &[(3, Some(10.), Some(0.)), (4, Some(100.), Some(0.))],
+    );
+    let key = keys(&mut memo.scalars, BinOp::Eq, &[(1, 3)])[0];
+    let different = keys(&mut memo.scalars, BinOp::Ne, &[(2, 4)])[0];
+    let complete = memo.scalars.test_intern_operator(
+        crate::common::BooleanOp::And,
+        key,
+        different,
+        DecimalOverflowPolicy::OutputNull,
+    );
+    let left_group = left.register(&mut memo);
+    let mut check = |kind, right: &Side, on, cost, grounded| {
+        let expr = MExpr {
+            id: memo.next_expr_id(),
+            op: Operator::LogicalJoin(crate::optimizer::operator::LogicalJoinOp {
+                join_type: kind,
+                output_columns: None,
+                condition: Some(on),
+                naa_author: (kind == JoinKind::NullAwareLeftAnti).then_some(
+                    crate::common::naa::NaaAuthorFacts {
+                        update_target: false,
+                        canonical_json: false,
+                        member_relation: novarocks_scalar_types::KeyRelation::Equal,
+                        comparison: key,
+                        eligibility: None,
+                    },
+                ),
+            }),
+            children: vec![left_group, right.register(&mut memo)],
+        };
+        let written = derive_statistics(&expr, &memo, &empty_stats_input());
+        let control = crate::optimizer::test_optimizer_control();
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate).unwrap();
+        let split = estimate_logical_join(
+            &memo.scalars,
+            kind,
+            left.input(),
+            right.input(),
+            Some(on),
+            &mut work,
+        )
+        .unwrap();
+        work.finish().unwrap();
+        close(split.output_row_count, cost);
+        close(split.grounded_rows.value().unwrap(), grounded);
+        assert_eq!(written.output_row_count, split.output_row_count);
+        assert_eq!(written.row_count_confidence, split.row_count_confidence);
+        assert_eq!(written.grounded_rows, split.grounded_rows);
+        assert_eq!(written.row_layout, split.row_layout);
+        for column in &written.row_layout {
+            let a = &written.column_statistics[column];
+            let b = &split.column_statistics[column];
+            assert_eq!(a.ndv, b.ndv);
+            assert_eq!(a.grounded.ndv, b.grounded.ndv);
+            assert_eq!(a.base_rows, b.base_rows);
+        }
+        split
+    };
+    // A thousand matching pairs cannot increase the hundred retained rows.
+    check(JoinKind::Inner, &right, key, 1000., 1000.);
+    let semi = check(JoinKind::LeftSemi, &right, key, 100., 100.);
+    assert_eq!(semi.row_layout, [id(1), id(2)]);
+    // The unknown comparison discounts cost once and supplies no row evidence.
+    check(JoinKind::LeftSemi, &right, complete, 25., 100.);
+    for kind in [JoinKind::LeftAnti, JoinKind::NullAwareLeftAnti] {
+        let anti = check(kind, &right, key, 40., 100.);
+        assert_eq!(anti.row_layout, [id(1), id(2)]);
+        assert_eq!(anti.row_count_confidence, Confidence::Fallback);
+    }
+    let mark = JoinKind::LeftMark {
+        mark: id(5),
+        nullable: true,
+    };
+    assert_eq!(
+        check(mark, &right, key, 100., 100.).row_layout,
+        [id(1), id(2), id(5)]
+    );
+    let small = relation(10., &[(3, Some(10.), Some(0.))]);
+    let filtered = check(JoinKind::LeftSemi, &small, key, 10., 10.);
+    assert_eq!(filtered.column_statistics[&id(2)].grounded.ndv, Some(10.));
+}
+
 #[test]
 fn logical_hash_and_nested_loop_joins_agree() {
     let mut memo = Memo::new();
-    let mut group = |side: Side, columns: &[u32]| {
-        let columns = columns
-            .iter()
-            .map(|c| stats_output_column(*c, "c"))
-            .collect();
-        let props = crate::optimizer::memo::LogicalProperties::from_statistics(columns, side.stats);
-        let group = memo.new_group(MExpr {
-            id: 0,
-            op: Operator::LogicalValues(crate::optimizer::operator::ValuesOp {
-                rows: vec![],
-                columns: vec![],
-            }),
-            children: vec![],
-        });
-        memo.groups[group].logical_props = Some(props);
-        group
-    };
-    let left = group(
-        relation(5000., &[(1, Some(500.), Some(0.1)), (2, None, Some(0.2))]),
-        &[1, 2],
-    );
-    let right = group(
-        relation(800., &[(3, Some(700.), Some(0.)), (4, Some(9.), Some(0.5))]),
-        &[3, 4],
-    );
+    let left =
+        relation(5000., &[(1, Some(500.), Some(0.1)), (2, None, Some(0.2))]).register(&mut memo);
+    let right =
+        relation(800., &[(3, Some(700.), Some(0.)), (4, Some(9.), Some(0.5))]).register(&mut memo);
     let arena = &mut memo.scalars;
     let (a, b, c, d) = (
         column(arena, 1),
