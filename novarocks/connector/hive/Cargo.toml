@@ -14,6 +14,10 @@ doctest = false
 anyhow.workspace = true
 arrow-array.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
+iana-time-zone.workspace = true
+novarocks-functions.workspace = true
+parquet = { workspace = true, features = ["arrow"] }
 async-stream.workspace = true
 novarocks-fs.workspace = true
 novarocks-storage-deployment.workspace = true
@@ -36,7 +40,6 @@ uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
 tempfile.workspace = true
-parquet = { workspace = true, features = ["arrow"] }
 bytes.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 

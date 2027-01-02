@@ -96,3 +96,7 @@ test "$primary" -eq 0 && test "$cleanup" -eq 0
 ## 投影分区
 
 两个目录各有一张 `projected_orders`。生产脚本只登记表、四个分区列和投影参数，回读时核对 HMS 的分区名列表为空。Parquet 只放到 `projected/cn/03/2024/02/29/a/`。首个目录的两行金额为 11、24，命名目录为 110、240。租户 b 没有对象。[独立预期](../../correctness/hive/result/hive_partition_projection.result) 分别校验步长与补零、UTC 闰日和缺失目录。此用例继承 Hive 套件的显式运行条件。
+
+## 标量演进与时间
+
+两个目录的 `scalar_orders` 都把 `units` 写在 `amount` 前，文件使用 INT，表按相反顺序声明 BIGINT。默认目录第一行按名读取金额为 25，按位为 2。两个读者显式使用 UTC。Spark 用微秒值写 INT96 并回读核对，纳秒查询的末三位应为零。真正带纳秒尾数的远期日期由 [System 文件样本](../../system-test-runner/src/scenarios/hive_temporal_files.rs) 独立写入。[SQL 用例](../../correctness/hive/sql/hive_scalar_evolution.sql) 随 Hive 套件显式选择。

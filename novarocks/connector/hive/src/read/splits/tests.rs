@@ -363,6 +363,7 @@ async fn a_filtered_borrow_charges_a_permit_and_keeps_the_next_file_pending() {
         name: "p=07".into(),
         directory: Directory::Data("s3://bucket/p=07".into()),
         values: Default::default(),
+        sources: Default::default(),
         splittable: true,
     };
     let files = ["a", "b"].map(|path| {

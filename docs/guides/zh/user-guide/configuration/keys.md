@@ -81,6 +81,8 @@
 | [`hive.metastore.username`](connector-keys.md#hivemetastoreusername) | coordinator | supported |
 | [`hive.minimum-assigned-split-weight`](connector-keys.md#hiveminimum-assigned-split-weight) | coordinator, worker | supported |
 | [`hive.parquet.max-split-size`](connector-keys.md#hiveparquetmax-split-size) | coordinator, worker | supported |
+| [`hive.parquet.time-zone`](connector-keys.md#hiveparquettime-zone) | coordinator, worker | supported |
+| [`hive.parquet.use-column-names`](connector-keys.md#hiveparquetuse-column-names) | coordinator, worker | supported |
 | [`hive.partition-projection-enabled`](connector-keys.md#hivepartition-projection-enabled) | coordinator, worker | supported |
 | [`hive.query-partition-filter-required`](connector-keys.md#hivequery-partition-filter-required) | coordinator, worker | supported |
 | [`hive.query-partition-filter-required-schemas`](connector-keys.md#hivequery-partition-filter-required-schemas) | coordinator, worker | supported |

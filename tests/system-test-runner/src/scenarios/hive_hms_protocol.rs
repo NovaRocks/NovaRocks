@@ -157,7 +157,14 @@ async fn read_catalog(
         .collect::<Vec<_>>();
     tables.sort();
     ensure!(
-        tables == ["flat_orders", "orders", "projected_orders", "refunds"],
+        tables
+            == [
+                "flat_orders",
+                "orders",
+                "projected_orders",
+                "refunds",
+                "scalar_orders"
+            ],
         "unexpected table listing"
     );
     ensure!(

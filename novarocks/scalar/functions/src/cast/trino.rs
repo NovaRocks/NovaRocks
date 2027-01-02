@@ -1270,6 +1270,34 @@ pub(crate) fn parse_double_text(
     }
 }
 
+// Connector readers already checkpoint the batch. Reuse the grammar and
+// width-specific rounding here without requiring an expression evaluator.
+struct ScalarInput;
+impl array_json::LexWork for ScalarInput {
+    fn step(&mut self) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+}
+
+/// Parse one value with the spelling and rounding of Java Float.parseFloat.
+pub fn parse_java_real(text: &str) -> Option<f32> {
+    match parse_float(text, Numeric::Real, &mut ScalarInput).ok()? {
+        CastRowResult::Float32(v) => Some(v),
+        _ => unreachable!("REAL parsing always returns Float32"),
+    }
+}
+
+/// Parse one value with the spelling and rounding of Java Double.parseDouble.
+pub fn parse_java_double(text: &str) -> Option<f64> {
+    match parse_float(text, Numeric::Double, &mut ScalarInput).ok()? {
+        CastRowResult::Float64(v) => Some(v),
+        _ => unreachable!("DOUBLE parsing always returns Float64"),
+    }
+}
+
 fn parse_float(
     value: &str,
     target: Numeric,

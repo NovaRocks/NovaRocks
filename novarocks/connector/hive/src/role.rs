@@ -72,6 +72,7 @@ pub(crate) struct Catalog {
     pub(crate) key: LocalConnectorBindingKey,
     pub(crate) runtime: ConnectorControlRuntimeId,
     pub(crate) client: Arc<Client>,
+    pub(crate) by_name: bool,
     pub(crate) precision: &'static str,
 }
 
@@ -106,7 +107,7 @@ impl ConnectorExecutionRoleBindingFactory for Factory {
         &self,
         p: &NormalizedCatalogProperties,
     ) -> Result<ConnectorExecutionRoleBinding, ConnectorMaterializationError> {
-        self.config(p.as_catalog_properties())?;
+        let config = self.config(p.as_catalog_properties())?;
         let handle = p.as_catalog_properties().handle();
         let read = if let Some(storage) = self.storage.get(handle) {
             let adapter = ReadRuntimeAdapter::new(Arc::new(Runtime {
@@ -123,6 +124,7 @@ impl ConnectorExecutionRoleBindingFactory for Factory {
                 Arc::new(PageSourceProviderFactoryAdapter::new(
                     adapter.clone(),
                     Arc::new(pages::Factory {
+                        zone: config.zone,
                         options: self.reader_options,
                         storage: storage.clone(),
                         service,
@@ -183,6 +185,7 @@ impl ConnectorCatalogControlFactory for Factory {
                     incarnation,
                 },
                 runtime,
+                by_name: config.by_name,
                 precision: config.precision,
                 iceberg_catalog: config.iceberg_catalog.clone(),
                 client: config

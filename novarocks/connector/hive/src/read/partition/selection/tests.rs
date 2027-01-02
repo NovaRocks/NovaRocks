@@ -135,6 +135,7 @@ fn a_queued_partition_is_checked_again_even_without_projected_keys() {
         name: "p=07".into(),
         directory: Directory::Data("s3://bucket/p=07".into()),
         values: Default::default(),
+        sources: Default::default(),
         splittable: true,
     };
     let prepared = Prepared::queued_integer(&selected.name);

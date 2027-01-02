@@ -835,10 +835,10 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
         };
         use novarocks_hive::properties::{
-            FILTER_SCHEMAS, IGNORE_ABSENT, MIN_WEIGHT, PARQUET_SIZE, PRECISION, REQUIRE_FILTER,
-            SESSION_FILTER_SCHEMAS, SESSION_IGNORE_ABSENT, SESSION_MIN_WEIGHT,
-            SESSION_PARQUET_SIZE, SESSION_PRECISION, SESSION_REQUIRE_FILTER, SESSION_SIZE,
-            SESSION_WEIGHTED, SIZE, WEIGHTED, precision, split_size, valid_weight,
+            FILTER_SCHEMAS, IGNORE_ABSENT, MIN_WEIGHT, NAMES, PARQUET_SIZE, PRECISION,
+            REQUIRE_FILTER, SESSION_FILTER_SCHEMAS, SESSION_IGNORE_ABSENT, SESSION_MIN_WEIGHT,
+            SESSION_NAMES, SESSION_PARQUET_SIZE, SESSION_PRECISION, SESSION_REQUIRE_FILTER,
+            SESSION_SIZE, SESSION_WEIGHTED, SIZE, WEIGHTED, precision, split_size, valid_weight,
         };
         use novarocks_query::sql::session::registry::{
             PropertyDeclaration, SessionPropertyDefaultSource as Source, SessionPropertyError,
@@ -850,10 +850,12 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             });
         };
         let (
+            Some(Public(Boolean(names))),
             Some(Public(Boolean(ignore))),
             Some(Public(Boolean(required))),
             Some(Public(SchemaNames(schemas))),
         ) = (
+            defaults.get(SESSION_NAMES),
             defaults.get(SESSION_IGNORE_ABSENT),
             defaults.get(SESSION_REQUIRE_FILTER),
             defaults.get(SESSION_FILTER_SCHEMAS),
@@ -900,6 +902,7 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
                 V::Double(weight) if valid_weight(*weight) => Ok(()),
                 _ => Err("Expected a split weight greater than zero and at most one".into()),
             })?.with_default_source(Source::Deployment(MIN_WEIGHT)),
+            PropertyDeclaration::catalog(SESSION_NAMES,T::Boolean,Some(V::Boolean(*names)),"Parquet: Access Parquet columns using names from the file",false, |_|Ok(()))?.with_default_source(Source::Deployment(NAMES)),
             PropertyDeclaration::catalog(SESSION_IGNORE_ABSENT, T::Boolean, Some(V::Boolean(*ignore)), "Ignore partitions when the file system location does not exist rather than failing the query.", false, |_| Ok(()))?.with_default_source(Source::Deployment(IGNORE_ABSENT)),
             PropertyDeclaration::catalog(SESSION_REQUIRE_FILTER, T::Boolean, Some(V::Boolean(*required)), "Require filter on partition column", false, |_| Ok(()))?.with_default_source(Source::Deployment(REQUIRE_FILTER)),
             PropertyDeclaration::catalog_schema_names(SESSION_FILTER_SCHEMAS, schemas, "List of schemas for which filter on partition column is enforced.")?.with_default_source(Source::Deployment(FILTER_SCHEMAS)),

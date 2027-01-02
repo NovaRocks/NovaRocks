@@ -84,6 +84,7 @@ murmur3 = "0.5.2"
 bytes = "1"
 chrono = "0.4"
 chrono-tz = "0.10"
+iana-time-zone = "0.1"
 crc32c = "0.6"
 datasketches = { version = "=0.5.0", default-features = false }
 flatbuffers = "25.9.23"

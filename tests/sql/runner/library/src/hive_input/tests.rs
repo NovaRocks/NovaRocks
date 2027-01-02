@@ -45,6 +45,7 @@ fn receipt() -> Value {
             "catalog": catalog, "schema": schema,
             "projected_orders": {"location": format!("{root}/projected")},
             "flat_orders": {"location": format!("{root}/flat")},
+            "scalar_orders": {"location": format!("{root}/scalar")},
             "orders": {"location": format!("{root}/orders"), "partitions": {
                 "ds=2025-12-31": {"location": format!("{root}/orders/old")},
                 "ds=2026-01-01": {"location": another_bucket}
@@ -54,6 +55,7 @@ fn receipt() -> Value {
         for file in [
             format!("{root}/projected/cn/03/2024/02/29/a/data.parquet"),
             format!("{root}/flat/data.parquet"),
+            format!("{root}/scalar/data.parquet"),
             format!("{root}/orders/old/data.orc"),
             format!("{another_bucket}/data.parquet"),
             pointer,

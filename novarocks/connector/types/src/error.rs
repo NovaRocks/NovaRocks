@@ -118,6 +118,22 @@ impl ConnectorError {
         .with_public_failure_detail()
     }
 
+    pub fn hive_partition_schema_mismatch() -> Self {
+        Self::from_domain(
+            ConnectorErrorKind::CorruptData,
+            novarocks_failure_types::connector_reason::HivePartitionSchemaMismatch,
+        )
+        .with_public_failure_detail()
+    }
+
+    pub fn hive_invalid_timestamp_coercion() -> Self {
+        Self::from_domain(
+            ConnectorErrorKind::CorruptData,
+            novarocks_failure_types::connector_reason::HiveInvalidTimestampCoercion,
+        )
+        .with_public_failure_detail()
+    }
+
     pub fn hive_partition_dropped() -> Self {
         Self::from_domain(
             ConnectorErrorKind::NotFound,

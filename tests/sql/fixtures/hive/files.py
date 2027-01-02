@@ -57,6 +57,24 @@ def materialize(spark, catalog, create):
         path, fmt, rows = obj["location"], obj["format"], obj["rows"]
         if fmt == "iceberg":
             result[name] = iceberg(spark, path, rows, create)
+        elif name == "scalar_orders":
+            # Keep the civil timestamp as text across the Python/JVM boundary.
+            # Spark writes microsecond precision into the original INT96.
+            spark.conf.set("spark.sql.session.timeZone", "UTC")
+            spark.conf.set("spark.sql.parquet.outputTimestampType", "INT96")
+            if create:
+                batch = spark.createDataFrame(rows, "units int, amount int, label string, stamp string")
+                batch.selectExpr("units", "amount", "label", "CAST(stamp AS TIMESTAMP) AS event_at") \
+                    .write.mode("errorifexists").parquet(path)
+            data = spark.read.parquet(path)
+            types = [["units", "int"], ["amount", "int"], ["label", "string"], ["event_at", "timestamp"]]
+            actual = data.selectExpr("units", "amount", "label",
+                                     "date_format(event_at, 'yyyy-MM-dd HH:mm:ss.SSSSSS')").collect()
+            records = sorted((list(row) for row in actual), key=repr)
+            if [list(pair) for pair in data.dtypes] != types or records != sorted(rows, key=repr):
+                raise ValueError(f"Scalar file readback differs at {path}: {data.dtypes}, {records}")
+            result[name] = {"columns": types, "rows": records}
+            continue
         elif create:
             schema = "amount long, note string" if name == "flat_orders" else "user_id long, amount long"
             spark.createDataFrame(rows, schema).write.format(fmt).mode("errorifexists").save(path)
