@@ -300,7 +300,11 @@ fn disabled_choices_are_not_statistics_consumers() {
         ),
         (
             "select count(distinct order_key) from orders",
-            &["SplitDistinctAgg"],
+            &["SplitDistinctAgg", "SingleDistinctAggregationToGroupBy"],
+        ),
+        (
+            "select count(distinct order_key) from orders",
+            &["SplitDistinctAgg", "SplitAggregateRule"],
         ),
         (
             "select order_key from orders order by order_key limit 7",
@@ -330,6 +334,56 @@ fn disabled_choices_are_not_statistics_consumers() {
             .extend(disabled.iter().map(|rule| rule.to_string()));
         settings.join_distribution_type = Some(crate::compiler::JoinDistributionType::Partitioned);
         let _ = finish(bind_tables(seed), &[]);
+    }
+}
+
+#[test]
+fn ordinary_stages_after_distinct_grouping_observe_their_input() {
+    // Isolate the upper aggregate's staging choice from the older DISTINCT
+    // implementation. Pure grouping on the lower keys needs no evidence.
+    for (sql, wanted) in [
+        ("select count(distinct order_key) from orders", &[41][..]),
+        ("select sum(distinct order_key) from orders", &[41]),
+        ("select avg(distinct order_key) from orders", &[41]),
+        ("select count(distinct 1) from orders", &[41]),
+        (
+            "select regr_slope(distinct cast(order_key as double), double '1') from orders",
+            &[41],
+        ),
+        (
+            "select approx_distinct(distinct order_key, double '0.023') from orders",
+            &[],
+        ),
+        (
+            "select count(distinct order_key) filter (where order_key > 0) from orders",
+            &[],
+        ),
+        (
+            "select count(distinct json_parse(cast(order_key as varchar))) from orders",
+            &[],
+        ),
+        (
+            "select count(distinct order_key) from orders group by json_parse(cast(order_key as varchar))",
+            &[],
+        ),
+    ] {
+        let seed = || {
+            let mut seed = request(
+                installed![
+                    Aggregate, Collection, Conversion, Json, Numeric, Text, Value
+                ],
+                sql,
+                SqlCompileIntent::Query,
+            );
+            seed.session
+                .optimizer_settings
+                .disabled_rules
+                .push("SplitDistinctAgg".into());
+            seed
+        };
+        let (_, actual) = finish(bind_tables(seed()), wanted);
+        let (_, reference) = finish(bind_tables(seed().for_show()), &[41]);
+        assert_eq!(actual, reference, "{sql}");
     }
 }
 
@@ -423,13 +477,28 @@ fn inlined_ctes_expose_joins_to_reordering_and_aggregate_pushdown() {
 
 #[test]
 fn pruned_ordered_aggregates_do_not_block_staging_of_retained_calls() {
-    for call in ["sum(order_key)", "count(distinct order_key)"] {
+    for (call, disabled) in [
+        ("sum(order_key)", "SplitDistinctAgg"),
+        ("count(distinct order_key)", "SplitDistinctAgg"),
+        (
+            "count(distinct order_key)",
+            "SingleDistinctAggregationToGroupBy",
+        ),
+    ] {
         let sql = format!(
             "select n from (select {call} as n,
                 array_agg(order_key order by order_key) as unused_values from orders) q"
         );
-        let (_, actual) = finish(bind_tables(query(&sql)), &[41]);
-        let (_, reference) = finish(bind_tables(query(&sql).for_show()), &[41]);
+        let seed = || {
+            let mut seed = query(&sql);
+            seed.session
+                .optimizer_settings
+                .disabled_rules
+                .push(disabled.into());
+            seed
+        };
+        let (_, actual) = finish(bind_tables(seed()), &[41]);
+        let (_, reference) = finish(bind_tables(seed().for_show()), &[41]);
         assert_eq!(actual, reference, "{sql}");
     }
     let sql = "select array_agg(order_key order by order_key) from orders";

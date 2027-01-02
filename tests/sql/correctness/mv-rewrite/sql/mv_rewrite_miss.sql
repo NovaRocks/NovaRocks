@@ -17,11 +17,10 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- Test Objective: queries that must NOT be rewritten even though a related MV
--- exists. Each asserts @explain_not_contains=rewritten with mv (the scan still
--- reads the base `orders` table). Covered rejection reasons:
+-- Check MV rejection cases and compare DISTINCT on covered and missing keys.
+-- The day key survives grouping by region and day. The id key is lost.
 -- 1. AVG rollup is not in the supported aggregate white-list.
--- 2. COUNT(DISTINCT ...) over an aggregated MV is unsound.
+-- 2. COUNT(DISTINCT id) needs the original ids.
 -- 3. The query references a column (id) the MV does not expose.
 -- 4. A compensation predicate lands on a non-group-by column (amount).
 -- 5. A WHERE-scoped MV does not contain the (unfiltered) query range.
@@ -64,11 +63,13 @@ FROM TABLE(sequence(1, 1200)) t(number);
 USE ice_rest.ns_${uuid0};
 
 -- query 7
+-- @skip_trino=Trino does not support materialized views in a REST catalog.
 -- @skip_result_check=true
 CREATE MATERIALIZED VIEW agg_mv AS SELECT region, day, COUNT(*) AS c, SUM(amount) AS s
 FROM orders GROUP BY region, day;
 
 -- query 8
+-- @skip_trino=Trino does not support materialized views in a REST catalog.
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW agg_mv;
 
@@ -79,33 +80,42 @@ REFRESH MATERIALIZED VIEW agg_mv;
 SELECT region, AVG(amount) FROM orders GROUP BY region;
 
 -- query 10
--- COUNT(DISTINCT ...) over an aggregated MV is unsound -> no rewrite
--- @skip_result_check=true
--- @explain_not_contains=rewritten with mv
-SELECT region, COUNT(DISTINCT day) FROM orders GROUP BY region;
+-- The lower grouping can read either the view or the base table.
+SELECT region, COUNT(DISTINCT day) AS n FROM orders GROUP BY region ORDER BY region;
 
 -- query 11
+WITH SESSION novarocks_enable_materialized_view_rewrite = false
+SELECT region, COUNT(DISTINCT day) AS n FROM orders GROUP BY region ORDER BY region;
+
+-- query 12
+-- The view cannot supply the distinct ids.
+-- @explain_not_contains=rewritten with mv
+SELECT region, COUNT(DISTINCT id) AS n FROM orders GROUP BY region ORDER BY region;
+
+-- query 13
 -- MV does not expose the id column -> no rewrite
 -- @skip_result_check=true
 -- @explain_not_contains=rewritten with mv
 SELECT id FROM orders;
 
--- query 12
+-- query 14
 -- compensation predicate on a non-group-by column (amount) -> no rewrite
 -- @skip_result_check=true
 -- @explain_not_contains=rewritten with mv
 SELECT region, SUM(amount) FROM orders WHERE amount > 5 GROUP BY region;
 
--- query 13
+-- query 15
+-- @skip_trino=Trino does not support materialized views in a REST catalog.
 -- @skip_result_check=true
 CREATE MATERIALIZED VIEW agg_mv_d1 AS SELECT region, day, COUNT(*) AS c, SUM(amount) AS s
 FROM orders WHERE day = 'd1' GROUP BY region, day;
 
--- query 14
+-- query 16
+-- @skip_trino=Trino does not support materialized views in a REST catalog.
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW agg_mv_d1;
 
--- query 15
+-- query 17
 -- the WHERE-scoped MV (day='d1') does not contain the unfiltered query range;
 -- the unrestricted agg_mv is still a valid hit, so assert only that the
 -- restricted MV is NOT the chosen target.
@@ -113,28 +123,30 @@ REFRESH MATERIALIZED VIEW agg_mv_d1;
 -- @explain_not_contains=rewritten with mv: agg_mv_d1
 SELECT region, day, SUM(amount) FROM orders GROUP BY region, day;
 
--- query 16
+-- query 18
+-- @skip_trino=Trino does not support materialized views in a REST catalog.
 -- @cleanup=true
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.agg_mv_d1;
 
--- query 17
+-- query 19
+-- @skip_trino=Trino does not support materialized views in a REST catalog.
 -- @cleanup=true
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.agg_mv;
 
--- query 18
+-- query 20
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.orders ;
 
--- query 19
+-- query 21
 -- @cleanup=true
 -- @skip_result_check=true
 DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};
 
--- query 20
+-- query 22
 -- @cleanup=true
 -- @skip_result_check=true

@@ -21,7 +21,8 @@
 //! parallel-partition result equals the single-pass result.
 //!
 //! Conservative by default: distinct, ordered, order-sensitive, and unknown
-//! functions stay `SinglePhaseOnly`. Distinct goes through `SplitDistinctAgg`.
+//! functions stay `SinglePhaseOnly`. DISTINCT calls that survive logical
+//! grouping can still go through `SplitDistinctAgg`.
 
 use crate::optimizer::operator::ScalarAggregateSpec;
 use crate::planner::payload::AggregateCall;
@@ -36,10 +37,10 @@ pub(crate) enum AggMergeability {
 
 // The executable selection owns decomposition. A second overload of an
 // existing SQL name does not inherit the selected singleton's state contract.
-fn has_two_phase_merge(binding: &crate::binding::SqlFunctionBinding) -> bool {
+fn has_two_phase_merge(semantics: Option<novarocks_functions::AggregateSemantics>) -> bool {
     use novarocks_functions::AggregateSemantics::*;
     matches!(
-        binding.aggregate_semantics(),
+        semantics,
         Some(
             Sum | BitwiseAnd
                 | BitwiseOr
@@ -76,6 +77,19 @@ fn has_two_phase_merge(binding: &crate::binding::SqlFunctionBinding) -> bool {
                 }
         )
     )
+}
+
+/// Estimate the ordinary call's choices before the grouping rewrite binds it.
+/// The upper aggregate reads columns, so even a literal accuracy argument can
+/// no longer prove a fixed precision for the approximate distinct split.
+pub(crate) fn may_merge_after_grouping(call: &AggregateCall) -> bool {
+    use novarocks_functions::AggregateSemantics::*;
+    has_two_phase_merge(match call.source.binding().aggregate_semantics() {
+        Some(DistinctCount | VariantDistinctCount) => Some(Count),
+        Some(DistinctSum) => Some(Sum),
+        Some(DistinctAverage) => Some(Average),
+        ordinary => ordinary,
+    })
 }
 
 /// Explicit accuracy is folded in the scalar arena after completion.
@@ -171,7 +185,7 @@ fn aggregate_mergeability_from_parts(
     distinct: bool,
     order_by_is_empty: bool,
 ) -> AggMergeability {
-    if distinct || !order_by_is_empty || !has_two_phase_merge(binding) {
+    if distinct || !order_by_is_empty || !has_two_phase_merge(binding.aggregate_semantics()) {
         AggMergeability::SinglePhaseOnly
     } else {
         AggMergeability::TwoPhase
