@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Runs of inner joins whose inputs may change places.
+//! Runs of inner joins and the existence tests that may move among them.
 
 use std::collections::{HashMap, HashSet};
 
@@ -27,7 +27,7 @@ use crate::compiler::SqlCompileError;
 use crate::optimizer::join_graph::{conditions_can_move, connects};
 use crate::optimizer::join_projection::{self, Layer, Renames, split_layers};
 use crate::optimizer::memo::{GroupId, LogicalProperties, Memo};
-use crate::optimizer::operator::Operator;
+use crate::optimizer::operator::{LogicalJoinOp, Operator};
 use crate::optimizer::scalar::ScalarId;
 use crate::optimizer::scalar_expr;
 use crate::optimizer::statistics::GroundedRows;
@@ -52,12 +52,28 @@ pub(super) struct Partition {
     pub kind: PartitionKind,
     /// In written order.
     pub inputs: Vec<Input>,
-    /// Bottom-up and from left to right.
+    /// Inner join and filter terms, bottom-up and from left to right.
     pub terms: Vec<ScalarId>,
+    /// Each entry tests a single right input. Its condition stays out of
+    /// the ordinary join graph, even when it is just a column equality.
+    pub matches: Vec<MatchEdge>,
     /// The columns of the root's rows, each with the column it stands for.
     pub outputs: Vec<(ColumnId, ColumnId)>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct MatchEdge {
+    pub kind: JoinKind,
+    /// The position of this occurrence of the entire right subtree.
+    pub right: usize,
+    /// Includes preceding tests when the condition may fail. Such tests
+    /// have already dropped their right columns when this one runs.
+    pub required_left: u64,
+    pub condition: Option<ScalarId>,
+    pub referenced_columns: HashSet<ColumnId>,
+}
+
+#[derive(PartialEq)]
 pub(super) struct Input {
     pub group: GroupId,
     /// Columns that projections above the group compute from it, bottom-up.
@@ -87,12 +103,10 @@ impl Partition {
     }
 
     fn same_inputs(&self, other: &Self) -> bool {
-        self.inputs.len() == other.inputs.len()
-            && self
-                .inputs
-                .iter()
-                .zip(&other.inputs)
-                .all(|(a, b)| a.group == b.group && a.layers.is_empty() && b.layers.is_empty())
+        self.inputs == other.inputs
+            && self.terms == other.terms
+            && self.matches == other.matches
+            && self.outputs == other.outputs
     }
 }
 
@@ -120,6 +134,18 @@ pub(super) fn find_regions(
     control: &dyn PureCompileControl,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<HashMap<GroupId, Region>, SqlCompileError> {
+    find_regions_with_matches(memo, root, max_reordered_joins, kinds, false, control, work)
+}
+
+pub(super) fn find_regions_with_matches(
+    memo: &mut Memo,
+    root: GroupId,
+    max_reordered_joins: usize,
+    kinds: &[PartitionKind],
+    include_matches: bool,
+    control: &dyn PureCompileControl,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<HashMap<GroupId, Region>, SqlCompileError> {
     let mut regions = HashMap::new();
     let mut seen = HashSet::from([root]);
     let mut pending = vec![root];
@@ -127,9 +153,15 @@ pub(super) fn find_regions(
         work.step()?;
         let mut partitions: Vec<Partition> = Vec::new();
         for &kind in kinds {
-            if let Some((found, joins)) =
-                partition(memo, group, max_reordered_joins, kind, control, work)?
-            {
+            if let Some((found, joins)) = partition(
+                memo,
+                group,
+                max_reordered_joins,
+                kind,
+                include_matches,
+                control,
+                work,
+            )? {
                 memo.reordered_joins.extend(joins);
                 partitions.retain(|other| !other.same_inputs(&found));
                 partitions.push(found);
@@ -175,32 +207,39 @@ fn partition(
     root: GroupId,
     max_reordered_joins: usize,
     kind: PartitionKind,
+    include_matches: bool,
     control: &dyn PureCompileControl,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Option<(Partition, Vec<GroupId>)>, SqlCompileError> {
     let mut finder = Finder {
         memo,
         kind,
+        include_matches,
         control,
         work,
         inputs: Vec::new(),
         terms: Vec::new(),
+        matches: Vec::new(),
         renames: Renames::default(),
         joins: Vec::new(),
     };
-    if !finder.expand(root, &[], max_reordered_joins + 1, false)? {
+    if !finder.expand(root, &[], max_reordered_joins + 1, Path::default())? {
         return Ok(None);
     }
     let Finder {
         mut inputs,
         mut terms,
+        mut matches,
         renames,
         joins,
         ..
     } = finder;
     let layers = inputs.iter_mut().flat_map(|input| &mut input.layers);
     let computed = layers.flatten().map(|item| &mut item.expr);
-    for expr in computed.chain(&mut terms) {
+    let conditions = matches
+        .iter_mut()
+        .filter_map(|edge| edge.condition.as_mut());
+    for expr in computed.chain(&mut terms).chain(conditions) {
         *expr = renames.restore(&mut memo.scalars, *expr, control)?;
     }
     let outputs = props(memo, root)
@@ -217,6 +256,7 @@ fn partition(
         kind,
         inputs,
         terms,
+        matches,
         outputs,
     };
     Ok(Some((partition, joins)))
@@ -225,12 +265,22 @@ fn partition(
 struct Finder<'a, 'c> {
     memo: &'a Memo,
     kind: PartitionKind,
+    include_matches: bool,
     control: &'a dyn PureCompileControl,
     work: &'a mut CompileCheckpoints<'c>,
     inputs: Vec<Input>,
     terms: Vec<ScalarId>,
+    matches: Vec<MatchEdge>,
     renames: Renames,
     joins: Vec<GroupId>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Path {
+    /// The nearest join above any projections we are about to cross.
+    parent: Option<JoinKind>,
+    /// A test above this subtree may fail on rows the subtree would drop.
+    before_fallible_match: bool,
 }
 
 impl Finder<'_, '_> {
@@ -241,8 +291,9 @@ impl Finder<'_, '_> {
         group: GroupId,
         layers: Vec<Layer>,
         limit: usize,
+        path: Path,
     ) -> Result<(), SqlCompileError> {
-        if self.inputs.len() + 2 > limit || !self.expand(group, &layers, limit, true)? {
+        if self.inputs.len() + 2 > limit || !self.expand(group, &layers, limit, path)? {
             self.inputs.push(Input { group, layers });
         }
         Ok(())
@@ -255,16 +306,17 @@ impl Finder<'_, '_> {
         group: GroupId,
         layers: &[Layer],
         limit: usize,
-        below_join: bool,
+        path: Path,
     ) -> Result<bool, SqlCompileError> {
         let (inputs, terms, renames) = (self.inputs.len(), self.terms.len(), self.renames.len());
-        let joins = self.joins.len();
-        let expanded = self.try_expand(group, layers, limit, below_join)?;
+        let (joins, matches) = (self.joins.len(), self.matches.len());
+        let expanded = self.try_expand(group, layers, limit, path)?;
         if !expanded {
             self.inputs.truncate(inputs);
             self.terms.truncate(terms);
             self.renames.truncate(renames);
             self.joins.truncate(joins);
+            self.matches.truncate(matches);
         }
         Ok(expanded)
     }
@@ -274,14 +326,14 @@ impl Finder<'_, '_> {
         mut group: GroupId,
         layers: &[Layer],
         limit: usize,
-        below_join: bool,
+        path: Path,
     ) -> Result<bool, SqlCompileError> {
         let memo = self.memo;
         let arena = &memo.scalars;
         // From the top down to a join.
         let mut filters = Vec::new();
         let mut chain = Vec::new();
-        let (condition, children) = loop {
+        let (join, children) = loop {
             self.work.step()?;
             let Some(expr) = memo.groups[group].logical_exprs.first() else {
                 return Ok(false);
@@ -289,7 +341,7 @@ impl Finder<'_, '_> {
             match &expr.op {
                 Operator::LogicalFilter(filter) => filters.push(filter.predicate),
                 Operator::LogicalProject(project)
-                    if below_join && self.kind == PartitionKind::Crossing =>
+                    if path.parent.is_some() && self.kind == PartitionKind::Crossing =>
                 {
                     let below = output_ids(memo, expr.children[0]);
                     let Some(crossing) = join_projection::cross(arena, &project.items, &below)
@@ -301,24 +353,51 @@ impl Finder<'_, '_> {
                         chain.push(crossing.computed);
                     }
                 }
-                Operator::LogicalJoin(join) if join.join_type == JoinKind::Inner => {
-                    let Some(condition) = join.condition else {
-                        return Ok(false);
-                    };
-                    break (condition, &expr.children);
-                }
+                Operator::LogicalJoin(join) => break (join, &expr.children),
                 _ => return Ok(false),
             }
             group = expr.children[0];
         };
-        // The join's own terms, then those of the filters above it.
+        // Only inner joins contribute ON terms. A test needs the entire
+        // original condition to be true for one and the same right row.
         let mut own = Vec::new();
-        scalar_expr::split_conjuncts(arena, condition, &mut own);
+        match join.join_type {
+            JoinKind::Inner => {
+                let Some(condition) = join.condition else {
+                    return Ok(false);
+                };
+                scalar_expr::split_conjuncts(arena, condition, &mut own);
+            }
+            JoinKind::LeftSemi | JoinKind::LeftAnti
+                if self.include_matches
+                    && conditions_can_move(arena, join.condition.as_slice()) => {}
+            _ => return Ok(false),
+        }
         let keys = own.len();
         for &filter in filters.iter().rev() {
             scalar_expr::split_conjuncts(arena, filter, &mut own);
         }
         if !conditions_can_move(arena, &own) {
+            return Ok(false);
+        }
+        // JoinGraph sends constants and fallible terms to the top. The
+        // original filter or inner join must finish before a fallible test.
+        if path.before_fallible_match
+            && own.iter().any(|&term| {
+                arena.effects(term).may_fail()
+                    || scalar_expr::collect_column_ids(arena, term).is_empty()
+            })
+        {
+            return Ok(false);
+        }
+        // Only a projection between two inner joins has permission to
+        // evaluate fallible expressions on additional rows (ADR-0393).
+        if matches!(path.parent, Some(JoinKind::LeftSemi | JoinKind::LeftAnti))
+            && chain
+                .iter()
+                .flatten()
+                .any(|item| arena.effects(item.expr).may_fail())
+        {
             return Ok(false);
         }
         let (left, right) = (children[0], children[1]);
@@ -327,6 +406,33 @@ impl Finder<'_, '_> {
             .rev()
             .chain(layers.iter().cloned())
             .collect();
+        let path = Path {
+            parent: Some(join.join_type),
+            ..path
+        };
+        if join.join_type == JoinKind::Inner {
+            if !self.expand_inner(left, right, &own[..keys], layers, limit, path)? {
+                return Ok(false);
+            }
+        } else if !self.expand_match(join, left, right, layers, limit, path)? {
+            return Ok(false);
+        }
+        self.terms.append(&mut own);
+        self.joins.push(group);
+        Ok(true)
+    }
+
+    fn expand_inner(
+        &mut self,
+        left: GroupId,
+        right: GroupId,
+        keys: &[ScalarId],
+        layers: Vec<Layer>,
+        limit: usize,
+        path: Path,
+    ) -> Result<bool, SqlCompileError> {
+        let memo = self.memo;
+        let arena = &memo.scalars;
         let [left_layers, right_layers] = if layers.is_empty() {
             Default::default()
         } else {
@@ -337,25 +443,113 @@ impl Finder<'_, '_> {
             }
         };
         let start = self.inputs.len();
-        self.flatten(left, left_layers, limit - 1)?;
+        self.flatten(left, left_layers, limit - 1, path)?;
         let middle = self.inputs.len();
-        self.flatten(right, right_layers, limit)?;
-        let columns: Vec<_> = self.inputs[start..]
-            .iter()
-            .map(|input| self.columns_of(input))
+        self.flatten(right, right_layers, limit, path)?;
+        let columns: Vec<_> = (start..self.inputs.len())
+            .map(|position| self.columns_of(position))
             .collect();
         let (left, right) = columns.split_at(middle - start);
-        if !connects(arena, &own[..keys], left, right, self.control)? {
+        connects(arena, keys, left, right, self.control)
+    }
+
+    fn expand_match(
+        &mut self,
+        join: &LogicalJoinOp,
+        left: GroupId,
+        right: GroupId,
+        layers: Vec<Layer>,
+        limit: usize,
+        mut path: Path,
+    ) -> Result<bool, SqlCompileError> {
+        let memo = self.memo;
+        let arena = &memo.scalars;
+        // Includes layers inherited through inner joins above this test.
+        // Pushing any of them past it must not introduce new errors.
+        if layers
+            .iter()
+            .flatten()
+            .any(|item| arena.effects(item.expr).may_fail())
+        {
             return Ok(false);
         }
-        self.terms.append(&mut own);
-        self.joins.push(group);
+        let may_fail = join
+            .condition
+            .is_some_and(|expr| arena.effects(expr).may_fail());
+        path.before_fallible_match |= may_fail;
+        let start = self.inputs.len();
+        self.flatten(left, layers, limit - 1, path)?;
+        let position = self.inputs.len();
+        let mut referenced_columns = HashSet::new();
+        let mut required_left = 0;
+        if let Some(condition) = join.condition {
+            let reads = scalar_expr::collect_column_ids_strict(arena, condition)
+                .expect("movable conditions have known columns");
+            let produces = |group, column| {
+                props(memo, group)
+                    .output_columns
+                    .iter()
+                    .any(|output| output.column_id == column)
+            };
+            for column in reads {
+                self.work.step()?;
+                if produces(right, column) {
+                    referenced_columns.insert(column);
+                    continue;
+                }
+                if !produces(left, column) {
+                    // An outer reference cannot move with either input.
+                    return Ok(false);
+                }
+                let base = self.renames.base(arena, column);
+                referenced_columns.insert(base);
+                let owner = (start..position)
+                    .find(|&i| {
+                        let input = &self.inputs[i];
+                        self.is_ordinary(i)
+                            && (produces(input.group, base)
+                                || input
+                                    .layers
+                                    .iter()
+                                    .flatten()
+                                    .any(|item| item.output_column_id == base))
+                    })
+                    .ok_or_else(|| {
+                        SqlCompileError::Compilation(format!(
+                            "join reordering lost the input of column {base:?}"
+                        ))
+                    })?;
+                required_left |= 1 << owner;
+            }
+        }
+        if may_fail {
+            // Earlier matches count even though their right columns are gone.
+            required_left = (1u64 << position) - (1u64 << start);
+        }
+        self.inputs.push(Input {
+            group: right,
+            layers: Vec::new(),
+        });
+        self.matches.push(MatchEdge {
+            kind: join.join_type,
+            right: position,
+            required_left,
+            condition: join.condition,
+            referenced_columns,
+        });
         Ok(true)
     }
 
-    /// Every id by which a condition may read this input.
-    fn columns_of(&self, input: &Input) -> HashSet<ColumnId> {
-        let mut columns = input.columns(self.memo);
+    fn is_ordinary(&self, position: usize) -> bool {
+        !self.matches.iter().any(|edge| edge.right == position)
+    }
+
+    /// Every id by which an inner join may read this input.
+    fn columns_of(&self, position: usize) -> HashSet<ColumnId> {
+        if !self.is_ordinary(position) {
+            return HashSet::new();
+        }
+        let mut columns = self.inputs[position].columns(self.memo);
         self.renames.add_names(&self.memo.scalars, &mut columns);
         columns
     }

@@ -18,6 +18,7 @@
 
 mod control;
 mod projection;
+mod semi_anti;
 
 use super::partitions::{connected_subsets, splits};
 use super::*;
