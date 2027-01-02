@@ -71,6 +71,10 @@ impl Fixture {
             properties: BTreeMap::from([
                 ("connector.name".into(), "hive".into()),
                 ("hive.metastore.uri".into(), uri),
+                // These scripted scans assert exact split, metadata or file
+                // request sequences. The statistics scenario removes this
+                // override on its catalogs and scripts statistics RPCs too.
+                ("hive.table-statistics-enabled".into(), "false".into()),
                 (
                     "hive.metastore.thrift.client.max-retries".into(),
                     "0".into(),
