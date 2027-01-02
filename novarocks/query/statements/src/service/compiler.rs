@@ -349,6 +349,27 @@ mod compile_control_tests {
     }
 
     #[test]
+    fn corrupt_statistics_keep_the_connector_reason_through_sql_completion() {
+        use crate::connector_read_facts::ConnectorReadError;
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+        use novarocks_failure_types::connector_reason::{
+            HIVE_CORRUPTED_COLUMN_STATISTICS, HiveCorruptedColumnStatistics,
+        };
+
+        let error = ConnectorError::from_domain(
+            ConnectorErrorKind::CorruptData,
+            HiveCorruptedColumnStatistics("invalid null count".into()),
+        )
+        .with_public_failure_detail();
+        let compile = ConnectorReadError::from(error).into_compile();
+        let routed = service(CoordinatorQueryCompilerError::from_compile(compile));
+        assert_eq!(
+            routed.execution_failure().unwrap().fact().reason(),
+            HIVE_CORRUPTED_COLUMN_STATISTICS
+        );
+    }
+
+    #[test]
     fn original_connector_failure_keeps_its_domain_without_compile_provenance() {
         use crate::session_error::QueryServiceError;
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};

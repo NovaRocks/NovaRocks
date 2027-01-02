@@ -209,7 +209,9 @@ fn check(f: &Fixture, actor: &TrinoClient, evidence: &mut Vec<Value>) -> Result<
     let pages = actor.execute(&explain(JOIN))?;
     let error = pages.last().context("missing final page")?.json()?["error"].clone();
     ensure!(
-        error["errorName"] == "HIVE_CORRUPTED_COLUMN_STATISTICS",
+        error["errorName"] == "HIVE_CORRUPTED_COLUMN_STATISTICS"
+            && error["errorType"] == "EXTERNAL"
+            && error["errorCode"] == 0x0100_0025,
         "{error}"
     );
     evidence.push(json!({"error":error["errorName"],"hms":f.observed()}));
