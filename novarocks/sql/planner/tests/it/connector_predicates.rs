@@ -636,11 +636,18 @@ fn varchar_partition_key_retains_points_only_through_lossless_casts() {
             )),
             ..column("ds", DataType::Utf8View)
         },
+        ColumnDef {
+            logical_type: Some(SqlType::BoundedCharacter(
+                CharacterType::new(CharacterKind::Char, 10).unwrap(),
+            )),
+            ..column("padded", DataType::Utf8View)
+        },
     ];
     for (predicate, exact) in [
         ("ds='2026-01-02'", true),
         ("CAST(ds AS VARCHAR(20))='2026-01-02'", true),
         ("CAST(ds AS VARCHAR(4))='2026'", false),
+        ("padded=CAST('x' AS CHAR(10))", false),
     ] {
         let mut observed = false;
         compile_with(
