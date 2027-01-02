@@ -146,6 +146,7 @@ sha2 = "0.10"
 socket2 = "0.6.5"
 syn = { version = "2", features = ["full"] }
 tempfile = "3"
+thrift = "=0.25.0"
 tikv-jemalloc-ctl = { version = "0.7", features = ["stats"] }
 tikv-jemalloc-sys = { version = "0.7", default-features = false }
 tikv-jemallocator = { version = "0.7", features = ["stats"] }
