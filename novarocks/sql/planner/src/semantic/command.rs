@@ -66,6 +66,9 @@ pub enum CatalogSqlCommand {
     UnregisterTable {
         name: ObjectName,
     },
+    ShowCreateSchema {
+        name: ObjectName,
+    },
     ShowCreateTable {
         name: ObjectName,
     },

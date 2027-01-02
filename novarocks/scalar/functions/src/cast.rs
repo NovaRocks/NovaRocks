@@ -92,6 +92,7 @@ mod row_mode;
 mod selected;
 mod trino;
 pub(crate) use trino::{json_path_double_text, parse_double_text};
+pub use trino::{parse_java_double, parse_java_real};
 mod trino_array_leaf;
 mod trino_float_text;
 mod trino_temporal;

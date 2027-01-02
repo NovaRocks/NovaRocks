@@ -652,6 +652,13 @@ impl RpcTestControls {
         }
     }
 
+    /// Never acquire a grant as a side effect of observing a subscription.
+    pub(crate) fn has_claimed_split_hold(&self, execution: QueryExecutionId) -> bool {
+        self.claimed.lock().is_ok_and(|claims| {
+            claims.contains_key(&(QueryLifecycleFaultKind::SplitConsumptionHold, execution))
+        })
+    }
+
     pub fn has_counter_gate(&self) -> bool {
         self.faults
             .iter()

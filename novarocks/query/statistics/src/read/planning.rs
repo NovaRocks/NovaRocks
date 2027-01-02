@@ -200,7 +200,7 @@ impl<V: CatalogViews> PolicyPlanner for PlanningServices<V> {
             &target.namespace,
             &target.table,
         );
-        novarocks_catalog::query_materializer::redirected_statistics_pin(
+        novarocks_catalog::query_materializer::redirected_show_pin(
             app,
             self.completion.connector_control.as_ref(),
             &context,

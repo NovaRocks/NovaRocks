@@ -2,6 +2,7 @@
 
 //! Exact local installation. Only a coordinator owns HMS clients and policies.
 // Design: ADR-0484 (docs/adr/ADR-0484-bind-hive-discovery-to-the-installed-catalog.md)
+use crate::cache::Metastore;
 use crate::{
     CONNECTOR_NAME,
     properties::Config,
@@ -21,7 +22,6 @@ use novarocks_connector_types::{
     LocalConnectorBindingKey,
 };
 use novarocks_fs::FileRangeService;
-use novarocks_hive_metastore::Client;
 use novarocks_storage_deployment::RoleStorage;
 use std::{collections::BTreeMap, sync::Arc};
 fn unsupported() -> ConnectorError {
@@ -66,12 +66,16 @@ impl ConnectorExecutionDistribution for Catalog {
 }
 
 pub(crate) struct Catalog {
+    pub(crate) parquet: crate::properties::parquet::Settings,
     pub(crate) recursive: bool,
     pub(crate) partitions: crate::properties::PartitionSettings,
     pub(crate) iceberg_catalog: Option<String>,
     pub(crate) key: LocalConnectorBindingKey,
     pub(crate) runtime: ConnectorControlRuntimeId,
-    pub(crate) client: Arc<Client>,
+    pub(crate) client: Arc<Metastore>,
+    pub(crate) file_cache: Arc<crate::read::DirectoryCache>,
+    pub(crate) row_projection: bool,
+    pub(crate) by_name: bool,
     pub(crate) precision: &'static str,
 }
 
@@ -106,7 +110,7 @@ impl ConnectorExecutionRoleBindingFactory for Factory {
         &self,
         p: &NormalizedCatalogProperties,
     ) -> Result<ConnectorExecutionRoleBinding, ConnectorMaterializationError> {
-        self.config(p.as_catalog_properties())?;
+        let config = self.config(p.as_catalog_properties())?;
         let handle = p.as_catalog_properties().handle();
         let read = if let Some(storage) = self.storage.get(handle) {
             let adapter = ReadRuntimeAdapter::new(Arc::new(Runtime {
@@ -123,7 +127,12 @@ impl ConnectorExecutionRoleBindingFactory for Factory {
                 Arc::new(PageSourceProviderFactoryAdapter::new(
                     adapter.clone(),
                     Arc::new(pages::Factory {
-                        options: self.reader_options,
+                        zone: config.zone,
+                        options: {
+                            let mut options = config.parquet;
+                            options.io.coalesce_reads = self.reader_options.coalesce_reads;
+                            options
+                        },
                         storage: storage.clone(),
                         service,
                     }),
@@ -176,6 +185,11 @@ impl ConnectorCatalogControlFactory for Factory {
                 .cloned()
                 .ok_or_else(|| invalid_definition("Missing Hive catalog policy"))?;
             let catalog = Arc::new(Catalog {
+                parquet: config.parquet,
+                file_cache: Arc::new(crate::read::DirectoryCache::new(
+                    runtime,
+                    config.file_cache.clone(),
+                )),
                 recursive: config.files.recursive,
                 partitions: config.partitions,
                 key: LocalConnectorBindingKey {
@@ -183,12 +197,18 @@ impl ConnectorCatalogControlFactory for Factory {
                     incarnation,
                 },
                 runtime,
+                row_projection: config.row_projection,
+                by_name: config.by_name,
                 precision: config.precision,
                 iceberg_catalog: config.iceberg_catalog.clone(),
-                client: config
-                    .client
-                    .clone()
-                    .ok_or_else(|| invalid_definition("Missing Hive metastore client"))?,
+                client: Arc::new(Metastore::new(
+                    runtime,
+                    config.cache,
+                    config
+                        .client
+                        .clone()
+                        .ok_or_else(|| invalid_definition("Missing Hive metastore client"))?,
+                )),
             });
             let read = if let Some(storage) = this.storage.get(properties_ref.handle()) {
                 let listing = Arc::new(Listing {
@@ -196,6 +216,7 @@ impl ConnectorCatalogControlFactory for Factory {
                     slots: tokio::sync::Semaphore::new(config.loaders.catalog_concurrency),
                     settings: config.files,
                     client: catalog.client.clone(),
+                    file_cache: catalog.file_cache.clone(),
                     storage: storage.clone(),
                     runtime: this
                         .listing_runtime

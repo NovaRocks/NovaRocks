@@ -18,6 +18,13 @@
 | [`fs.s3.enabled`](../storage/properties.md#fss3enabled) | coordinator, worker | supported |
 | [`fs.s3.enabled`](../storage/properties.md#fss3enabled) | coordinator, worker | supported |
 | [`hive.domain-compaction-threshold`](connector-keys.md#hivedomain-compaction-threshold) | coordinator, worker | supported |
+| [`hive.dynamic-filtering-probe-blocking-timeout`](connector-keys.md#hivedynamic-filtering-probe-blocking-timeout) | coordinator, worker | mapped |
+| [`hive.dynamic-filtering.wait-timeout`](connector-keys.md#hivedynamic-filteringwait-timeout) | coordinator, worker | supported |
+| [`hive.file-status-cache-expire-time`](connector-keys.md#hivefile-status-cache-expire-time) | coordinator, worker | supported |
+| [`hive.file-status-cache-size`](connector-keys.md#hivefile-status-cache-size) | coordinator, worker | mapped |
+| [`hive.file-status-cache-tables`](connector-keys.md#hivefile-status-cache-tables) | coordinator, worker | supported |
+| [`hive.file-status-cache.excluded-tables`](connector-keys.md#hivefile-status-cacheexcluded-tables) | coordinator, worker | supported |
+| [`hive.file-status-cache.max-retained-size`](connector-keys.md#hivefile-status-cachemax-retained-size) | coordinator, worker | supported |
 | [`hive.iceberg-catalog-name`](connector-keys.md#hiveiceberg-catalog-name) | coordinator, worker | supported |
 | [`hive.ignore-absent-partitions`](connector-keys.md#hiveignore-absent-partitions) | coordinator, worker | supported |
 | [`hive.max-outstanding-splits`](connector-keys.md#hivemax-outstanding-splits) | coordinator, worker | supported |
@@ -28,6 +35,15 @@
 | [`hive.max-split-size`](connector-keys.md#hivemax-split-size) | coordinator, worker | supported |
 | [`hive.max-splits-per-second`](connector-keys.md#hivemax-splits-per-second) | coordinator, worker | supported |
 | [`hive.metastore`](connector-keys.md#hivemetastore) | coordinator, worker | supported |
+| [`hive.metastore-cache-maximum-size`](connector-keys.md#hivemetastore-cache-maximum-size) | coordinator, worker | supported |
+| [`hive.metastore-cache-ttl`](connector-keys.md#hivemetastore-cache-ttl) | coordinator, worker | supported |
+| [`hive.metastore-cache.cache-missing`](connector-keys.md#hivemetastore-cachecache-missing) | coordinator, worker | supported |
+| [`hive.metastore-cache.cache-missing-partitions`](connector-keys.md#hivemetastore-cachecache-missing-partitions) | coordinator, worker | supported |
+| [`hive.metastore-cache.cache-missing-stats`](connector-keys.md#hivemetastore-cachecache-missing-stats) | coordinator, worker | supported |
+| [`hive.metastore-cache.cache-partitions`](connector-keys.md#hivemetastore-cachecache-partitions) | coordinator, worker | supported |
+| [`hive.metastore-refresh-interval`](connector-keys.md#hivemetastore-refresh-interval) | coordinator, worker | supported |
+| [`hive.metastore-refresh-max-threads`](connector-keys.md#hivemetastore-refresh-max-threads) | coordinator, worker | supported |
+| [`hive.metastore-stats-cache-ttl`](connector-keys.md#hivemetastore-stats-cache-ttl) | coordinator, worker | supported |
 | [`hive.metastore-timeout`](connector-keys.md#hivemetastore-timeout) | coordinator, worker | mapped |
 | [`hive.metastore.authentication.type`](connector-keys.md#hivemetastoreauthenticationtype) | coordinator, worker | supported |
 | [`hive.metastore.authentication.type`](connector-keys.md#hivemetastoreauthenticationtype) | coordinator | supported |
@@ -81,7 +97,13 @@
 | [`hive.metastore.username`](connector-keys.md#hivemetastoreusername) | coordinator | supported |
 | [`hive.minimum-assigned-split-weight`](connector-keys.md#hiveminimum-assigned-split-weight) | coordinator, worker | supported |
 | [`hive.parquet.max-split-size`](connector-keys.md#hiveparquetmax-split-size) | coordinator, worker | supported |
+| [`hive.parquet.time-zone`](connector-keys.md#hiveparquettime-zone) | coordinator, worker | supported |
+| [`hive.parquet.use-column-names`](connector-keys.md#hiveparquetuse-column-names) | coordinator, worker | supported |
 | [`hive.partition-projection-enabled`](connector-keys.md#hivepartition-projection-enabled) | coordinator, worker | supported |
+| [`hive.per-transaction-file-status-cache-maximum-size`](connector-keys.md#hiveper-transaction-file-status-cache-maximum-size) | coordinator, worker | mapped |
+| [`hive.per-transaction-file-status-cache.max-retained-size`](connector-keys.md#hiveper-transaction-file-status-cachemax-retained-size) | coordinator, worker | supported |
+| [`hive.per-transaction-metastore-cache-maximum-size`](connector-keys.md#hiveper-transaction-metastore-cache-maximum-size) | coordinator, worker | supported |
+| [`hive.projection-pushdown-enabled`](connector-keys.md#hiveprojection-pushdown-enabled) | coordinator, worker | supported |
 | [`hive.query-partition-filter-required`](connector-keys.md#hivequery-partition-filter-required) | coordinator, worker | supported |
 | [`hive.query-partition-filter-required-schemas`](connector-keys.md#hivequery-partition-filter-required-schemas) | coordinator, worker | supported |
 | [`hive.recursive-directories`](connector-keys.md#hiverecursive-directories) | coordinator, worker | supported |
@@ -146,8 +168,19 @@
 | [`iceberg.table-statistics-enabled`](connector-keys.md#icebergtable-statistics-enabled) | coordinator | supported |
 | [`iceberg.target-max-file-size`](connector-keys.md#icebergtarget-max-file-size) | coordinator | supported |
 | [`iceberg.unique-table-location`](connector-keys.md#icebergunique-table-location) | coordinator | supported |
+| [`parquet.footer-read-size`](connector-keys.md#parquetfooter-read-size) | coordinator, worker | supported |
+| [`parquet.ignore-statistics`](connector-keys.md#parquetignore-statistics) | coordinator, worker | supported |
+| [`parquet.max-buffer-size`](connector-keys.md#parquetmax-buffer-size) | coordinator, worker | supported |
+| [`parquet.max-footer-read-size`](connector-keys.md#parquetmax-footer-read-size) | coordinator, worker | supported |
+| [`parquet.max-merge-distance`](connector-keys.md#parquetmax-merge-distance) | coordinator, worker | supported |
+| [`parquet.max-page-read-size`](connector-keys.md#parquetmax-page-read-size) | coordinator, worker | supported |
+| [`parquet.max-read-block-row-count`](connector-keys.md#parquetmax-read-block-row-count) | coordinator, worker | supported |
 | [`parquet.max-read-block-row-count`](connector-keys.md#parquetmax-read-block-row-count) | coordinator | supported |
+| [`parquet.max-read-block-size`](connector-keys.md#parquetmax-read-block-size) | coordinator, worker | supported |
 | [`parquet.max-read-block-size`](connector-keys.md#parquetmax-read-block-size) | coordinator | supported |
+| [`parquet.small-file-threshold`](connector-keys.md#parquetsmall-file-threshold) | coordinator, worker | supported |
+| [`parquet.use-bloom-filter`](connector-keys.md#parquetuse-bloom-filter) | coordinator, worker | supported |
+| [`parquet.use-column-index`](connector-keys.md#parquetuse-column-index) | coordinator, worker | supported |
 | [`parquet.use-column-index`](connector-keys.md#parquetuse-column-index) | worker | supported |
 | [`s3.auth-type`](../storage/properties.md#s3auth-type) | coordinator, worker | supported |
 | [`s3.auth-type`](../storage/properties.md#s3auth-type) | coordinator, worker | supported |
@@ -272,6 +305,7 @@
 | [`node.ip`](node-keys.md#nodeip) | coordinator, worker | supported |
 | [`optimizer.join-reordering-strategy`](session-usage.md#optimizerjoin-reordering-strategy) | coordinator | supported |
 | [`optimizer.max-reordered-joins`](session-usage.md#optimizermax-reordered-joins) | coordinator | supported |
+| [`optimizer.optimize-metadata-queries`](session-usage.md#optimizeroptimize-metadata-queries) | coordinator, worker | supported |
 | [`optimizer.optimize-top-n-ranking`](session-usage.md#optimizeroptimize-top-n-ranking) | coordinator, worker | supported |
 | [`optimizer.optimize-top-n-row-number`](session-usage.md#optimizeroptimize-top-n-row-number) | coordinator, worker | supported |
 | [`optimizer.rewrite-filtering-semi-join-to-inner-join`](session-usage.md#optimizerrewrite-filtering-semi-join-to-inner-join) | coordinator | supported |

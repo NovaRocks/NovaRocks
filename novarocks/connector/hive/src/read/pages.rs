@@ -1,31 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Projection is resolved against the original footer by name. The underlying
-//! decoder returns each physical root once in file order.
+//! Resolve against the original file. Decode each projected physical leaf
+//! once, then restore logical order and repeated assignments.
+// Design: ADR-0503 (docs/adr/ADR-0503-reuse-scan-membership-at-file-open.md)
+mod dynamic;
 use super::*;
-use arrow_array::{ArrayRef, Int32Array, RecordBatch};
+use crate::properties::parquet::{self as settings, Settings as ParquetSettings};
+use arrow_array::{ArrayRef, FixedSizeBinaryArray, Int32Array};
 use futures::{Stream, StreamExt, stream::BoxStream};
 use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorResourceClass};
+use novarocks_connector_types::{ConnectorValue, TupleDomain};
 use novarocks_fs::{
     FileCancellation, FileFormat, FileIdentity, FileProjection, FileRangeService, FileReadRange,
-    FileReadRequest, FileReaderOptions, ParquetInterpretationPolicy, ReaderSizing,
-    open_footer_read, read_parquet_footer_async,
+    FileReadRequest, ParquetInterpretationPolicy, ParquetLeafBatch, ParquetLeafReader,
+    ReaderSizing,
 };
+use novarocks_scalar_types::{TemporalCarrier, TemporalMicros, TemporalValue, TimeZoneKey};
+use parquet::schema::types::SchemaDescriptor;
 use std::{
-    collections::BTreeMap,
-    num::NonZeroUsize,
     pin::Pin,
     sync::Mutex,
     task::{Context, Poll},
 };
+use temporal::Zone;
 
 pub(crate) struct Factory {
-    pub(crate) options: FileReaderOptions,
+    pub(crate) zone: Zone,
+    pub(crate) options: ParquetSettings,
     pub(crate) storage: Arc<RoleStorage>,
     pub(crate) service: Arc<FileRangeService>,
 }
 struct Provider {
-    options: FileReaderOptions,
+    zone: Zone,
+    options: ParquetSettings,
     storage: Arc<RoleStorage>,
     service: Arc<FileRangeService>,
     request: ConnectorRequestContext,
@@ -38,6 +45,7 @@ impl TypedConnectorPageSourceProviderFactory<Runtime> for Factory {
         resources: ConnectorExecutionResources,
     ) -> Result<Arc<dyn TypedConnectorPageSourceProvider<Runtime>>, Error> {
         Ok(Arc::new(Provider {
+            zone: self.zone,
             options: self.options,
             storage: self.storage.clone(),
             service: self.service.clone(),
@@ -47,101 +55,148 @@ impl TypedConnectorPageSourceProviderFactory<Runtime> for Factory {
     }
 }
 
+struct Requested<'a> {
+    columns: &'a [FieldRead],
+    split: Box<FileSplit>,
+    by_name: bool,
+    zone: Zone,
+}
+
 #[derive(Debug)]
 struct Projection {
-    roots: Vec<usize>,
+    leaves: Vec<usize>,
     output: Vec<Output>,
+    zone: Zone,
 }
 #[derive(Debug)]
 enum Output {
-    File(usize),
-    Key(partition::Constant),
+    File(nested::Node),
+    Constant(partition::Constant),
+    Modified([u8; 14]),
+}
+
+impl FileSplit {
+    fn constant(&self, field: &FieldRead) -> Result<Output, Error> {
+        match field.ty {
+            PhysicalType::Partition(key) => {
+                let raw = self
+                    .partition
+                    .as_ref()
+                    .and_then(|p| p.values.get(&field.ordinal))
+                    .ok_or_else(invalid)?;
+                Ok(Output::Constant(key.prefill(raw)?))
+            }
+            PhysicalType::Hidden(hidden) => self.hidden(hidden),
+            PhysicalType::File(_) | PhysicalType::Property => Err(invalid()),
+        }
+    }
+
+    fn hidden(&self, column: Hidden) -> Result<Output, Error> {
+        let value = match column {
+            Hidden::Path => ConnectorValue::Varchar(self.path.as_str().into()),
+            Hidden::Size => ConnectorValue::BigInt(
+                i64::try_from(self.size)
+                    .map_err(|_| Error::new(Kind::CorruptData, "Hive file size exceeds BIGINT"))?,
+            ),
+            Hidden::Partition => {
+                let part = self.partition.as_ref().ok_or_else(invalid)?;
+                ConnectorValue::Varchar(part.name.as_str().into())
+            }
+            Hidden::Modified => {
+                // The storage timestamp is already a UTC instant, independent
+                // of the zone used to interpret Parquet wall-clock values.
+                let range = || {
+                    Error::new(
+                        Kind::CorruptData,
+                        "Hive file modification time out of range",
+                    )
+                };
+                let micros = self.modified_ms.checked_mul(1_000).ok_or_else(range)?;
+                let value = TemporalValue::TimestampWithTimeZone {
+                    instant: TemporalMicros::whole_micros(micros),
+                    zone: TimeZoneKey::UTC,
+                };
+                let carrier = value
+                    .to_carrier(Hidden::modified_type())
+                    .map_err(|_| range())?;
+                let TemporalCarrier::ZonedTimestamp(bytes) = carrier else {
+                    return Err(invalid());
+                };
+                return Ok(Output::Modified(bytes));
+            }
+        };
+        Ok(Output::Constant(partition::Constant::Value(value)))
+    }
 }
 impl Projection {
-    fn bind(
-        schema: &Schema,
-        columns: &[FieldRead],
-        partition: Option<&partition::Selected>,
-    ) -> Result<Self, Error> {
-        let mut physical = BTreeMap::new();
-        for (i, field) in schema.fields().iter().enumerate() {
-            if physical.insert(field.name().to_lowercase(), i).is_some() {
-                return Err(Error::new(
-                    Kind::CorruptData,
-                    "Duplicate Hive Parquet field name",
-                ));
-            }
-        }
-        let mut requested = Vec::with_capacity(columns.len());
-        for c in columns {
-            if let PhysicalType::Partition(key) = c.ty {
-                let raw = partition
-                    .and_then(|p| p.values.get(&c.ordinal))
-                    .ok_or_else(invalid)?;
-                requested.push(Output::Key(key.prefill(raw)?));
+    fn bind(schema: &SchemaDescriptor, requested: Requested<'_>) -> Result<Self, Error> {
+        let roots = nested::Branch::roots(schema);
+        let mut binding = nested::Binding {
+            schema,
+            leaves: BTreeSet::new(),
+        };
+        let mut output = Vec::with_capacity(requested.columns.len());
+        let partition = requested.split.partition.as_ref();
+        for field in requested.columns {
+            let PhysicalType::File(target) = &field.ty else {
+                output.push(requested.split.constant(field)?);
                 continue;
-            }
-            let &index = physical
-                .get(&c.name)
-                .ok_or_else(|| unavailable("Missing Hive Parquet column"))?;
-            let ty = schema.field(index).data_type();
-            if !matches!(
-                (c.ty, ty),
-                (PhysicalType::Bigint, DataType::Int64) | (PhysicalType::String, DataType::Utf8)
-            ) {
-                return Err(unavailable("Hive and Parquet column types differ"));
-            }
-            requested.push(Output::File(index));
+            };
+            let root = if requested.by_name {
+                nested::Branch::named(&roots, &field.name)
+            } else {
+                roots.get(field.ordinal)
+            };
+            let layout = target.layout()?;
+            let node = match root {
+                Some(root) => {
+                    let source = partition
+                        .and_then(|p| p.sources.get(&field.ordinal))
+                        .unwrap_or(target);
+                    let paths = field.paths.iter().map(Vec::as_slice).collect::<Vec<_>>();
+                    binding.bind(root, source, target, &paths, &layout)?
+                }
+                None => nested::Node::Missing(layout),
+            };
+            output.push(Output::File(node));
         }
-        let mut roots: Vec<_> = requested
-            .iter()
-            .filter_map(|o| match o {
-                Output::File(i) => Some(*i),
-                Output::Key(_) => None,
-            })
-            .collect();
-        roots.sort_unstable();
-        roots.dedup();
-        let output = requested
-            .into_iter()
-            .map(|o| match o {
-                Output::File(i) => Output::File(roots.binary_search(&i).expect("requested root")),
-                key => key,
-            })
-            .collect();
-        Ok(Self { roots, output })
+        let leaves = binding.leaves.into_iter().collect();
+        Ok(Self {
+            leaves,
+            output,
+            zone: requested.zone,
+        })
     }
     fn page(
         &self,
-        batch: &RecordBatch,
+        batch: &ParquetLeafBatch,
         resources: &ConnectorExecutionResources,
     ) -> Result<SourcePage, Error> {
         resources.checkpoint()?;
-        let rows = batch.num_rows();
-        let output: Vec<ArrayRef> = if self.output.is_empty() {
-            // SQL uses the internal non-null count channel. The decoder got no physical columns.
-            vec![Arc::new(Int32Array::from_value(1, rows))]
-        } else {
-            self.output
-                .iter()
-                .map(|slot| match slot {
-                    Output::File(i) => Ok(batch.column(*i).clone()),
-                    Output::Key(k) => k.repeat(rows),
-                })
-                .collect::<Result<_, Error>>()?
-        };
-        let bytes = if self.output.is_empty() {
-            output[0].get_array_memory_size()
-        } else {
-            batch.get_array_memory_size()
-                + self
-                    .output
-                    .iter()
-                    .zip(&output)
-                    .filter(|(slot, _)| matches!(slot, Output::Key(_)))
-                    .map(|(_, array)| array.get_array_memory_size())
-                    .sum::<usize>()
-        } as u64;
+        let rows = batch.rows;
+        let mut output: Vec<ArrayRef> = Vec::with_capacity(self.output.len().max(1));
+        if self.output.is_empty() {
+            output.push(Arc::new(Int32Array::from_value(1, rows)));
+        }
+        for slot in &self.output {
+            resources.checkpoint()?;
+            output.push(match slot {
+                Output::Constant(value) => value.repeat(rows)?,
+                Output::Modified(bytes) => Arc::new(
+                    FixedSizeBinaryArray::try_new(
+                        bytes.len() as i32,
+                        bytes.repeat(rows).into(),
+                        None,
+                    )
+                    .map_err(|_| invalid())?,
+                ),
+                Output::File(node) => node.array(batch, &self.leaves, self.zone)?,
+            });
+        }
+        let bytes = output
+            .iter()
+            .map(|a| a.get_array_memory_size() as u64)
+            .sum();
         let owner = resources.try_reserve(ConnectorResourceClass::ReaderOutput, bytes)?;
         SourcePage::try_new_accounted(rows, output, owner.into_output(bytes)?)
     }
@@ -157,7 +212,9 @@ struct Progress {
 // Keep metadata and the retained small-file input charged until this decoder
 // closes. Output allocations instead travel with the published SourcePage.
 struct Reader {
-    inner: novarocks_fs::AsyncFileBatchReader,
+    inner: ParquetLeafReader,
+    base_bytes: u64,
+    small: bool,
     projection: Projection,
     sizing: ReaderSizing,
     memory: novarocks_connector_api::connector::ConnectorResourceReservation,
@@ -167,49 +224,65 @@ impl Reader {
     async fn open(
         file: novarocks_fs::BoundFile,
         range: FileReadRange,
-        options: FileReaderOptions,
+        options: ParquetSettings,
         context: novarocks_fs::FileReadContext,
-        columns: &[FieldRead],
-        partition: Option<&partition::Selected>,
+        requested: Requested<'_>,
+        domains: TupleDomain<Key>,
         resources: &ConnectorExecutionResources,
     ) -> Result<Self, Error> {
         resources.checkpoint()?;
         let size = file.identity().file_size();
-        let small = if size <= novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES {
-            size
+        let small = (1..=options.leaf.small_file_threshold).contains(&size);
+        let reserve = |bytes| resources.try_reserve(ConnectorResourceClass::ReaderState, bytes);
+        let retained = small.then(|| reserve(size)).transpose()?;
+        let sizing = options.sizing;
+        let footer = options
+            .leaf
+            .read_footer(FileReadRequest {
+                file,
+                format: FileFormat::Parquet(
+                    ParquetInterpretationPolicy::DerivedByteRepresentation {
+                        preserve_top_level_dictionary: false,
+                    },
+                ),
+                range,
+                projection: FileProjection::All,
+                sizing,
+                predicates: Arc::new([]),
+                row_groups: None,
+                options: options.io,
+                prepared_input: None,
+                context,
+            })
+            .await?;
+        // Range readers retain no whole-file probe. The metadata is
+        // their first allocation, followed by each selected row group.
+        let metadata = footer.metadata().memory_size() as u64;
+        let mut memory = match retained {
+            Some(mut memory) => {
+                memory.try_grow(metadata)?;
+                memory
+            }
+            None => reserve(metadata)?,
+        };
+        let columns = requested.columns;
+        let id = requested.split.id;
+        let projection =
+            Projection::bind(footer.metadata().file_metadata().schema_descr(), requested)?;
+        let predicates: Arc<[_]> = if options.ignore_statistics {
+            Arc::new([])
         } else {
-            0
+            projection.leaf_predicates(id, columns, &domains)
         };
-        let mut memory = resources.try_reserve(ConnectorResourceClass::ReaderState, small)?;
-        // Trino 484 ParquetReaderOptions defaults.
-        let sizing = ReaderSizing {
-            max_read_rows: NonZeroUsize::new(8192).unwrap(),
-            max_read_bytes: 16 * 1024 * 1024,
-        };
-        let footer = read_parquet_footer_async(FileReadRequest {
-            file,
-            format: FileFormat::Parquet(ParquetInterpretationPolicy::DerivedByteRepresentation {
-                preserve_top_level_dictionary: false,
-            }),
-            range,
-            projection: FileProjection::All,
-            sizing,
-            predicates: Arc::new([]),
-            row_groups: None,
-            options,
-            prepared_input: None,
-            context,
-        })
-        .await?;
-        memory.try_grow(footer.metadata().memory_size() as u64)?;
-        let projection = Projection::bind(footer.schema(), columns, partition)?;
-        let inner = open_footer_read(
-            footer,
-            FileProjection::RootIndices(projection.roots.clone()),
-            Arc::new([]),
-        )
-        .await?;
+        let inner = footer
+            .open_leaves(projection.leaves.clone(), predicates)
+            .await?;
+        if inner.metadata_bytes() > metadata {
+            memory.try_grow(inner.metadata_bytes() - metadata)?;
+        }
         Ok(Self {
+            base_bytes: memory.bytes(),
+            small,
             inner,
             projection,
             sizing,
@@ -222,6 +295,17 @@ impl Reader {
         progress: &Mutex<Progress>,
     ) -> Result<Option<SourcePage>, Error> {
         resources.checkpoint()?;
+        if !self.small {
+            let wanted = self
+                .base_bytes
+                .saturating_add(self.inner.next_group_bytes()?);
+            if wanted > self.memory.bytes() {
+                self.memory.try_grow(wanted - self.memory.bytes())?
+            } else if wanted < self.memory.bytes() {
+                self.memory.shrink_to(wanted)?
+            }
+        }
+        progress.lock().expect("Hive stream progress").reader_bytes = self.memory.bytes();
         let next = self.inner.next_batch().await;
         let metrics = self.inner.metrics_snapshot();
         let mut p = progress.lock().expect("Hive stream progress");
@@ -229,21 +313,19 @@ impl Reader {
         p.metrics.completed_positions = metrics.rows_decoded;
         p.metrics.file = metrics.into();
         let Some(batch) = next? else {
-            self.inner.close()?;
             return Ok(None);
         };
-        if let Some(reader_batch_rows) = self.inner.reader_batch_rows()
-            && batch.batch.num_rows() != 0
-        {
+        if batch.rows != 0 {
+            let reader_batch_rows = self.inner.reader_batch_rows();
             p.first.get_or_insert(FileReaderFirstBatch {
                 max_read_rows: self.sizing.max_read_rows.get(),
                 max_read_bytes: self.sizing.max_read_bytes,
                 reader_batch_rows,
-                decoded_rows: batch.batch.num_rows(),
+                decoded_rows: batch.rows,
             });
         }
         drop(p);
-        self.projection.page(&batch.batch, resources).map(Some)
+        self.projection.page(&batch, resources).map(Some)
     }
 }
 struct Pages {
@@ -252,26 +334,101 @@ struct Pages {
     cancellation: FileCancellation,
 }
 
+// The scan carries only the six session-dependent values. Footer, page
+// and range limits remain local to the installed worker catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ParquetExecution {
+    ignore_statistics: bool,
+    column_index: bool,
+    bloom: bool,
+    small: u64,
+    rows: std::num::NonZeroUsize,
+    bytes: u64,
+}
+
+impl ParquetExecution {
+    pub(super) fn validate(&self) -> Result<(), Error> {
+        if i32::try_from(self.rows.get())
+            .ok()
+            .and_then(settings::row_count)
+            .is_none()
+            || self.small > settings::MAX_SMALL_FILE_BYTES
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn apply(&self, mut settings: ParquetSettings) -> ParquetSettings {
+        settings.ignore_statistics = self.ignore_statistics;
+        settings.io.enable_parquet_reader_page_index = self.column_index;
+        settings.leaf.use_bloom_filter = self.bloom;
+        settings.leaf.small_file_threshold = self.small;
+        settings.sizing.max_read_rows = self.rows;
+        settings.sizing.max_read_bytes = self.bytes;
+        settings
+    }
+}
+
+impl ParquetSettings {
+    pub(super) fn freeze(self, session: &ConnectorSession) -> Result<ParquetExecution, Error> {
+        use settings::*;
+        let flag = |name, default| match session.property(name) {
+            Some(ConnectorValue::Boolean(v)) => Ok(*v),
+            None => Ok(default),
+            _ => Err(invalid()),
+        };
+        let bytes = |name, key, default| match session.property(name) {
+            Some(ConnectorValue::Varchar(v)) => size(key, v).ok_or_else(invalid),
+            None => Ok(default),
+            _ => Err(invalid()),
+        };
+        let rows = match session.property(SESSION_ROWS) {
+            Some(ConnectorValue::Integer(n)) => row_count(*n).ok_or_else(invalid)?,
+            None => self.sizing.max_read_rows,
+            _ => return Err(invalid()),
+        };
+        Ok(ParquetExecution {
+            ignore_statistics: flag(SESSION_IGNORE, self.ignore_statistics)?,
+            column_index: flag(SESSION_INDEX, self.io.enable_parquet_reader_page_index)?,
+            bloom: flag(SESSION_BLOOM, self.leaf.use_bloom_filter)?,
+            small: bytes(SESSION_SMALL, SMALL, self.leaf.small_file_threshold)?,
+            bytes: bytes(SESSION_BLOCK, BLOCK, self.sizing.max_read_bytes)?,
+            rows,
+        })
+    }
+}
+
 impl TypedConnectorPageSourceProvider<Runtime> for Provider {
     fn create_page_stream(
         &self,
         _: &ConnectorSession,
         table: &Table,
-        _: Option<&()>,
+        execution: Option<&ParquetExecution>,
         split: &Split,
         _: u64,
         keys: &[Assignment<Key>],
-        _: &Arc<dyn DynamicFilter<Key>>,
+        filter: &Arc<dyn DynamicFilter<Key>>,
         turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, Error> {
-        if !split.belongs_to(table) || table.keys().iter().ne(keys.iter().map(Assignment::column)) {
+        if table.keys().iter().ne(keys.iter().map(Assignment::column)) {
             return Err(invalid());
         }
-        let split = split.clone();
+        let split = match split {
+            Split::Metadata(batch) => return metadata::pages(table, batch, &self.resources),
+            Split::File(file) if table.metadata_kind.is_none() && file.belongs_to(table) => {
+                file.clone()
+            }
+            Split::File(_) => return Err(invalid()),
+        };
         let columns = table.columns.clone();
+        let predicates = table.file_domains.clone();
+        let by_name = table.by_name;
+        let zone = self.zone;
         let resources = self.resources.clone();
         let request = self.request.clone();
-        let options = self.options;
+        let options = execution.ok_or_else(invalid)?.apply(self.options);
         let storage = self.storage.clone();
         let turn = turn.clone();
         let context = storage.scan_context(
@@ -282,12 +439,23 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
         let cancellation = context.cancellation.clone();
         let progress = Arc::new(Mutex::new(Progress::default()));
         let observed = progress.clone();
+        let filter = filter.clone();
         let stream = async_stream::try_stream! {
             resources.checkpoint()?;
-            let identity = FileIdentity::new(split.path, split.size, Some(split.modified_ms));
+            let identity = FileIdentity::new(split.path.clone(), split.size, Some(split.modified_ms));
             let range = FileReadRange::bounded(split.start, split.length)?;
             let file = storage.open(&request, identity, &context.cancellation).await?;
-            let mut reader = Reader::open(file, range, options, context, &columns, split.partition.as_ref(), &resources).await?;
+            context.check_active()?;
+            let selected = dynamic::before_open(&split, &columns, filter.as_ref())?;
+            drop(filter);
+            context.check_active()?;
+            let Some(domains) = selected else { return };
+            let domains=predicates.intersect(split.id,domains)?;
+            if domains.is_none(){return;}
+            let requested = Requested { columns: &columns, split, by_name, zone };
+            let mut reader = Reader::open(
+                file, range, options, context, requested, domains, &resources,
+            ).await?;
             observed.lock().expect("Hive stream progress").reader_bytes = reader.memory.bytes();
             while let Some(page) = reader.next(&resources, &observed).await? {
                 yield page;

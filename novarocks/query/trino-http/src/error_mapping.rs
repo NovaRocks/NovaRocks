@@ -23,9 +23,10 @@ use novarocks_execution_types::failure::connector_reason::{
     CatalogDdlFailure, DDL_CATALOG_ALREADY_EXISTS, DDL_CATALOG_NOT_FOUND, DDL_COLUMN_NOT_FOUND,
     DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND, DDL_MATERIALIZED_VIEW_ALREADY_EXISTS, DDL_NOT_SUPPORTED,
     DDL_RELATION_ALREADY_EXISTS, DDL_RELATION_NOT_FOUND, DDL_SCHEMA_NOT_EMPTY,
-    DDL_SCHEMA_NOT_FOUND, ICEBERG_COMMIT_ERROR, ICEBERG_CREATE_NAMESPACE_NOT_FOUND,
-    ICEBERG_DUPLICATE_ROW_FIELD_NAME, ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA,
-    ICEBERG_TABLE_ALREADY_EXISTS, PROCEDURE_ARGUMENT_INVALID, REGISTER_TABLE_DISABLED,
+    DDL_SCHEMA_NOT_FOUND, HIVE_INVALID_METADATA, HIVE_INVALID_TIMESTAMP_COERCION,
+    ICEBERG_COMMIT_ERROR, ICEBERG_CREATE_NAMESPACE_NOT_FOUND, ICEBERG_DUPLICATE_ROW_FIELD_NAME,
+    ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA, ICEBERG_TABLE_ALREADY_EXISTS,
+    PROCEDURE_ARGUMENT_INVALID, REGISTER_TABLE_DISABLED,
 };
 use novarocks_execution_types::failure::{
     FailureClass, FailureEvidence, FailureProjection, domain,
@@ -223,6 +224,9 @@ enum Code {
     HiveExceededSplitBufferingLimit,
     HiveExceededPartitionLimit,
     HivePartitionDroppedDuringQuery,
+    HivePartitionSchemaMismatch,
+    HiveInvalidMetadata,
+    HiveInvalidTimestampCoercion,
     IcebergFilesystemError,
     IcebergCommitError,
     TransactionConflict,
@@ -231,6 +235,7 @@ enum Code {
     PageTransportTimeout,
     NoNodesAvailable,
     RemoteTaskError,
+    ProcedureCallFailed,
     OptimizerTimeout,
     ServerShuttingDown,
     ServerStartingUp,
@@ -369,6 +374,13 @@ impl Code {
             IcebergInvalidMetadata => (0x0504_0001, "ICEBERG_INVALID_METADATA", EXTERNAL),
             IcebergFilesystemError => (0x0504_0008, "ICEBERG_FILESYSTEM_ERROR", EXTERNAL),
             IcebergCommitError => (0x0504_000C, "ICEBERG_COMMIT_ERROR", EXTERNAL),
+            HiveInvalidMetadata => (0x0100_000c, "HIVE_INVALID_METADATA", EXTERNAL),
+            HiveInvalidTimestampCoercion => {
+                (0x0100_002b, "HIVE_INVALID_TIMESTAMP_COERCION", EXTERNAL)
+            }
+            HivePartitionSchemaMismatch => {
+                (0x0100_0008, "HIVE_PARTITION_SCHEMA_MISMATCH", EXTERNAL)
+            }
             HivePartitionDroppedDuringQuery => {
                 (0x0100_001f, "HIVE_PARTITION_DROPPED_DURING_QUERY", EXTERNAL)
             }
@@ -396,6 +408,7 @@ impl Code {
                 (65546, "FUNCTION_IMPLEMENTATION_MISSING", "INTERNAL_ERROR")
             }
             ServerStartingUp => (65548, "SERVER_STARTING_UP", "INTERNAL_ERROR"),
+            ProcedureCallFailed => (65551, "PROCEDURE_CALL_FAILED", "INTERNAL_ERROR"),
             OptimizerTimeout => (65556, "OPTIMIZER_TIMEOUT", "INTERNAL_ERROR"),
             RemoteHostGone => (65558, "REMOTE_HOST_GONE", "INTERNAL_ERROR"),
             CatalogNotAvailable => (65565, "CATALOG_NOT_AVAILABLE", "INTERNAL_ERROR"),
@@ -946,6 +959,9 @@ fn service_error(
             Code::IcebergTooManyOpenPartitions
                 | Code::HiveExceededSplitBufferingLimit
                 | Code::HiveExceededPartitionLimit
+                | Code::HivePartitionSchemaMismatch
+                | Code::HiveInvalidMetadata
+                | Code::HiveInvalidTimestampCoercion
                 | Code::TableAlreadyExists
                 | Code::NoNodesAvailable
                 | Code::CatalogNotAvailable
@@ -1104,6 +1120,9 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
             code,
             Code::HiveExceededSplitBufferingLimit
                 | Code::HiveExceededPartitionLimit
+                | Code::HivePartitionSchemaMismatch
+                | Code::HiveInvalidMetadata
+                | Code::HiveInvalidTimestampCoercion
                 | Code::TableAlreadyExists
                 | Code::NoNodesAvailable
                 | Code::CatalogNotAvailable
@@ -1174,7 +1193,7 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     {
         use novarocks_execution_types::failure::connector_reason::{
             HIVE_EXCEEDED_PARTITION_LIMIT, HIVE_EXCEEDED_SPLIT_BUFFERING_LIMIT,
-            HIVE_PARTITION_DROPPED_DURING_QUERY,
+            HIVE_PARTITION_DROPPED_DURING_QUERY, HIVE_PARTITION_SCHEMA_MISMATCH,
         };
         match (input.fact().reason(), input.fact().class()) {
             (HIVE_EXCEEDED_SPLIT_BUFFERING_LIMIT, FailureClass::Data) => {
@@ -1182,6 +1201,9 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
             }
             (HIVE_EXCEEDED_PARTITION_LIMIT, FailureClass::Data) => {
                 return Code::HiveExceededPartitionLimit;
+            }
+            (HIVE_PARTITION_SCHEMA_MISMATCH, FailureClass::Data) => {
+                return Code::HivePartitionSchemaMismatch;
             }
             (HIVE_PARTITION_DROPPED_DURING_QUERY, FailureClass::Dependency) => {
                 return Code::HivePartitionDroppedDuringQuery;
@@ -1221,6 +1243,16 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     };
     use novarocks_execution_types::failure::sql_reason::OPTIMIZER_TIMEOUT;
     match (fact.class(), fact.reason()) {
+        (FailureClass::Data, HIVE_INVALID_METADATA)
+            if fact.evidence() == FailureEvidence::Originating =>
+        {
+            return Code::HiveInvalidMetadata;
+        }
+        (FailureClass::Data, HIVE_INVALID_TIMESTAMP_COERCION)
+            if fact.evidence() == FailureEvidence::Originating =>
+        {
+            return Code::HiveInvalidTimestampCoercion;
+        }
         (FailureClass::Data, JSON_INPUT_CONVERSION_ERROR) => return Code::JsonInputConversion,
         (FailureClass::Data, JSON_OUTPUT_CONVERSION_ERROR) => return Code::JsonOutputConversion,
         (FailureClass::Data, JSON_VALUE_RESULT_ERROR) => return Code::JsonValueResult,
@@ -1395,6 +1427,7 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.admit.table_procedure_not_found" | "sql.admit.procedure_not_found" => {
             ProcedureNotFound
         }
+        "sql.admit.procedure_call_failed" => ProcedureCallFailed,
         "sql.admit.invalid_table_procedure_argument" => InvalidProcedureArgument,
         "sql.admit.duplicate_table_procedure_argument" => DuplicateProperty,
         "sql.analyze.invalid_analyze_property" => InvalidAnalyzeProperty,

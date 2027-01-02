@@ -595,6 +595,16 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         namespace: CatalogNamespaceName,
     ) -> Result<bool, ConnectorError>;
 
+    async fn schema_definition(
+        &self,
+        _request: &novarocks_connector_api::connector::ConnectorNamespaceRequest,
+    ) -> Result<novarocks_connector_api::connector::ConnectorSchemaDefinition, ConnectorError> {
+        Err(ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Unsupported,
+            "Iceberg catalog does not expose schema definitions",
+        ))
+    }
+
     async fn namespace_exists_for_read(
         &self,
         namespace: CatalogNamespaceName,

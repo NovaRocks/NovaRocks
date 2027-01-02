@@ -210,6 +210,13 @@ pub trait StatementSystemTableSource: Send + Sync {
     fn supports_discovery(&self, catalog: &str) -> Result<bool, SystemTableError>;
     fn can_probe_discovery_name(&self, catalog: &str, name: &str)
     -> Result<bool, SystemTableError>;
+    fn may_inherit_column_permissions(
+        &self,
+        _catalog: &str,
+        _name: &str,
+    ) -> Result<bool, SystemTableError> {
+        Ok(false)
+    }
     fn has_public_iceberg_views(&self, _catalog: &str) -> Result<bool, SystemTableError> {
         Ok(false)
     }

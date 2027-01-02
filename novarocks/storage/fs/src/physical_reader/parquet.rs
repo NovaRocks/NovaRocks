@@ -44,6 +44,11 @@ use crate::{
 use novarocks_connector_types::StorageAccessDomainId;
 
 mod leaf_facts;
+mod leaves;
+pub use leaves::{
+    ParquetLeafBatch, ParquetLeafColumn, ParquetLeafFooter, ParquetLeafOptions, ParquetLeafReader,
+    ParquetLeafValues,
+};
 mod page_index;
 mod representation;
 
@@ -981,6 +986,24 @@ impl ReaderOpen {
         .await
     }
 
+    // Selection uses the first physical column in the original footer,
+    // independent of which columns the Arrow or raw leaf decoder reads.
+    fn selected_groups(
+        &self,
+        request: &FileReadRequest,
+        metadata: &ParquetMetaData,
+    ) -> FileResult<Vec<SelectedRowGroup>> {
+        let groups = select_row_groups(
+            metadata,
+            request.range,
+            request.row_groups.as_deref(),
+            &request.predicates,
+        )?;
+        self.metrics
+            .record_row_group_selection(metadata.num_row_groups(), groups.len());
+        Ok(groups)
+    }
+
     /// Choose the row groups first: whether any page index is worth reading
     /// depends on what they leave undecided.
     fn plan(
@@ -1000,14 +1023,7 @@ impl ReaderOpen {
                     .is_ok()
             })
             .collect::<Vec<_>>();
-        let groups = select_row_groups(
-            metadata,
-            request.range,
-            request.row_groups.as_deref(),
-            &request.predicates,
-        )?;
-        self.metrics
-            .record_row_group_selection(metadata.num_row_groups(), groups.len());
+        let groups = self.selected_groups(request, metadata)?;
         let judges_pages = request.options.enable_parquet_reader_page_index
             && groups.iter().any(|group| !group.page_predicates.is_empty());
         let indexes = judges_pages

@@ -24,85 +24,14 @@ use crate::{
     },
     session_error::QueryServiceError,
     sql::{
-        property_evaluation::{DdlPropertyConstantError, DdlPropertyConstantPort},
+        catalog_call::{bind_connector_procedure, registered_procedure, system_procedure},
         trino_admission::procedure_not_registered,
     },
 };
-use novarocks_connector_api::connector::{ConnectorProcedure, ConnectorSystemRoutine as Routine};
 use novarocks_connector_types::CatalogName;
-use novarocks_sql::compiler::{RequiredConstantTarget, SqlCompileControl};
+use novarocks_sql::compiler::SqlCompileControl;
 use novarocks_sql_parser::ast;
 use std::sync::Arc;
-
-fn resolve(name: &ast::ObjectName, current: Option<&str>) -> Option<(CatalogName, Routine)> {
-    let (catalog, schema, procedure) = match name.parts.as_slice() {
-        [schema, proc] => (current?, schema, proc),
-        [catalog, schema, proc] => (catalog.value.as_str(), schema, proc),
-        _ => return None,
-    };
-    if !schema.value.eq_ignore_ascii_case("system") {
-        return None;
-    }
-    let routine = match procedure.value.to_ascii_lowercase().as_str() {
-        "execute" => Routine::Execute,
-        "flush_metadata_cache" => Routine::FlushMetadataCache,
-        _ => return None,
-    };
-    Some((
-        CatalogName::try_from_canonical(&catalog.to_lowercase()).ok()?,
-        routine,
-    ))
-}
-fn arguments(
-    source: &str,
-    call: &ast::TrinoCall,
-    routine: Routine,
-    port: &mut impl DdlPropertyConstantPort,
-) -> Result<Option<String>, QueryServiceError> {
-    let invalid = |message: &str| {
-        QueryServiceError::from_user_error(
-            novarocks_sql::analyze_error::AnalyzeError::invalid_argument(message, call.span)
-                .to_user_error(Some(source)),
-        )
-    };
-    match (routine, call.arguments.as_slice()) {
-        (Routine::FlushMetadataCache, []) => Ok(None),
-        (Routine::Execute, [arg]) => {
-            if let Some(name) = &arg.name
-                && !(if name.quoted {
-                    name.value == "QUERY"
-                } else {
-                    name.value.eq_ignore_ascii_case("QUERY")
-                })
-            {
-                return Err(invalid("Unknown procedure argument, expected QUERY"));
-            }
-            let text = port
-                .evaluate(&arg.value, RequiredConstantTarget::Varchar)
-                .map_err(|e| match e {
-                    DdlPropertyConstantError::InvalidValue { cause: None, .. } => {
-                        invalid("Procedure QUERY must be a constant VARCHAR")
-                    }
-                    DdlPropertyConstantError::InvalidValue {
-                        cause: Some(cause), ..
-                    } => QueryServiceError::from_failure_cause(cause),
-                    DdlPropertyConstantError::Failure(e) => e,
-                })?;
-            let text = text
-                .try_utf8()
-                .map_err(|_| invalid("Procedure QUERY must be VARCHAR"))?
-                .ok_or_else(|| invalid("Procedure QUERY cannot be null"))?;
-            Ok(Some(text.to_owned()))
-        }
-        (Routine::Execute, _) => Err(invalid(
-            "Procedure execute requires exactly one QUERY argument",
-        )),
-        (Routine::FlushMetadataCache, _) => {
-            Err(invalid("Procedure flush_metadata_cache takes no arguments"))
-        }
-        _ => Err(procedure_not_registered(&call.name)),
-    }
-}
 
 impl CoordinatorQuerySession {
     pub(super) async fn execute_catalog_procedure(
@@ -115,9 +44,12 @@ impl CoordinatorQuerySession {
             mut statement,
             input,
         } = entry;
-        let Some((catalog, routine)) =
-            resolve(&call.name, input.request.session().current_catalog())
+        let Some((catalog, name)) =
+            system_procedure(&call.name, input.request.session().current_catalog(), None)
         else {
+            return Ok(self.governed_typed_error(procedure_not_registered(&call.name), statement));
+        };
+        let Ok(catalog) = CatalogName::try_from_canonical(&catalog) else {
             return Ok(self.governed_typed_error(procedure_not_registered(&call.name), statement));
         };
         let pin = match self
@@ -126,26 +58,23 @@ impl CoordinatorQuerySession {
             .catalog
             .acquire_procedure_binding(&catalog)
         {
-            Ok(Some(pin))
-                if pin
-                    .binding()
-                    .metadata()
-                    .system_routines()
-                    .contains(&routine) =>
-            {
-                pin
-            }
+            Ok(Some(pin)) => pin,
             Err(error) => {
                 return Ok(
                     self.governed_typed_error(product_command_service_error(error), statement)
                 );
             }
-            _ => {
+            Ok(None) => {
                 return Ok(
                     self.governed_typed_error(procedure_not_registered(&call.name), statement)
                 );
             }
         };
+        let Some(routine) = registered_procedure(name, pin.binding().metadata().system_routines())
+        else {
+            return Ok(self.governed_typed_error(procedure_not_registered(&call.name), statement));
+        };
+        let procedure = name.to_ascii_lowercase();
         let Some(window) = input.command.result_window_alias() else {
             return Ok(self.governed_typed_error(
                 internal_error("CALL has no command result window"),
@@ -176,13 +105,7 @@ impl CoordinatorQuerySession {
         let worker: TypedCommandWorker = Box::pin(async move {
             let check = novarocks_access_control::CatalogAction::ExecuteProcedure {
                 schema: "system".into(),
-                procedure: call
-                    .name
-                    .parts
-                    .last()
-                    .expect("resolved name")
-                    .value
-                    .to_ascii_lowercase(),
+                procedure,
             };
             let allowed = tokio::select! {
                 biased;
@@ -199,23 +122,20 @@ impl CoordinatorQuerySession {
                 Some(window),
                 Some(start),
                 move || {
-                    arguments(
+                    bind_connector_procedure(
                         &source,
-                        &call,
+                        call,
                         routine,
                         &mut context.constant_port_with_parameters(parameters.as_deref()),
+                        &context.control,
                     )
                     .map_err(RoutedExecutionError::Application)
                 },
             )
             .await?;
-            let text = match prepared {
-                Ok(text) => text,
+            let procedure = match prepared {
+                Ok(procedure) => procedure,
                 Err(e) => return Ok((Err(e), root)),
-            };
-            let procedure = match text.as_deref() {
-                Some(sql) => ConnectorProcedure::Execute(sql),
-                None => ConnectorProcedure::FlushMetadataCache,
             };
             let result = tokio::select! {
                 biased;
@@ -233,69 +153,5 @@ impl CoordinatorQuerySession {
         });
         self.finish_command_worker(statement, input.cancellation, worker)
             .await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_sql_parser::parser::parse_statement;
-    struct Refuse;
-    impl DdlPropertyConstantPort for Refuse {
-        fn evaluate(
-            &mut self,
-            _: &ast::Expr,
-            target: RequiredConstantTarget,
-        ) -> Result<novarocks_constant_types::ConstantValue, DdlPropertyConstantError> {
-            assert_eq!(target, RequiredConstantTarget::Varchar);
-            Err(DdlPropertyConstantError::invalid_value("confidential text"))
-        }
-    }
-    fn parse(sql: &str) -> ast::TrinoCall {
-        let ast::TrinoStatement::Call(call) = parse_statement(sql).unwrap() else {
-            panic!("expected CALL")
-        };
-        call
-    }
-    #[test]
-    fn catalog_procedure_uses_explicit_or_current_catalog() {
-        let name = parse("CALL db.system.execute('SELECT 1')").name;
-        let (catalog, routine) = resolve(&name, Some("other")).unwrap();
-        assert_eq!((catalog.as_str(), routine), ("db", Routine::Execute));
-        let sql = "CALL system.flush_metadata_cache()";
-        let flush = parse(sql);
-        assert!(resolve(&flush.name, None).is_none());
-        let (catalog, routine) = resolve(&flush.name, Some("cur")).unwrap();
-        assert_eq!(
-            (catalog.as_str(), routine),
-            ("cur", Routine::FlushMetadataCache)
-        );
-        assert!(
-            arguments(sql, &flush, routine, &mut Refuse)
-                .unwrap()
-                .is_none()
-        );
-        for sql in [
-            "CALL x.system.query('x')",
-            "CALL system.runtime.kill_query('x')",
-            "CALL x.other.execute('x')",
-        ] {
-            assert!(resolve(&parse(sql).name, Some("cur")).is_none());
-        }
-    }
-    #[test]
-    fn catalog_procedure_rejects_arguments_without_echoing_sql() {
-        for sql in [
-            "CALL db.system.execute()",
-            "CALL db.system.execute(a=>'x')",
-            "CALL db.system.execute('x','y')",
-            "CALL db.system.execute(query=>'x')",
-            "CALL db.system.flush_metadata_cache(1)",
-        ] {
-            let call = parse(sql);
-            let (_, routine) = resolve(&call.name, None).unwrap();
-            let err = arguments(sql, &call, routine, &mut Refuse).unwrap_err();
-            assert!(!err.to_string().contains("confidential text"));
-        }
     }
 }

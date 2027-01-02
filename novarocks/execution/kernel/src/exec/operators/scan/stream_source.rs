@@ -476,6 +476,7 @@ impl SourceKernel for StreamScanSourceOperator {
                 .clone();
             self.stage = StreamStage::Open(self.source.claim_for_driver(
                 self.slot,
+                self.filter.scan_filters(),
                 turn.clone(),
                 profile,
                 Arc::clone(construction),

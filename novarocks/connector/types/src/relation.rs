@@ -19,6 +19,22 @@
 //! always a position in the current relation, never a base-table spelling.
 use novarocks_scalar_types::FunctionValueType;
 
+/// Every selected partition supplies one tuple in requested column order.
+/// A missing cell is SQL NULL. An unavailable set is represented by the
+/// outer Option at the metadata boundary, never by an empty vector.
+#[derive(Clone)]
+pub struct DiscretePredicates {
+    pub rows: Vec<Vec<Option<crate::ConnectorValue>>>,
+}
+
+impl std::fmt::Debug for DiscretePredicates {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiscretePredicates")
+            .field("rows", &self.rows.len())
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RelationValue {
     Null,

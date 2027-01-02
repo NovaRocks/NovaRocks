@@ -697,3 +697,81 @@ fn possible_redirection_keeps_the_quoted_name_until_the_metadata_fact_arrives() 
         );
     }
 }
+
+#[test]
+fn confirmed_connector_metadata_uses_the_collected_name_and_subject() {
+    let control = SqlCompileControl::unbounded();
+    let CatalogQualification::Ready { binding, .. } = ready("hive", "warehouse", 7) else {
+        unreachable!()
+    };
+    for (catalog, sql) in [
+        (
+            "warehouse",
+            r#"SELECT p FROM warehouse.sales."orders$partitions""#,
+        ),
+        ("caller", r#"SELECT p FROM sales."orders$partitions""#),
+        ("caller", r#"SELECT p FROM "orders$properties""#),
+    ] {
+        let mut qualifications = observations(
+            catalog,
+            ready(
+                if catalog == "caller" {
+                    "iceberg"
+                } else {
+                    "hive"
+                },
+                catalog,
+                1,
+            ),
+        );
+        qualifications.defer_metadata(instance(catalog));
+        let mut state = state(query(sql), qualifications).unwrap();
+        let original = only_need(&state);
+        let selected = original.at_catalog(&binding, "hive").unwrap();
+        let need = if catalog == "caller" {
+            &selected
+        } else {
+            original
+        };
+        let identity = need.relation();
+        let mut source = SqlScanSource::new(
+            crate::binding::SqlTableBindingId::new_for_test(44),
+            SqlTableIdentity::try_new(
+                identity.catalog.clone(),
+                identity.namespace.clone(),
+                identity.table.clone(),
+            )
+            .unwrap(),
+            SqlScanKind::Data {
+                version: SqlTableVersionSelector::Current,
+            },
+        );
+        source.connector_column_source = Some("orders".into());
+        let table = ResolvedAnalyzerTable::from_planner(
+            Some(&identity.catalog),
+            &identity.namespace,
+            TableDef {
+                name: identity.table.clone(),
+                columns: vec![ColumnDef {
+                    name: "p".into(),
+                    data_type: DataType::Int64,
+                    nullable: true,
+                    write_default: None,
+                    logical_type: None,
+                }],
+                iceberg_row_lineage_metadata_columns: vec![],
+                source: ScanSource::Sql(source),
+            },
+        );
+        let fact = CatalogRelationFact::resolved(need, table).unwrap();
+        state.accept_facts(vec![fact].into(), &control).unwrap();
+        let facts = state.completed_catalog().unwrap();
+        let (analyzed, _, _) =
+            crate::analyzer::analyze(sql_catalog![Identity], state.query(), &facts, "caller_db")
+                .unwrap();
+        assert_eq!(
+            analyzed.output_columns[0].value_type,
+            FunctionValueType::new(DataType::Int64, true)
+        );
+    }
+}

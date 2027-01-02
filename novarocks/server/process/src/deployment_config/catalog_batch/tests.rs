@@ -1151,6 +1151,34 @@ fn hive_catalog_identity_tracks_resolved_namespace_and_excludes_coordinator_inpu
 }
 
 #[test]
+fn hive_file_count_aliases_convert_resolved_integers_before_manifest_comparison() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let prepare = |role, extra: &str, limit: &'static str| {
+        write(
+            dir,
+            "role/catalog/shop.properties",
+            &format!("connector.name=hive\nhive.metastore.uri=thrift://hms:9083\n{extra}"),
+        );
+        let mut directory = role_directory(dir, role, "", true, move |name| match name {
+            "LIMIT" => Some(limit.into()),
+            _ => panic!("unexpected lookup {name}"),
+        })
+        .unwrap();
+        prepare_plugins_and_catalogs(&mut directory)
+    };
+    let old = "hive.file-status-cache-size=${ENV:LIMIT}\nhive.per-transaction-file-status-cache-maximum-size=4";
+    let current = "hive.file-status-cache.max-retained-size=3kB\nhive.per-transaction-file-status-cache.max-retained-size=4kB";
+    let fe = prepare(ClusterRole::Coordinator, old, "3").unwrap();
+    let be = prepare(ClusterRole::Worker, current, "").unwrap();
+    assert_eq!(fe.manifest().unwrap().root(), be.manifest().unwrap().root());
+    for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+        assert!(prepare(role, old, "1.5").is_err());
+        assert!(prepare(role, &format!("{old}\n{current}"), "3").is_err());
+    }
+}
+
+#[test]
 fn hive_workers_validate_public_settings_without_loading_coordinator_tls_files() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
@@ -1177,6 +1205,10 @@ fn hive_workers_validate_public_settings_without_loading_coordinator_tls_files()
         "hive.metastore.thrift.client.read-timeout=no",
         "hive.metastore-timeout=1s\nhive.metastore.thrift.client.connect-timeout=2s",
         "hive.timestamp-precision=SECONDS",
+        "parquet.selected-positions-pushdown-enabled=true",
+        "parquet.selected-positions-pushdown-enabled=false",
+        "parquet.experimental.vectorized-decoding.enabled=true",
+        "parquet.experimental.vectorized-decoding.enabled=false",
         "iceberg.catalog.type=HIVE_METASTORE",
         "hive.unknown=private",
     ] {

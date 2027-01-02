@@ -957,3 +957,5 @@ fn unnest_keeps_missing_rows_and_only_the_outer_limit_supplies_a_bound() {
 }
 
 mod pushdown;
+
+mod metadata_queries;

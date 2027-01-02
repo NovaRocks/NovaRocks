@@ -50,11 +50,27 @@ pub enum ConnectorSystemRoutine {
     Execute,
     /// flush_metadata_cache() returns no rows.
     FlushMetadataCache,
+    /// flush_metadata_cache with optional named table and partition arguments.
+    ScopedFlushMetadataCache,
 }
 
-pub enum ConnectorProcedure<'a> {
-    Execute(&'a str),
+/// Evaluated arguments of an authorized catalog procedure. Both flush
+/// signatures can select the whole catalog. Only the scoped signature can
+/// select a table or a partition.
+pub enum ConnectorProcedure {
+    Execute(String),
     FlushMetadataCache,
+    FlushTableMetadataCache {
+        schema: String,
+        table: String,
+    },
+    FlushPartitionMetadataCache {
+        schema: String,
+        table: String,
+        /// Nonempty and paired by position with the original values.
+        columns: Vec<String>,
+        values: Vec<String>,
+    },
 }
 
 /// Non-type facts published with one exact catalog load. Source IDs, defaults,
@@ -323,6 +339,38 @@ pub enum ConnectorHistorySelector {
     NamedReference(String),
 }
 
+/// A catalog's public schema attributes. A grant to show the schema
+/// does not identify its owner.
+#[derive(Debug)]
+pub struct ConnectorSchemaDefinition {
+    pub location: Option<String>,
+    pub owner: Option<ConnectorSchemaOwner>,
+}
+
+#[derive(Debug)]
+pub enum ConnectorSchemaOwner {
+    User(String),
+    Role(String),
+}
+
+/// Public attributes of a non-hidden column in the bound read schema.
+pub struct ConnectorDisplayColumn {
+    pub ordinal: usize,
+    pub comment: Option<String>,
+    pub properties: Vec<(String, super::DdlPropertyValue)>,
+}
+
+/// Use the stored declaration when the catalog has one. A read-only source
+/// can instead expose its bound SQL types and per-column display properties.
+pub enum ConnectorTableDeclaration {
+    DefinitionFacts(Vec<(String, super::DdlPropertyValue)>),
+    ReadSchema {
+        columns: Vec<ConnectorDisplayColumn>,
+        properties: Vec<(String, super::DdlPropertyValue)>,
+        comment: Option<String>,
+    },
+}
+
 #[derive(Clone)]
 pub struct ConnectorNamespaceRequest {
     pub namespace: ConnectorNamespaceIdentity,
@@ -564,7 +612,7 @@ pub trait ConnectorMetadata: Send + Sync {
 
     fn run_procedure<'a>(
         &'a self,
-        _procedure: ConnectorProcedure<'a>,
+        _procedure: ConnectorProcedure,
         _context: &'a ConnectorRequestContext,
     ) -> futures::future::BoxFuture<'a, Result<(), ConnectorError>> {
         Box::pin(async {
@@ -599,6 +647,28 @@ pub trait ConnectorMetadata: Send + Sync {
         Result<Option<novarocks_connector_types::StatementEstimate>, ConnectorError>,
     > {
         Box::pin(async { Ok(None) })
+    }
+
+    /// Called after SHOW CREATE authorization on this generation.
+    fn schema_definition(
+        &self,
+        _request: ConnectorNamespaceRequest,
+    ) -> futures::future::BoxFuture<'_, Result<ConnectorSchemaDefinition, ConnectorError>> {
+        Box::pin(async {
+            Err(ConnectorError::new(
+                super::ConnectorErrorKind::Unsupported,
+                "connector does not expose schema definitions",
+            ))
+        })
+    }
+
+    fn table_declaration(
+        &self,
+        table: &ConnectorTableMetadata,
+        context: &ConnectorRequestContext,
+    ) -> Result<ConnectorTableDeclaration, ConnectorError> {
+        self.table_definition_properties(table, context)
+            .map(ConnectorTableDeclaration::DefinitionFacts)
     }
 
     /// Project visible DDL properties from the same table observation as its schema.
@@ -711,6 +781,12 @@ pub trait ConnectorMetadata: Send + Sync {
     /// Capability for broad catalog discovery. An exact request still calls
     /// the original preparation so its connector returns any typed refusal.
     fn supports_table_discovery(&self) -> bool {
+        false
+    }
+
+    /// A hint to resolve a relation before checking SHOW COLUMNS. Only
+    /// the discovered relation can identify the source of its permissions.
+    fn may_inherit_column_permissions(&self, _name: &str) -> bool {
         false
     }
 

@@ -66,7 +66,7 @@ impl LeafFacts<'_> {
 
 /// One stored endpoint before it is given the domain's type.
 #[derive(Clone, Copy)]
-enum StoredValue<'a> {
+pub(super) enum StoredValue<'a> {
     Boolean(bool),
     Int32(i32),
     Int64(i64),
@@ -133,6 +133,10 @@ impl LeafTranslation {
             required: column.max_def_level() == 0,
             bounds,
         })
+    }
+
+    pub(super) fn comparable(&self) -> bool {
+        self.bounds != BoundsUse::None
     }
 
     /// Whether this leaf's pages can be told apart. Text is judged by row
@@ -293,7 +297,7 @@ fn carries(column: &ColumnDescriptor, value_type: ConnectorValueType) -> bool {
 
 /// Give a stored endpoint the domain's type, or nothing when it has no exact
 /// value there: a widened file may hold integers its narrower column cannot.
-fn endpoint(
+pub(super) fn endpoint(
     value: StoredValue<'_>,
     value_type: ConnectorValueType,
 ) -> Option<ConnectorValueRef<'_>> {

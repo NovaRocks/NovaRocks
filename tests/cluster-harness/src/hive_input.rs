@@ -47,6 +47,7 @@ pub struct Catalog {
     pub catalog: String,
     schema: String,
     pub flat_orders: Storage,
+    pub scalar_orders: Storage,
     pub projected_orders: Storage,
     pub orders: Orders,
     pub refunds: Refunds,
@@ -132,6 +133,7 @@ impl HiveInput {
             );
             for (storage, expected) in [
                 (&catalog.flat_orders, format!("{root}/flat")),
+                (&catalog.scalar_orders, format!("{root}/scalar")),
                 (
                     catalog
                         .orders

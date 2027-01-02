@@ -40,6 +40,12 @@ const NOT_IN_TRANSACTION: ErrorCodeDescriptor = ErrorCodeDescriptor {
     status: ErrorCodeStatus::Active,
 };
 
+const PROCEDURE_CALL_FAILED: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.admit.procedure_call_failed"),
+    phase: ErrorPhase::Admit,
+    status: ErrorCodeStatus::Active,
+};
+
 const PROCEDURE_NOT_REGISTERED: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.admit.procedure_not_found"),
     phase: ErrorPhase::Admit,
@@ -75,6 +81,15 @@ pub enum ShowAdmitError {
 }
 
 impl ShowAdmitError {
+    pub fn into_command(self, message: impl Into<String>) -> crate::api::CommandError {
+        crate::api::CommandError::from_user_error(UserError::from_descriptor(
+            self.descriptor(),
+            message,
+            None,
+            RetryClass::Never,
+        ))
+    }
+
     const fn descriptor(self) -> ErrorCodeDescriptor {
         let code = match self {
             Self::MissingCatalog => "sql.admit.show_missing_catalog",
@@ -157,6 +172,7 @@ impl UseAdmitError {
 pub const TRINO_STATEMENT_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     UNSUPPORTED_STATEMENT,
     NOT_IN_TRANSACTION,
+    PROCEDURE_CALL_FAILED,
     PROCEDURE_NOT_REGISTERED,
     UNKNOWN_TYPE,
     RENAME_MISSING_CATALOG,
@@ -180,6 +196,15 @@ pub const TRINO_STATEMENT_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     prepared::EXPRESSION_NOT_CONSTANT,
     prepared::INVALID_PARAMETER_USAGE,
 ];
+
+pub(crate) fn procedure_call_failed(message: &'static str) -> QueryServiceError {
+    QueryServiceError::from_user_error(UserError::from_descriptor(
+        PROCEDURE_CALL_FAILED,
+        message.to_owned(),
+        None,
+        RetryClass::Never,
+    ))
+}
 
 pub fn procedure_not_registered(name: &ast::ObjectName) -> QueryServiceError {
     let procedure = name
@@ -698,7 +723,9 @@ fn select_trino_statement_owner(
             ast::ShowCreateKind::MaterializedView => {
                 Prepare(Preparation::ShowCreateMaterializedView(node))
             }
-            ast::ShowCreateKind::Schema => return unsupported("SHOW CREATE SCHEMA"),
+            ast::ShowCreateKind::Schema => catalog(CatalogSqlCommand::ShowCreateSchema {
+                name: lower_object_name(&node.name),
+            }),
             ast::ShowCreateKind::Function => return unsupported("SHOW CREATE FUNCTION"),
         },
         Statement::ShowStats(node) => {
@@ -1091,6 +1118,19 @@ mod tests {
             admit("SHOW CREATE MATERIALIZED VIEW db.v").unwrap(),
             TrinoStatementAction::Prepare(TrinoStatementPreparation::ShowCreateMaterializedView(_))
         ));
+    }
+
+    #[test]
+    fn show_create_schema_preserves_qualified_identifiers_as_a_catalog_request() {
+        let TrinoStatementAction::Product(ProductSqlCommand::Catalog(command)) =
+            admit(r#"SHOW CREATE SCHEMA lake."sales.eu""#).unwrap()
+        else {
+            panic!("expected catalog command")
+        };
+        let CatalogSqlCommand::ShowCreateSchema { name } = *command else {
+            panic!("expected SHOW CREATE SCHEMA");
+        };
+        assert_eq!(name.parts, ["lake", "sales.eu"]);
     }
 
     #[test]

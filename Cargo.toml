@@ -84,6 +84,7 @@ murmur3 = "0.5.2"
 bytes = "1"
 chrono = "0.4"
 chrono-tz = "0.10"
+iana-time-zone = "0.1"
 crc32c = "0.6"
 datasketches = { version = "=0.5.0", default-features = false }
 flatbuffers = "25.9.23"
@@ -91,6 +92,7 @@ flate2 = "1.1.5"
 futures = "0.3"
 h2 = "0.4"
 hashbrown = "0.14.5"
+hashlink = "0.9.1"
 hex = "0.4"
 hmac = "0.12"
 http = "1"
@@ -144,6 +146,7 @@ sha2 = "0.10"
 socket2 = "0.6.5"
 syn = { version = "2", features = ["full"] }
 tempfile = "3"
+thrift = "=0.25.0"
 tikv-jemalloc-ctl = { version = "0.7", features = ["stats"] }
 tikv-jemalloc-sys = { version = "0.7", default-features = false }
 tikv-jemallocator = { version = "0.7", features = ["stats"] }

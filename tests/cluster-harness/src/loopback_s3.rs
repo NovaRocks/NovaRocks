@@ -271,10 +271,30 @@ impl LoopbackS3Fixture {
         bucket: &str,
         prefix: &str,
     ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        self.pause_listing(bucket, prefix, false)
+    }
+
+    /// Capture the listing first and hold only its response. Object changes
+    /// during the pause can be seen by a later LIST on another connection.
+    pub fn pause_list_response_for_test(
+        &self,
+        bucket: &str,
+        prefix: &str,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        self.pause_listing(bucket, prefix, true)
+    }
+
+    fn pause_listing(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        after_snapshot: bool,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
         let (entered, observed) = std::sync::mpsc::channel();
         let (resume, wait) = std::sync::mpsc::channel();
         *self.state.paused_list.lock().unwrap() = Some(PausedList {
             prefix: format!("{bucket}/{prefix}"),
+            after_snapshot,
             entered,
             wait,
         });
@@ -283,6 +303,26 @@ impl LoopbackS3Fixture {
 
     pub fn deny_bucket_for_test(&self, bucket: &str) {
         *self.state.denied_bucket.lock().unwrap() = Some(bucket.to_owned());
+    }
+
+    /// Supply the same instant to LIST (millisecond precision) and HTTP
+    /// object headers (whole seconds). Existing objects default to the epoch.
+    pub fn set_last_modified_for_test(&self, bucket: &str, key: &str, instant: &str) -> Result<()> {
+        use time::{
+            OffsetDateTime, UtcOffset,
+            format_description::well_known::{Rfc2822, Rfc3339},
+        };
+        let utc = OffsetDateTime::parse(instant, &Rfc3339)?.to_offset(UtcOffset::UTC);
+        let headers = utc.format(&Rfc2822)?.replace("+0000", "GMT");
+        let listing = utc.format(&Rfc3339)?;
+        self.state
+            .objects
+            .lock()
+            .unwrap()
+            .get_mut(&object_id(bucket, key))
+            .context("cannot set the time of a missing test object")?
+            .modified = Some((listing, headers));
+        Ok(())
     }
 
     pub fn archive_for_test(
@@ -322,6 +362,7 @@ impl LoopbackS3Fixture {
         objects.insert(
             id,
             StoredObject {
+                modified: None,
                 archive: None,
                 bytes: object.bytes,
                 etag,
@@ -341,9 +382,17 @@ impl Drop for LoopbackS3Fixture {
 }
 
 struct PausedList {
+    after_snapshot: bool,
     prefix: String,
     entered: std::sync::mpsc::Sender<()>,
     wait: std::sync::mpsc::Receiver<()>,
+}
+
+impl PausedList {
+    fn hold(self) {
+        let _ = self.entered.send(());
+        let _ = self.wait.recv();
+    }
 }
 
 struct SharedState {
@@ -367,6 +416,7 @@ pub enum LoopbackS3Archive {
     DeepArchive { restored: bool },
 }
 struct StoredObject {
+    modified: Option<(String, String)>,
     archive: Option<LoopbackS3Archive>,
     bytes: Vec<u8>,
     etag: String,
@@ -920,6 +970,7 @@ fn put_response(
     objects.insert(
         id,
         StoredObject {
+            modified: None,
             archive: None,
             bytes: request.body.clone(),
             etag: etag.clone(),
@@ -1012,7 +1063,13 @@ fn object_headers(object: &StoredObject) -> Vec<(String, String)> {
         ("ETag".to_string(), format!("\"{}\"", object.etag)),
         (
             "Last-Modified".to_string(),
-            "Thu, 01 Jan 1970 00:00:00 GMT".to_string(),
+            object
+                .modified
+                .as_ref()
+                .map_or("Thu, 01 Jan 1970 00:00:00 GMT", |(_, header)| {
+                    header.as_str()
+                })
+                .to_owned(),
         ),
     ]
 }
@@ -1063,14 +1120,13 @@ fn list_response(state: &SharedState, bucket: &str, request: &ParsedRequest) -> 
         .map(String::as_str)
         .unwrap_or_default();
     let prefix_id = format!("{bucket}/{prefix}");
-    let pause = state
+    let mut pause = state
         .paused_list
         .lock()
         .unwrap()
         .take_if(|p| p.prefix == prefix_id);
-    if let Some(pause) = pause {
-        let _ = pause.entered.send(());
-        let _ = pause.wait.recv();
+    if let Some(early) = pause.take_if(|p| !p.after_snapshot) {
+        early.hold();
     }
     let start_after_id = format!("{bucket}/{start_after}");
     let bucket_prefix = format!("{bucket}/");
@@ -1093,13 +1149,18 @@ fn list_response(state: &SharedState, bucket: &str, request: &ParsedRequest) -> 
                 "<RestoreStatus><IsRestoreInProgress>false</IsRestoreInProgress><RestoreExpiryDate>2035-03-01T00:00:00Z</RestoreExpiryDate></RestoreStatus>"
             } else {""};
             format!(
-                "<Contents><Key>{}</Key><LastModified>1970-01-01T00:00:00.000Z</LastModified><ETag>\"{}\"</ETag><Size>{}</Size><StorageClass>{class}</StorageClass>{restore}</Contents>",
+                "<Contents><Key>{}</Key><LastModified>{}</LastModified><ETag>\"{}\"</ETag><Size>{}</Size><StorageClass>{class}</StorageClass>{restore}</Contents>",
                 xml_escape(key),
+                object.modified.as_ref().map_or("1970-01-01T00:00:00.000Z",|(value,_)|value.as_str()),
                 xml_escape(&object.etag),
                 object.bytes.len()
             )
         })
         .collect::<String>();
+    drop(objects);
+    if let Some(late) = pause {
+        late.hold();
+    }
     let key_count = contents.matches("<Contents>").count();
     let list_type_v2 = request
         .query

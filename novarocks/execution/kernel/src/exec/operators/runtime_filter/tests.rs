@@ -59,6 +59,13 @@ struct CompiledFixture {
 fn compiled_consumers(
     error: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
 ) -> CompiledFixture {
+    compiled_same_input(error, 1)
+}
+
+fn compiled_same_input(
+    error: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
+    count: u32,
+) -> CompiledFixture {
     use crate::exec::pipeline::builder::{compile_family_fixture, family_package_with_sink};
     use novarocks_physical_plan::{
         ConstantPoolId, ConstantPools, ConstantReference, FragmentId, FragmentSink, NodeId,
@@ -158,7 +165,9 @@ fn compiled_consumers(
                 "Scan",
                 base,
                 node,
-                vec![(key, membership_contract(1))],
+                (1..=count)
+                    .map(|id| (key, membership_contract(id)))
+                    .collect(),
                 error,
             )
             .expect("actual compiled consumers"),
@@ -797,4 +806,45 @@ fn compiled_int_chunk(schema: arrow::datatypes::SchemaRef, values: &[i32]) -> Ch
             false,
         )],
     )
+}
+
+#[test]
+fn scan_open_sees_each_set_of_the_original_direct_input_without_subscribing_again() {
+    for order in [[1, 2], [2, 1]] {
+        let first = Arc::<Subscription>::default();
+        let second = Arc::<Subscription>::default();
+        let (state, calls) = subscribing_state(&[(order[0], &first), (order[1], &second)]);
+        let scan = compiled_same_input(state.error_state(), 2).consumers;
+        scan.state().bind(&state).unwrap();
+        let view = scan.scan_filters();
+        let inspect = || {
+            let mut columns = Vec::new();
+            let complete = view.visit(|input, query| {
+                columns.push((input, query.has_non_null_matches()?));
+                Ok(())
+            });
+            (complete, columns)
+        };
+        assert_eq!(inspect(), (false, vec![]));
+        first.publish(accepting(order[0], 7));
+        assert_eq!(inspect(), (false, vec![(0, true)]));
+
+        // A different scan may use the same local IDs.
+        let other = Arc::<Subscription>::default();
+        let state2 = subscribing_state(&[(1, &other)]).0;
+        let independent = compiled_consumers(state2.error_state()).consumers;
+        independent.state().bind(&state2).unwrap();
+        assert!(
+            !independent
+                .scan_filters()
+                .visit(|_, _| panic!("unrelated scan"))
+        );
+
+        second.publish(accepting(order[1], 9));
+        assert_eq!(inspect(), (true, vec![(0, true), (0, true)]));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(first.polls(), 2);
+        assert_eq!(second.polls(), 3);
+        assert!(state.error().is_none());
+    }
 }

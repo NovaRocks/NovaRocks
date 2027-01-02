@@ -188,6 +188,7 @@ impl Scenario for Discovery {
                     json!(["orders"]),
                     json!(["projected_orders"]),
                     json!(["refunds"]),
+                    json!(["scalar_orders"]),
                 ];
                 ensure!(query(&full, &tables)?.1 == all);
                 ensure!(query(&limited, &tables)?.1 == [json!(["orders"])]);

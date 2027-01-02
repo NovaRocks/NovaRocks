@@ -1015,6 +1015,7 @@ mod tests {
             .stream_source()
             .claim_for_driver(
                 slot,
+                None,
                 turn.clone(),
                 profile,
                 actual_stream_test_factory(),
@@ -1697,6 +1698,7 @@ mod tests {
                 op.stream_source()
                     .claim_for_driver(
                         slot,
+                        None,
                         turn.clone(),
                         None,
                         actual_stream_test_factory(),

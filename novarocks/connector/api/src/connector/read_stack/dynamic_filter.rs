@@ -91,6 +91,10 @@ impl<C: Ord + Clone + Debug> DynamicFilterSnapshot<C> {
         Self::new(TupleDomain::all(), true)
     }
 
+    pub fn into_current_predicate(self) -> TupleDomain<C> {
+        self.current_predicate
+    }
+
     pub const fn current_predicate(&self) -> &TupleDomain<C> {
         &self.current_predicate
     }
@@ -147,13 +151,9 @@ pub trait DynamicFilter<C: Ord + Clone + Debug>: Send + Sync {
 
     /// Ask whether any value within these bounds could satisfy the filter.
     ///
-    /// This exists because a runtime filter is not always an enumerable set.
-    /// NovaRocks' runtime-filter artifact is a predicate oracle that can answer
-    /// this question exactly but cannot produce the values behind it, so a
-    /// filter that reported only [`Self::current_predicate`] would have to
-    /// widen every column to "all" and could never prune. Asking the question
-    /// directly keeps the pruning capability without turning the artifact into
-    /// an enumerable domain.
+    /// A range returned by [`Self::current_predicate`] need only enclose
+    /// the members. The original index can still exclude an interior point
+    /// or range without copying all of its values into a connector domain.
     ///
     /// The default never prunes, which is what an unconstrained filter should
     /// do.

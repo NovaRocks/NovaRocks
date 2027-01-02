@@ -179,8 +179,10 @@ impl AsyncFileBatchReader {
 pub use parquet::{
     MAX_PARQUET_INSPECTION_PHYSICAL_COLUMNS, MAX_PARQUET_INSPECTION_ROW_GROUPS,
     MAX_PARQUET_INSPECTION_STATISTIC_CELLS, MAX_PARQUET_INSPECTION_STATISTIC_VALUE_BYTES,
-    ParquetColumnStatistics, ParquetFooterRead, ParquetMetadataInspection, ParquetPhysicalColumn,
-    ParquetPhysicalType, ParquetRowGroupLayout, ParquetStatisticsSortOrder, ParquetStatisticsValue,
-    inspect_parquet_metadata, inspect_parquet_metadata_async,
-    inspect_parquet_metadata_from_prepared, parquet_footer_range, plan_parquet_input_ranges,
+    ParquetColumnStatistics, ParquetFooterRead, ParquetLeafBatch, ParquetLeafColumn,
+    ParquetLeafFooter, ParquetLeafOptions, ParquetLeafReader, ParquetLeafValues,
+    ParquetMetadataInspection, ParquetPhysicalColumn, ParquetPhysicalType, ParquetRowGroupLayout,
+    ParquetStatisticsSortOrder, ParquetStatisticsValue, inspect_parquet_metadata,
+    inspect_parquet_metadata_async, inspect_parquet_metadata_from_prepared, parquet_footer_range,
+    plan_parquet_input_ranges,
 };

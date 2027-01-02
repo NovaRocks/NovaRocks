@@ -141,6 +141,7 @@ pub enum AccessTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelationRead {
+    pub connector_column_source: Option<std::sync::Arc<str>>,
     pub relation: TableIdentity,
     pub columns: Names,
     pub branch: Option<String>,
@@ -150,6 +151,7 @@ impl RelationRead {
     pub(crate) fn table_changes(table: &ResolvedAnalyzerTable) -> Self {
         Self {
             relation: table.catalog.identity.clone(),
+            connector_column_source: None,
             branch: None,
             columns: table
                 .catalog
@@ -247,6 +249,12 @@ impl AccessColumns {
             });
         }
         self.reads.push(read);
+    }
+
+    pub(super) fn column_source(&mut self, index: usize, source: Option<std::sync::Arc<str>>) {
+        self.reads[index]
+            .bound_relation_mut()
+            .connector_column_source = source;
     }
 
     pub(super) fn mv_source(
@@ -359,6 +367,7 @@ impl AccessColumns {
                 .first()
                 .map_or(span, |outer| self.reads[outer.occurrence].span),
             target: AccessTarget::Relation(RelationRead {
+                connector_column_source: None,
                 relation,
                 columns: Names::new(),
                 branch: None,

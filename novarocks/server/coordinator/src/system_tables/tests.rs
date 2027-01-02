@@ -262,6 +262,7 @@ impl StatementSystemTableSource for Source {
         }
         if name == "view_sql" && projection.view_definition {
             return Ok(Some(DiscoveredRelation {
+                connector_column_source: None,
                 identity: ConnectorTableIdentity {
                     catalog_name: CatalogName::try_from_canonical(catalog).unwrap(),
                     namespace: schema.into(),
@@ -281,6 +282,7 @@ impl StatementSystemTableSource for Source {
         let columns = [("id", DataType::Int32), ("raw", DataType::Binary)]
             .into_iter()
             .map(|(name, ty)| DiscoveredColumn {
+                extra_info: None,
                 name: name.into(),
                 nullable: true,
                 data_type: requested
@@ -291,6 +293,7 @@ impl StatementSystemTableSource for Source {
             })
             .collect();
         Ok(Some(DiscoveredRelation {
+            connector_column_source: None,
             identity: ConnectorTableIdentity {
                 catalog_name: CatalogName::try_from_canonical(catalog).unwrap(),
                 namespace: schema.into(),

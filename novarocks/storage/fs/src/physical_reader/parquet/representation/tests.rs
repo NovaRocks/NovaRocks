@@ -140,3 +140,33 @@ fn split_proves_each_column_once_and_sizes_each_active_group() {
         );
     }
 }
+
+#[test]
+fn raw_batch_width_uses_only_the_requested_descendants() {
+    use arrow::array::{Int32Array, Int64Array, StructArray};
+    let fields = vec![
+        (
+            Arc::new(Field::new("id", DataType::Int32, false)),
+            Arc::new(Int32Array::from(vec![1, 2])) as arrow::array::ArrayRef,
+        ),
+        (
+            Arc::new(Field::new("other", DataType::Int64, false)),
+            Arc::new(Int64Array::from(vec![3, 4])) as arrow::array::ArrayRef,
+        ),
+    ];
+    let rows = RecordBatch::try_from_iter([(
+        "customer",
+        Arc::new(StructArray::from(fields)) as arrow::array::ArrayRef,
+    )])
+    .unwrap();
+    let mut writer = ArrowWriter::try_new(Vec::new(), rows.schema(), None).unwrap();
+    writer.write(&rows).unwrap();
+    let meta = writer.close().unwrap();
+    let size = ReaderSizing {
+        max_read_rows: NonZeroUsize::new(99).unwrap(),
+        max_read_bytes: 120,
+    };
+    assert_eq!(super::leaf_batch_rows(&meta, &[0], &[0], size), 30);
+    assert_eq!(super::leaf_batch_rows(&meta, &[0], &[0, 1], size), 10);
+    assert_eq!(super::leaf_batch_rows(&meta, &[0], &[], size), 99);
+}

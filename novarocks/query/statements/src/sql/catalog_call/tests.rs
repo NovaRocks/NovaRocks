@@ -23,11 +23,13 @@ use novarocks_access_control::{
     AccessError, AccessSubject, CatalogAction, StatementAccess, TableName,
 };
 use novarocks_access_control_testkit::{Call, TestPolicy};
+use novarocks_collection_functions::CollectionFunctions;
 use novarocks_conversion_functions::ConversionFunctions;
 use novarocks_query_admission::AdmissionConfig;
 use novarocks_query_results::ResultWindowClass;
 use novarocks_sql::compiler::SqlCompileControl;
 use novarocks_string_functions::StringFunctions;
+use novarocks_value_functions::ValueFunctions;
 use std::sync::Arc;
 
 fn admit(sql: &str) -> Result<Action, QueryServiceError> {
@@ -37,6 +39,37 @@ fn admit(sql: &str) -> Result<Action, QueryServiceError> {
         Some("session_lake"),
         Some("system"),
     )
+}
+
+fn with_constants<T>(evaluate: impl FnOnce(&PropertyCpuContext) -> T) -> T {
+    let service =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    service.admission.open();
+    let (root, grant) = service.test_window(ResultWindowClass::Local);
+    let (interpreter, functions) = test_constant_functions(&[
+        &StringFunctions,
+        &ConversionFunctions,
+        &CollectionFunctions,
+        &ValueFunctions,
+    ]);
+    let context = PropertyCpuContext {
+        current_database: "system".into(),
+        sql_semantics: Default::default(),
+        interpreter: Arc::new(interpreter),
+        control: SqlCompileControl::unbounded(),
+        scope: root.statement.clone(),
+        window: grant.retain_alias(),
+        catalog: Default::default(),
+        functions,
+        policy: test_constant_policy(),
+    };
+    drop(grant);
+    let result = evaluate(&context);
+    assert_eq!(context.window.retained_payload_bytes(), 0);
+    drop(context);
+    root.statement.settle();
+    service.assert_idle();
+    result
 }
 
 fn command(sql: &str) -> Result<CatalogSqlCommand, QueryServiceError> {
@@ -57,32 +90,289 @@ fn command(sql: &str) -> Result<CatalogSqlCommand, QueryServiceError> {
             let Prep::CatalogCall(call) = preparation else {
                 panic!("expected a catalog procedure")
             };
-            let service =
-                StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
-            service.admission.open();
-            let (root, grant) = service.test_window(ResultWindowClass::Local);
-            let (interpreter, functions) =
-                test_constant_functions(&[&StringFunctions, &ConversionFunctions]);
-            let context = PropertyCpuContext {
-                current_database: "system".into(),
-                sql_semantics: Default::default(),
-                interpreter: Arc::new(interpreter),
-                control: SqlCompileControl::unbounded(),
-                scope: root.statement.clone(),
-                window: grant.retain_alias(),
-                catalog: Default::default(),
-                functions,
-                policy: test_constant_policy(),
-            };
-            drop(grant);
-            let result = call.evaluate(sql, &mut context.constant_port());
-            assert_eq!(context.window.retained_payload_bytes(), 0);
-            drop(context);
-            root.statement.settle();
-            service.assert_idle();
-            result
+            with_constants(|context| call.evaluate(sql, &mut context.constant_port()))
         }
         _ => panic!("unexpected route for {sql}"),
+    }
+}
+
+// Observe the private handoff to the pinned connector before any metadata work.
+fn bind(sql: &str, routine: Routine) -> Result<ConnectorProcedure, QueryServiceError> {
+    let Action::Prepare(Prep::Call(call)) = admit(sql)? else {
+        panic!("expected a connector procedure")
+    };
+    let (_, name) = system_procedure(&call.name, Some("session_lake"), None).unwrap();
+    let signature = registered_procedure(name, &[routine]).unwrap();
+    with_constants(|context| {
+        bind_connector_procedure(
+            sql,
+            call,
+            signature,
+            &mut context.constant_port(),
+            &context.control,
+        )
+    })
+}
+
+#[test]
+fn catalog_procedure_uses_explicit_or_current_catalog() {
+    let name = |sql| {
+        let ast::TrinoStatement::Call(call) = parse_single_statement(sql).unwrap() else {
+            panic!("expected CALL")
+        };
+        call.name
+    };
+    let execute = name("CALL db.system.execute('SELECT 1')");
+    let (catalog, proc) = system_procedure(&execute, Some("other"), None).unwrap();
+    assert_eq!(catalog, "db");
+    assert_eq!(
+        registered_procedure(proc, &[Routine::Execute]),
+        Some(Routine::Execute)
+    );
+    let flush = name("CALL system.flush_metadata_cache()");
+    assert!(system_procedure(&flush, None, None).is_none());
+    let (catalog, proc) = system_procedure(&flush, Some("cur"), None).unwrap();
+    assert_eq!(catalog, "cur");
+    for signature in [
+        Routine::FlushMetadataCache,
+        Routine::ScopedFlushMetadataCache,
+    ] {
+        assert_eq!(registered_procedure(proc, &[signature]), Some(signature));
+    }
+    assert!(registered_procedure(proc, &[]).is_none());
+    assert!(registered_procedure("query", &[Routine::Query]).is_none());
+    for sql in [
+        "CALL system.runtime.kill_query('x')",
+        "CALL x.other.execute('x')",
+    ] {
+        assert!(system_procedure(&name(sql), Some("cur"), None).is_none());
+    }
+}
+
+#[test]
+fn catalog_procedure_keeps_execute_and_zero_argument_flush() {
+    for sql in [
+        "CALL db.system.execute('SELECT 1')",
+        "CALL db.system.execute(query => 'SELECT ' || '1')",
+    ] {
+        let ConnectorProcedure::Execute(text) = bind(sql, Routine::Execute).unwrap() else {
+            panic!("expected execute")
+        };
+        assert_eq!(text, "SELECT 1");
+    }
+    let sql = "CALL system.flush_metadata_cache()";
+    for signature in [
+        Routine::FlushMetadataCache,
+        Routine::ScopedFlushMetadataCache,
+    ] {
+        assert!(matches!(
+            bind(sql, signature),
+            Ok(ConnectorProcedure::FlushMetadataCache)
+        ));
+    }
+    assert!(
+        bind(
+            "CALL db.system.flush_metadata_cache(schema_name => 's', table_name => 't')",
+            Routine::FlushMetadataCache,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn scoped_flush_normalizes_optional_nulls_and_preserves_ordered_partition_values() {
+    let flush = |args: &str| {
+        bind(
+            &format!("CALL db.system.flush_metadata_cache({args})"),
+            Routine::ScopedFlushMetadataCache,
+        )
+        .unwrap()
+    };
+    for args in [
+        "schema_name => NULL, table_name => NULL",
+        "partition_values => NULL, partition_columns => ARRAY[]",
+        "partition_columns => ARRAY[], partition_values => ARRAY[]",
+    ] {
+        assert!(matches!(
+            flush(args),
+            ConnectorProcedure::FlushMetadataCache
+        ));
+    }
+    for args in [
+        "table_name => 't', schema_name => 's'",
+        "schema_name => 's', table_name => 't', partition_values => NULL",
+        "schema_name => 's', table_name => 't', partition_columns => ARRAY[], partition_values => ARRAY[]",
+    ] {
+        let ConnectorProcedure::FlushTableMetadataCache { schema, table } = flush(args) else {
+            panic!("expected table flush")
+        };
+        assert_eq!((schema.as_str(), table.as_str()), ("s", "t"));
+    }
+    let ConnectorProcedure::FlushPartitionMetadataCache {
+        schema,
+        table,
+        columns,
+        values,
+    } = flush(
+        r#"partition_values => ARRAY['007','X/Y'], table_name => 'ord' || 'ers',
+           PARTITION_COLUMNS => ARRAY['p','Region'], "SCHEMA_NAME" => 'sales'"#,
+    )
+    else {
+        panic!("expected partition flush")
+    };
+    assert_eq!((schema.as_str(), table.as_str()), ("sales", "orders"));
+    assert_eq!(columns, ["p", "Region"]);
+    assert_eq!(values, ["007", "X/Y"]);
+}
+
+#[test]
+fn scoped_flush_uses_prepared_parameters_in_sql_order() {
+    use crate::{
+        session_value::PreparedStatementSnapshot,
+        sql::trino_admission::admit_trino_statement_request_in_namespace,
+    };
+    let sql = "EXECUTE IMMEDIATE 'CALL system.flush_metadata_cache(\
+        partition_values => ?, table_name => ?, partition_columns => ?, schema_name => ?)' \
+        USING ARRAY['007'], 'orders', ARRAY['p'], 'sales'";
+    let admitted = admit_trino_statement_request_in_namespace(
+        sql.into(),
+        parse_single_statement(sql).unwrap(),
+        &PreparedStatementSnapshot::default(),
+        Some("lake"),
+        Some("system"),
+    )
+    .unwrap();
+    let Action::Prepare(Prep::Call(call)) = admitted.action else {
+        panic!("expected a connector procedure")
+    };
+    let procedure = with_constants(|context| {
+        bind_connector_procedure(
+            admitted.source.sql(),
+            call,
+            Routine::ScopedFlushMetadataCache,
+            &mut context.constant_port_with_parameters(admitted.parameters.as_deref()),
+            &context.control,
+        )
+    })
+    .unwrap();
+    let ConnectorProcedure::FlushPartitionMetadataCache {
+        schema,
+        table,
+        columns,
+        values,
+    } = procedure
+    else {
+        panic!("expected partition flush")
+    };
+    assert_eq!((schema.as_str(), table.as_str()), ("sales", "orders"));
+    assert_eq!(columns, ["p"]);
+    assert_eq!(values, ["007"]);
+}
+
+#[test]
+fn scoped_flush_distinguishes_invalid_names_types_combinations_and_call_failures() {
+    for (args, code) in [
+        ("'s', 't'", "sql.analyze.invalid_argument"),
+        ("schema_name => 's', 't'", "sql.analyze.invalid_argument"),
+        (
+            "schema_name => 42, SCHEMA_NAME => 's'",
+            "sql.analyze.invalid_argument",
+        ),
+        (r#""schema_name" => 's'"#, "sql.analyze.invalid_argument"),
+        ("partition_columns => ARRAY[1]", "sql.analyze.type_mismatch"),
+        (
+            "partition_values => 'sensitive'",
+            "sql.analyze.type_mismatch",
+        ),
+        (
+            "table_name => 't'",
+            "sql.admit.invalid_table_procedure_argument",
+        ),
+        (
+            "schema_name => 's', table_name => NULL",
+            "sql.admit.invalid_table_procedure_argument",
+        ),
+        (
+            "partition_columns => ARRAY['p'], partition_values => ARRAY['007']",
+            "sql.admit.invalid_table_procedure_argument",
+        ),
+        (
+            "partition_columns => NULL, partition_values => ARRAY['007']",
+            "sql.admit.procedure_call_failed",
+        ),
+        (
+            "schema_name => 's', table_name => 't', partition_columns => ARRAY['p'], partition_values => ARRAY['007','008']",
+            "sql.admit.procedure_call_failed",
+        ),
+        (
+            "schema_name => 's', table_name => 't', partition_columns => ARRAY[NULL], partition_values => ARRAY['007']",
+            "sql.admit.procedure_call_failed",
+        ),
+    ] {
+        let sql = format!("CALL db.system.flush_metadata_cache({args})");
+        let Err(error) = bind(&sql, Routine::ScopedFlushMetadataCache) else {
+            panic!("unexpected flush for {args}")
+        };
+        assert_eq!(error.user_error().unwrap().code().as_str(), code, "{args}");
+        assert!(!error.to_string().contains("sensitive"));
+    }
+}
+
+#[test]
+fn catalog_procedure_rejects_arguments_without_echoing_sql() {
+    use crate::sql::property_evaluation::DdlPropertyConstantError;
+    use novarocks_sql::compiler::RequiredConstantTarget;
+    struct Refuse(Option<RequiredConstantTarget>);
+    impl DdlPropertyConstantPort for Refuse {
+        fn evaluate(
+            &mut self,
+            _: &Expr,
+            target: RequiredConstantTarget,
+        ) -> Result<novarocks_constant_types::ConstantValue, DdlPropertyConstantError> {
+            self.0 = Some(target);
+            Err(DdlPropertyConstantError::invalid_value("confidential text"))
+        }
+    }
+    for (sql, signature, target) in [
+        ("CALL db.system.execute()", Routine::Execute, None),
+        ("CALL db.system.execute(a=>'x')", Routine::Execute, None),
+        ("CALL db.system.execute('x','y')", Routine::Execute, None),
+        (
+            "CALL db.system.execute(query=>'x')",
+            Routine::Execute,
+            Some(RequiredConstantTarget::Varchar),
+        ),
+        (
+            "CALL db.system.flush_metadata_cache(1)",
+            Routine::FlushMetadataCache,
+            None,
+        ),
+        (
+            "CALL db.system.flush_metadata_cache(partition_values => ARRAY['x'])",
+            Routine::ScopedFlushMetadataCache,
+            Some(RequiredConstantTarget::ArrayVarchar),
+        ),
+        (
+            "CALL db.system.flush_metadata_cache(schema_name => 'x', confidential => 'y')",
+            Routine::ScopedFlushMetadataCache,
+            None,
+        ),
+    ] {
+        let ast::TrinoStatement::Call(call) = parse_single_statement(sql).unwrap() else {
+            panic!("expected CALL")
+        };
+        let mut port = Refuse(None);
+        let Err(error) = bind_connector_procedure(
+            sql,
+            call,
+            signature,
+            &mut port,
+            &SqlCompileControl::unbounded(),
+        ) else {
+            panic!("unexpected successful binding")
+        };
+        assert_eq!(port.0, target);
+        assert!(!error.to_string().contains("confidential"));
     }
 }
 

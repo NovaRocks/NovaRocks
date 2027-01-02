@@ -421,6 +421,18 @@ pub trait TypedConnectorReadMetadata: TypedConnectorReadRuntime {
         ))
     }
 
+    /// Return fixed values for all requested columns of the prepared scan.
+    /// Decline if any column is not covered or partition selection is partial.
+    fn discrete_predicates(
+        &self,
+        _table: &Self::Table,
+        _columns: &[&Self::Column],
+        _request: &ConnectorRequestContext,
+    ) -> Result<Option<novarocks_connector_types::relation::DiscretePredicates>, ConnectorError>
+    {
+        Ok(None)
+    }
+
     fn get_column_bindings(
         &self,
         session: &ConnectorSession,
@@ -846,6 +858,7 @@ impl<P: TypedConnectorReadRuntime> ReadRuntimeAdapter<P> {
                     self.column(assignment.column())?.clone(),
                     assignment.value_type(),
                 )
+                .map(|a| a.with_row_paths(assignment.row_paths()))
             })
             .collect()
     }
@@ -1236,6 +1249,21 @@ impl<P: TypedConnectorReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter
             .collect::<Result<Vec<_>, _>>()?;
         self.connector
             .validate_partition_filter(self.table(table)?, &columns)
+    }
+
+    fn discrete_predicates(
+        &self,
+        table: &ConnectorReadTableHandle,
+        columns: &[&ConnectorReadColumnHandle],
+        request: &ConnectorRequestContext,
+    ) -> Result<Option<novarocks_connector_types::relation::DiscretePredicates>, ConnectorError>
+    {
+        let columns = columns
+            .iter()
+            .map(|c| self.column(c))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.connector
+            .discrete_predicates(self.table(table)?, &columns, request)
     }
 
     fn get_column_bindings(
@@ -1640,13 +1668,22 @@ impl<P: TypedConnectorReadRuntime> DynamicFilter<P::Column> for TypedConnectorDy
     }
 
     fn current_predicate(&self) -> TupleDomain<P::Column> {
-        match map_tuple_domain(&self.inner.current_predicate(), |column| {
+        self.snapshot().into_current_predicate()
+    }
+
+    fn snapshot(&self) -> DynamicFilterSnapshot<P::Column> {
+        // Do not pair a predicate from one poll with completion from a later one.
+        let observed = self.inner.snapshot();
+        if observed.is_empty_content_demand() {
+            return DynamicFilterSnapshot::empty_content_demand();
+        }
+        match map_tuple_domain(observed.current_predicate(), |column| {
             self.adapter.column(column).cloned()
         }) {
-            Ok(domain) => domain,
+            Ok(domain) => DynamicFilterSnapshot::new(domain, observed.is_complete()),
             Err(error) => {
                 self.latch(error);
-                TupleDomain::all()
+                DynamicFilterSnapshot::all_complete()
             }
         }
     }
@@ -2920,6 +2957,34 @@ mod tests {
         let table = adapter.wrap_table(Table);
         let split = adapter.wrap_split(Split);
         (adapter, filter, table, split)
+    }
+
+    #[test]
+    fn a_typed_snapshot_projects_one_observation_even_during_publication() {
+        struct Live(BTreeSet<ConnectorReadColumnHandle>);
+        impl DynamicFilter<ConnectorReadColumnHandle> for Live {
+            fn columns_covered(&self) -> &BTreeSet<ConnectorReadColumnHandle> {
+                &self.0
+            }
+            fn current_predicate(&self) -> TupleDomain<ConnectorReadColumnHandle> {
+                panic!("read the complete observation")
+            }
+            fn is_complete(&self) -> bool {
+                panic!("completion cannot be resampled")
+            }
+            fn is_awaitable(&self) -> bool {
+                false
+            }
+            fn snapshot(&self) -> DynamicFilterSnapshot<ConnectorReadColumnHandle> {
+                DynamicFilterSnapshot::new(TupleDomain::none(), false)
+            }
+        }
+        let (adapter, filter, _, _) = adapter_and_filter();
+        let live = Live(filter.columns_covered().clone());
+        let typed = TypedConnectorDynamicFilter::new(adapter, Arc::new(live)).unwrap();
+        let observed = typed.snapshot();
+        assert!(observed.current_predicate().is_none());
+        assert!(!observed.is_complete());
     }
 
     fn test_session() -> ConnectorSession {

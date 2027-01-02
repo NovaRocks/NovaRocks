@@ -4,15 +4,17 @@
 //! never loses a partially split file or requires reading the next page.
 use super::*;
 use futures::{StreamExt, TryStreamExt, stream::BoxStream};
-use novarocks_connector_types::TupleDomain;
+use novarocks_connector_types::{ConnectorValueType, TupleDomain};
 use novarocks_fs::FileCancellation;
 use std::collections::BTreeMap;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 use tokio::sync::{SemaphorePermit, watch};
 
 use crate::properties::{
-    SESSION_MIN_WEIGHT, SESSION_PARQUET_SIZE, SESSION_SIZE, SESSION_WEIGHTED, SplitSettings,
-    split_size, valid_weight,
+    LoaderSettings, SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT, SESSION_MIN_WEIGHT,
+    SESSION_PARQUET_SIZE, SESSION_SIZE, SESSION_WEIGHTED, SplitSettings,
+    parse_dynamic_filtering_wait_timeout, split_size, valid_weight,
 };
 use novarocks_hive_metastore::Parameters;
 mod rate;
@@ -95,6 +97,8 @@ fn length(remaining: u64, bound: u64) -> u64 {
         bound
     }
 }
+mod cache;
+pub(crate) use cache::DirectoryCache;
 mod listing;
 mod queue;
 use queue::Queue;
@@ -111,7 +115,7 @@ struct File {
     start: u64,
 }
 impl File {
-    fn take(&mut self, id: Id, settings: SplitSettings) -> Result<Split, Error> {
+    fn take(&mut self, id: Id, settings: SplitSettings) -> Result<FileSplit, Error> {
         let start = self.start;
         let remaining = self.size - start;
         let length = if self.splittable {
@@ -120,7 +124,7 @@ impl File {
             remaining
         };
         self.start += length;
-        Ok(Split {
+        Ok(FileSplit {
             weight: settings.weight(length)?,
             partition: self.partition.clone(),
             id,
@@ -132,7 +136,7 @@ impl File {
         })
     }
 }
-impl Split {
+impl FileSplit {
     pub(super) fn belongs_to(&self, table: &Table) -> bool {
         let directory = match (&table.directory, &self.partition) {
             (Some(path), None) => path,
@@ -153,10 +157,41 @@ impl Split {
     }
 }
 
+impl LoaderSettings {
+    fn dynamic_filter_wait(&self, session: &ConnectorSession) -> Result<Duration, Error> {
+        let wait = match session.property(SESSION_DYNAMIC_FILTERING_WAIT_TIMEOUT) {
+            Some(ConnectorValue::Varchar(text)) => {
+                parse_dynamic_filtering_wait_timeout(text).ok_or_else(invalid)?
+            }
+            Some(_) => return Err(invalid()),
+            // Displaying the session default rounds it to two decimal
+            // places. Use the original catalog duration for the actual wait.
+            None => self.wait,
+        };
+        wait.rounded_millis()
+            .and_then(|millis| u64::try_from(millis).ok())
+            .map(Duration::from_millis)
+            .ok_or_else(invalid)
+    }
+}
+
 struct Feedback {
     partitions: Arc<partition::Prepared>,
-    columns: BTreeMap<Key, String>,
+    columns: BTreeMap<Key, (String, ConnectorValueType)>,
     current: watch::Sender<TupleDomain<String>>,
+    wait: Duration,
+}
+
+impl Feedback {
+    fn update(&self, filter: &DynamicFilterSnapshot<Key>) {
+        // An incomplete snapshot can already contain independent, usable
+        // domains. Ignore only the slots that cannot be compared exactly.
+        let predicate = filter.current_predicate();
+        self.current.send_replace(predicate.transform_keys(|key| {
+            let (name, ty) = self.columns.get(key)?;
+            (predicate.domain_for(key)?.value_type() == *ty).then(|| name.clone())
+        }));
+    }
 }
 
 struct Source {
@@ -240,7 +275,7 @@ impl TypedConnectorSplitSource<Runtime> for Source {
         };
         DynamicFilterTargets {
             columns: feedback.columns.keys().cloned().collect(),
-            wait: std::time::Duration::ZERO,
+            wait: feedback.wait,
         }
     }
     fn next_batch(
@@ -259,11 +294,7 @@ impl TypedConnectorSplitSource<Runtime> for Source {
         filter: &DynamicFilterSnapshot<Key>,
     ) -> Poll<Result<ConnectorSplitBatch<Split>, Error>> {
         if let Some(feedback) = &self.feedback {
-            feedback.current.send_replace(
-                filter
-                    .current_predicate()
-                    .transform_keys(|column| feedback.columns.get(column).cloned()),
-            );
+            feedback.update(filter);
         }
         // The stream registers the job waker with the actual I/O before
         // returning Pending. Retain it here for an explicit close as well.
@@ -307,6 +338,73 @@ impl Listing {
     }
 }
 
+// Supply exactly the final file path. The engine retains predicates that
+// need other columns, including an OR with an ordinary data column.
+fn path_matcher<'a>(
+    filter: Option<&'a PathFilter>,
+    request: &'a ConnectorRequestContext,
+    stop: &FileCancellation,
+) -> impl Fn(&str) -> Result<bool, Error> + 'a {
+    let name = Hidden::Path.name();
+    let none = filter.is_some_and(|f| f.summary.is_none());
+    let domain = filter.and_then(|f| f.summary.domains()?.get(name));
+    let predicate = filter.and_then(|f| f.predicate.as_ref()).map(|test| {
+        let stop = stop.clone();
+        (test, Arc::new(move || stop.is_cancelled()))
+    });
+    move |path| {
+        if none {
+            return Ok(false);
+        }
+        if domain.is_none() && predicate.is_none() {
+            return Ok(true);
+        }
+        let value = ConnectorValue::Varchar(path.into());
+        if let Some(domain) = domain {
+            if domain.value_type() != value.value_type() {
+                return Err(invalid());
+            }
+            if !domain.values().contains_value(&value)? {
+                return Ok(false);
+            }
+        }
+        if let Some((test, cancelled)) = &predicate {
+            let values = BTreeMap::from([(name.to_owned(), Some(value))]);
+            return test(&values, request.deadline(), cancelled.clone());
+        }
+        Ok(true)
+    }
+}
+
+// Each active directory checks the snapshot only when its scan is polled
+// again. A directory already yielded by the detail stream can still be
+// waiting for a catalog slot when a new condition arrives.
+#[derive(Clone)]
+struct DirectoryFilter<'a> {
+    prepared: &'a partition::Prepared,
+    selected: &'a partition::Selected,
+    current: watch::Receiver<TupleDomain<String>>,
+}
+
+#[derive(Clone)]
+struct DirectoryScan<'a> {
+    stop: &'a FileCancellation,
+    filter: Option<DirectoryFilter<'a>>,
+}
+
+impl DirectoryScan<'_> {
+    fn allows(&mut self) -> Result<bool, Error> {
+        self.stop.check()?;
+        let Some(filter) = &mut self.filter else {
+            return Ok(true);
+        };
+        // A false result immediately ends this cursor. Between polls, every
+        // subsequent check can therefore reuse the last successful result.
+        let domain = filter.current.borrow_and_update();
+        Ok(!domain.has_changed() || filter.prepared.allows(filter.selected, &domain)?)
+    }
+}
+
 // Each cursor owns its partition identity. A slot covers an in-flight
 // operation, never a file already handed to the split consumer.
 fn directory<'a>(
@@ -316,25 +414,54 @@ fn directory<'a>(
     selected: Option<partition::Selected>,
     ignore_absent: bool,
     stop: &'a FileCancellation,
+    filter: &'a watch::Receiver<TupleDomain<String>>,
 ) -> BoxStream<'a, Result<File, Error>> {
     Box::pin(async_stream::try_stream! {
+        let filter = if let Some(part) = &selected {
+            let mut current = filter.clone();
+            current.mark_changed();
+            Some(DirectoryFilter {
+                prepared: table.partitions.as_deref().ok_or_else(invalid)?,
+                selected: part,
+                current,
+            })
+        } else {
+            None
+        };
+        let mut active = DirectoryScan { stop, filter };
+        if !active.allows()? {
+            return;
+        }
         let directory = match &selected {
             Some(p) => &p.directory,
             None => table.directory.as_ref().ok_or_else(invalid)?,
         };
         let splittable = selected.as_ref().map_or(table.splittable, |part|part.splittable);
+        let source = table.source.as_ref().ok_or_else(invalid)?;
         let mut entries = match directory {
-            Directory::Data(root) => listing::files(listing, request, root, table.recursive, ignore_absent, stop),
-            Directory::Symlink(root) => symlink::files(listing, request, root, stop),
+            Directory::Data(root) => {
+                let _slot = listing.acquire(stop).await?;
+                if !active.allows()? {
+                    return;
+                }
+                listing::files(listing, request, source, root, table.recursive, ignore_absent, active.clone()).await?.entries
+            }
+            Directory::Symlink(root) => symlink::files(listing, request, source, root, active.clone()),
         };
+        let matches_path = path_matcher(table.path_filter.as_ref(), request, stop);
         loop {
             let slot = listing.acquire(stop).await?;
+            if !active.allows()? {
+                break;
+            }
             let entry = entries.next().await;
             drop(slot);
             let Some(entry) = entry else {break};
-            stop.check()?;
             let listing::Status { path, size, modified_ms } = entry?;
-            if size > 0 {
+            if !active.allows()? {
+                break;
+            }
+            if size > 0 && matches_path(&path)? {
                 yield File { splittable, path, size, modified_ms, start: 0, partition: selected.clone() };
             }
         }
@@ -355,10 +482,10 @@ fn directories<'a>(
         if let Some(partitions) = &table.partitions {
             let mut selected = partitions.load(listing, request, stop, table, filter);
             while let Some(part) = selected.next().await {
-                yield directory(listing, request, table, Some(part?), ignore_absent, stop);
+                yield directory(listing, request, table, Some(part?), ignore_absent, stop, filter);
             }
         } else {
-            yield directory(listing, request, table, None, ignore_absent, stop);
+            yield directory(listing, request, table, None, ignore_absent, stop, filter);
         }
     })
 }
@@ -388,11 +515,14 @@ impl TypedConnectorSplitManager for Runtime {
         &'a self,
         session: &'a ConnectorSession,
         table: &'a Table,
-        _: &'a [Assignment<Key>],
+        assignments: &'a [Assignment<Key>],
         dynamic_filter_columns: &'a BTreeSet<Key>,
         _: &'a Constraint<Key>,
     ) -> BoxFuture<'a, Result<Box<dyn TypedConnectorSplitSource<Self>>, Error>> {
         Box::pin(async move {
+            if table.metadata_kind.is_some() {
+                return metadata::splits(table, self.request.as_ref().ok_or_else(invalid)?);
+            }
             if table.blocked {
                 return Err(unavailable(
                     "HIVE_TABLE_READ_ONLY: Hive table is not readable",
@@ -407,12 +537,15 @@ impl TypedConnectorSplitManager for Runtime {
             };
             let stop = FileCancellation::from_connector_request(request);
             let (current, filter) = watch::channel(TupleDomain::all());
+            let wait = listing.loaders.dynamic_filter_wait(session)?;
             let feedback = table.partitions.as_ref().and_then(|partitions| {
-                let columns = partitions.filter_columns(table.id, dynamic_filter_columns);
+                let columns =
+                    partitions.filter_columns(table.id, dynamic_filter_columns, assignments);
                 (!columns.is_empty()).then(|| Feedback {
                     partitions: partitions.clone(),
                     columns,
                     current,
+                    wait,
                 })
             });
             Ok(Box::new(Source {

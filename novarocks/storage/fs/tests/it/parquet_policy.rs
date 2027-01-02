@@ -226,3 +226,94 @@ fn skip_policy_survives_async_and_prepared_footer_open() {
         reader.close().expect("close async reader");
     });
 }
+
+#[test]
+fn original_int96_stays_aligned_with_required_and_repeated_neighbors() {
+    use novarocks_fs::{ParquetLeafOptions, ParquetLeafValues as Values};
+    use parquet::data_type::{Int32Type, Int96, Int96Type};
+    use parquet::file::writer::SerializedFileWriter;
+    use parquet::schema::parser::parse_message_type;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.parquet");
+    let schema = parse_message_type(
+        "message data { required int32 id; optional int96 event; repeated int32 amounts; }",
+    )
+    .unwrap();
+    let mut writer = SerializedFileWriter::new(
+        std::fs::File::create(&path).unwrap(),
+        Arc::new(schema),
+        Default::default(),
+    )
+    .unwrap();
+    let mut time = Int96::new();
+    time.set_data(123_456_789, 0, 2_634_167);
+    for first in [7, 9] {
+        let mut group = writer.next_row_group().unwrap();
+        let mut id = group.next_column().unwrap().unwrap();
+        id.typed::<Int32Type>()
+            .write_batch(&[first, first + 1], None, None)
+            .unwrap();
+        id.close().unwrap();
+        let mut event = group.next_column().unwrap().unwrap();
+        event
+            .typed::<Int96Type>()
+            .write_batch(&[time], Some(&[0, 1]), None)
+            .unwrap();
+        event.close().unwrap();
+        let mut amounts = group.next_column().unwrap().unwrap();
+        amounts
+            .typed::<Int32Type>()
+            .write_batch(&[25, 2], Some(&[1, 1, 0]), Some(&[0, 1, 0]))
+            .unwrap();
+        amounts.close().unwrap();
+        group.close().unwrap();
+    }
+    writer.close().unwrap();
+    let fixture = Fixture::from_path(dir, path);
+    let request = fixture.request(
+        FileFormat::Parquet(ParquetInterpretationPolicy::SkipArrowHint),
+        FileProjection::All,
+        1,
+        1024 * 1024,
+    );
+    fixture.io.handle().block_on(async {
+        let footer = ParquetLeafOptions {
+            small_file_threshold: novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES,
+            footer_read_size: 8,
+            max_footer_read_size: 1024 * 1024,
+            max_page_read_size: 1024 * 1024,
+            use_bloom_filter: true,
+        }
+        .read_footer(request)
+        .await
+        .unwrap();
+        let mut reader = footer
+            .open_leaves(vec![1, 2, 0], std::sync::Arc::new([]))
+            .await
+            .unwrap();
+        for row in 0..4 {
+            let batch = reader.next_batch().await.unwrap().unwrap();
+            assert_eq!((batch.first_row, batch.rows), (row, 1));
+            let [event, amounts, id] = &batch.columns[..] else {
+                panic!("missing leaf")
+            };
+            let Values::Int96(raw) = &event.values else {
+                panic!("timestamp was converted")
+            };
+            assert_eq!(event.definitions, [i16::from(row % 2 == 1)]);
+            if row % 2 == 0 {
+                assert!(raw.is_empty());
+                assert_eq!(amounts.repetitions, [0, 1]);
+                assert_eq!(amounts.definitions, [1, 1]);
+            } else {
+                assert_eq!(raw[0].data(), [123_456_789, 0, 2_634_167]);
+                assert_eq!(amounts.definitions, [0]);
+            }
+            assert!(matches!(&id.values, Values::Int32(v) if v == &[7+row as i32]));
+        }
+        assert!(reader.next_batch().await.unwrap().is_none());
+        let metrics = reader.metrics_snapshot();
+        assert_eq!(metrics.rows_decoded, 4);
+        assert_eq!(metrics.bytes_read, fixture.file.identity().file_size());
+    });
+}
