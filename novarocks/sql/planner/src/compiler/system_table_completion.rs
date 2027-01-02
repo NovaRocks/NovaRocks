@@ -19,8 +19,8 @@
 use super::SqlCompileError;
 use super::completion::{CompileNeedId, SystemTableSnapshotFact, SystemTableSnapshotNeed};
 use super::completion_predicate::{
-    ConnectorPredicateColumn, TranslationOutcome, read_endpoint, reads_predicate_value,
-    translate_system,
+    ConnectorPredicateColumn, TranslationOutcome, is_varchar, read_endpoint, reads_predicate_value,
+    translate_system, unnest, varchar_widening_source,
 };
 use crate::analysis::scalar_effects::ScalarEffectQuery;
 use crate::analysis::{ExprKind, TypedExpr};
@@ -34,8 +34,7 @@ use crate::system_table::{
 use novarocks_connector_types::{ConnectorValue, ConnectorValueType, MAX_CONNECTOR_VALUE_BYTES};
 use novarocks_functions::like::{self, LikeError, LikeObservation};
 use novarocks_scalar_types::{
-    CharacterKind, CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
-    ValueKind, trino_can_coerce_scalar,
+    CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
 };
 use std::collections::BTreeMap;
 
@@ -53,41 +52,6 @@ enum ProjectInput {
         value: ConnectorValue,
         value_type: FunctionValueType,
     },
-}
-
-fn unnest(mut expression: &TypedExpr) -> &TypedExpr {
-    while let ExprKind::Nested(inner) = &expression.kind {
-        expression = inner;
-    }
-    expression
-}
-fn is_varchar(value_type: &FunctionValueType) -> bool {
-    match value_type.value_type().kind() {
-        ValueKind::String => true,
-        ValueKind::BoundedCharacter(character) => character.kind() == CharacterKind::Varchar,
-        _ => false,
-    }
-}
-
-fn varchar_widening_source(expression: &TypedExpr) -> Option<&TypedExpr> {
-    let mut input = unnest(expression);
-    if !is_varchar(&input.value_type) {
-        return None;
-    }
-    while let ExprKind::Cast { expr, target, .. } = &input.kind {
-        if target != input.value_type.data_type()
-            || input.value_type.nullable() != expr.value_type.nullable()
-            || !is_varchar(&expr.value_type)
-            || !trino_can_coerce_scalar(
-                expr.value_type.value_type().kind(),
-                input.value_type.value_type().kind(),
-            )
-        {
-            return None;
-        }
-        input = unnest(expr);
-    }
-    Some(input)
 }
 
 fn lower_varchar_literal(

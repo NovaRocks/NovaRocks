@@ -32,7 +32,10 @@ use novarocks_connector_types::{
     Bound, ConnectorValue, ConnectorValueType, Constraint, Domain, MAX_CONNECTOR_VALUE_BYTES,
     Range, TupleDomain, ValueSet,
 };
-use novarocks_scalar_types::{CompileCheckpoints, TemporalPrecision, TemporalType};
+use novarocks_scalar_types::{
+    CharacterKind, CompileCheckpoints, FunctionValueType, TemporalPrecision, TemporalType,
+    ValueKind, trino_can_coerce_scalar,
+};
 
 use super::completion::{ConnectorPredicateOccurrenceId, ConnectorReadPredicateNeed};
 use crate::analysis::scalar_effects::ScalarEffectQuery;
@@ -166,25 +169,44 @@ fn complete_datetime_offer(
     ))
 }
 
+pub(super) fn is_varchar(value_type: &FunctionValueType) -> bool {
+    match value_type.value_type().kind() {
+        ValueKind::String => true,
+        ValueKind::BoundedCharacter(character) => character.kind() == CharacterKind::Varchar,
+        _ => false,
+    }
+}
+
+pub(super) fn varchar_widening_source(expression: &TypedExpr) -> Option<&TypedExpr> {
+    let mut input = unnest(expression);
+    if !is_varchar(&input.value_type) {
+        return None;
+    }
+    while let ExprKind::Cast { expr, target, .. } = &input.kind {
+        if target != input.value_type.data_type()
+            || input.value_type.nullable() != expr.value_type.nullable()
+            || !is_varchar(&expr.value_type)
+            || !trino_can_coerce_scalar(
+                expr.value_type.value_type().kind(),
+                input.value_type.value_type().kind(),
+            )
+        {
+            return None;
+        }
+        input = unnest(expr);
+    }
+    Some(input)
+}
+
 fn lower_column(
     scan: &PlanScanNode,
     columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
     source: &TypedExpr,
 ) -> Option<ConnectorPredicateColumn> {
-    use novarocks_scalar_types::ValueKind;
-    // A VARCHAR stored as Utf8 is compared through a view. The bytes and
-    // SQL domain are unchanged. Keep length and CHAR casts as residuals.
+    // Widening a VARCHAR leaves the original values and comparison order
+    // intact. CHAR padding and truncating casts must stay in the engine.
     let source = match &source.kind {
-        ExprKind::Cast {
-            expr,
-            target: DataType::Utf8View,
-            ..
-        } if expr.value_type.data_type() == &DataType::Utf8
-            && matches!(expr.value_type.value_type().kind(), ValueKind::String)
-            && matches!(source.value_type.value_type().kind(), ValueKind::String) =>
-        {
-            expr.as_ref()
-        }
+        ExprKind::Cast { .. } => varchar_widening_source(source)?,
         _ => source,
     };
     let ExprKind::ColumnRef { column_id, .. } = &source.kind else {
@@ -305,17 +327,9 @@ fn endpoint_source<'a>(
     expected: ConnectorValueType,
     mut env: Environment<'a>,
 ) -> Option<&'a TypedExpr> {
-    use novarocks_scalar_types::{CharacterKind, ValueKind, trino_can_coerce_scalar};
-
-    let varchar = |kind: &ValueKind| match kind {
-        ValueKind::String => true,
-        ValueKind::BoundedCharacter(character) => character.kind() == CharacterKind::Varchar,
-        _ => false,
-    };
     let expression = unnest(expression);
     if exact_predicate_value_type(expression.value_type.data_type())? != expected
-        || (expected == ConnectorValueType::Varchar
-            && !varchar(expression.value_type.value_type().kind()))
+        || (expected == ConnectorValueType::Varchar && !is_varchar(&expression.value_type))
     {
         return None;
     }
@@ -330,7 +344,9 @@ fn endpoint_source<'a>(
         let preserving = if expected == ConnectorValueType::Varchar {
             let from = expr.value_type.value_type().kind();
             let to = source.value_type.value_type().kind();
-            varchar(from) && varchar(to) && trino_can_coerce_scalar(from, to)
+            is_varchar(&expr.value_type)
+                && is_varchar(&source.value_type)
+                && trino_can_coerce_scalar(from, to)
         } else {
             use crate::optimizer::scalar_expr::{
                 lossless_signed_widening, nonnull_signed_literal_widening,
@@ -442,7 +458,7 @@ pub(super) const fn reverse_comparison(op: BinOp) -> BinOp {
     }
 }
 
-fn unnest(mut expression: &TypedExpr) -> &TypedExpr {
+pub(super) fn unnest(mut expression: &TypedExpr) -> &TypedExpr {
     while let ExprKind::Nested(inner) = &expression.kind {
         expression = inner;
     }
