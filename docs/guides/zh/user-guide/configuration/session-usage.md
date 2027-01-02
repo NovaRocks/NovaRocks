@@ -536,9 +536,9 @@ SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
 
 ### `statistics_enabled`
 
-<!-- doc:session Iceberg -->
+<!-- doc:session Iceberg | Hive -->
 
-`boolean`，公开基准为 `true`，目录配置为 `iceberg.table-statistics-enabled`。关闭后，规划器不从该目录取得表统计。`SHOW STATS` 保留可见列和汇总行，统计字段为 NULL。对象解析和授权照常执行。已缓存的统计也不会用于本次查询。
+`boolean`，默认 `true`。Iceberg 和 Hive 分别沿用 `iceberg.table-statistics-enabled` 和 `hive.table-statistics-enabled`。关闭后规划器跳过该目录的表统计和已缓存统计。对象解析和授权照常执行。Iceberg 的 `SHOW STATS` 保留可见列和汇总行，统计字段为 NULL。Hive 仍按扫描条件选择分区。
 
 `SET SESSION lake.statistics_enabled = false` · `RESET SESSION lake.statistics_enabled`
 
@@ -678,6 +678,18 @@ SHOW SESSION LIKE 'lake.incremental_refresh_enabled';
 <!-- doc:session Hive -->
 
 默认沿用 `hive.projection-pushdown-enabled`，未配置时为 `true`。用 `SET SESSION shop.projection_pushdown_enabled = false` 可对照整列读取结果。用 `RESET SESSION shop.projection_pushdown_enabled` 恢复 shop 的部署值。参见[嵌套字段](catalogs.md#读取嵌套字段)。
+
+### `partition_statistics_sample_size`
+
+<!-- doc:session Hive -->
+
+`integer`，至少为 `1`。默认沿用 `hive.partition-statistics-sample-size`，未配置时为 `100`。例如 `SET SESSION shop.partition_statistics_sample_size = 2` 让每次扫描最多用两个已选分区估算。尚未完成分区选择时不抽取前缀样本。
+
+### `ignore_corrupted_statistics`
+
+<!-- doc:session Hive -->
+
+`boolean`，默认沿用 `hive.ignore-corrupted-statistics`，未配置时为 `false`。开启后遇到 `HIVE_CORRUPTED_COLUMN_STATISTICS` 时以未知估计继续规划。不会忽略文件损坏或 HMS 服务错误。
 
 ### `parquet_ignore_statistics`
 

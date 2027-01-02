@@ -353,7 +353,9 @@ SQL client
   见 [ADR-0407](docs/adr/ADR-0407-authorize-materialized-view-refreshes-as-the-caller.md)。
   存储结果可用时的查询只检查读者，见 [ADR-0398](docs/adr/ADR-0398-compute-materialized-views-as-their-owners.md)。
 
-- `novarocks/sql/planner/src/compiler/completion_driver/statistics_demand.rs` 在优化前按绑定合并统计需求。
+- `novarocks/sql/planner/src/compiler/completion_driver/statistics_demand.rs` 在优化前沿逻辑输入识别统计需求。
+  整表观察按绑定共享。Hive 在 `relations/partitions.rs` 按改写后的扫描请求估计，
+  `novarocks/connector/hive/src/read/statistics.rs` 从已选分区读取样本，估算结果按同一次扫描的 StatsRef 进入搜索。
   `optimizer/statistics_demand.rs` 用规则的必要条件识别选择，沿输入及 CTE 引用追溯。
   无其他选择的普通投影可直接优化，未请求的指标和内部成本占位不得显示为已知统计。
   显式估算和写入按各自用途取证，见 [ADR-0425](docs/adr/ADR-0425-request-planning-statistics-by-bound-input.md)。

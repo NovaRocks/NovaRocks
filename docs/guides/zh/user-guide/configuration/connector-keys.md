@@ -1251,6 +1251,30 @@ Hive 允许的单个数据页或字典页解压后大小，默认 `500MB`，至�
 
 单列保留的范围个数阈值，默认为 1000，最小为 1。超过时取覆盖原有范围的首尾边界。例如阈值为 1 时，`p IN (1,3)` 的候选范围包含 2。最终结果仍须满足原条件。
 
+### `hive.table-statistics-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+布尔值，默认 `true`。允许规划器为需要估算的扫描使用 Hive 统计。关闭后仍按 SQL 条件选分区，文件读取时的 Parquet 统计另由 `parquet.ignore-statistics` 控制。会话可用 [statistics_enabled](session-usage.md#statistics_enabled) 覆盖。
+
+### `hive.partition-statistics-sample-size`
+
+<!-- doc:config catalog/*.properties -->
+
+正整数，默认 `100`。选中分区超过此数时，按分区原名先取最小项，尚有名额再取最大项，其余按确定性哈希顺序补足。样本数不限制实际读取的分区。会话可用 [partition_statistics_sample_size](session-usage.md#partition_statistics_sample_size) 覆盖。
+
+### `hive.ignore-corrupted-statistics`
+
+<!-- doc:config catalog/*.properties -->
+
+布尔值，默认 `false`。设为 `true` 时，检测到损坏统计会放弃这一次扫描的整份估计。HMS 请求失败仍返回错误。会话可用 [ignore_corrupted_statistics](session-usage.md#ignore_corrupted_statistics) 覆盖。
+
+### `hive.metastore.thrift.use-spark-table-statistics-fallback`
+
+<!-- doc:config catalog/*.properties -->
+
+布尔值，默认 `true`。Hive 行数缺失且 Spark 行数有效时，读取表或分区参数中的 Spark 统计。若 Hive 记录零行，非分区表保留零，分区可改用 Spark 基础统计，列统计仍取自 HMS。关闭后只使用 Hive 统计。
+
 ### `hive.max-partitions-for-eager-load`
 
 <!-- doc:config catalog/*.properties -->
