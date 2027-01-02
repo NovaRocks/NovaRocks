@@ -32,14 +32,24 @@ struct Joins {
 }
 
 fn planned(sql: &str, strategy: Option<JoinReorderingStrategy>, max_joins: Option<usize>) -> Joins {
+    planned_with_rules(sql, strategy, max_joins, &[])
+}
+
+fn planned_with_rules(
+    sql: &str,
+    strategy: Option<JoinReorderingStrategy>,
+    max_joins: Option<usize>,
+    disabled: &[&str],
+) -> Joins {
     let compiled = try_sql_source_with_optimizer_in(
-        installed![Numeric, Value, Aggregate],
+        installed![Numeric, Value, Aggregate, Window],
         sql,
         &[Field::new("x", DataType::Int64, false)],
         Default::default(),
         SessionOptimizerSettings {
             join_reordering_strategy: strategy,
             max_reordered_joins: max_joins,
+            disabled_rules: disabled.iter().map(|name| name.to_string()).collect(),
             enable_materialized_view_rewrite: Some(false),
             enable_common_subexpr_reuse: Some(false),
             ..Default::default()
@@ -394,5 +404,41 @@ fn a_cumulative_cost_needs_every_cost_below_it() {
     ] {
         let joins = planned(&format!("SELECT a.ak FROM {from}"), None, None);
         assert_eq!((covered(&joins), costed(&joins)), expected, "{from}");
+    }
+}
+
+#[test]
+fn only_automatic_reordering_can_move_a_match_and_it_can_be_disabled_separately() {
+    let sql = "
+        SELECT a.ak, b.bk
+        FROM TABLE(sequence(1, 1000000)) AS a(ak)
+        JOIN TABLE(sequence(1, 900000)) AS b(bk) ON a.ak = b.bk
+        WHERE EXISTS (SELECT 1 FROM TABLE(sequence(1, 10)) AS c(ck) WHERE c.ck = a.ak)";
+    for strategy in [
+        JoinReorderingStrategy::None,
+        JoinReorderingStrategy::EliminateCrossJoins,
+    ] {
+        assert_eq!(covered(&planned(sql, Some(strategy), None)), ["ab", "abc"]);
+    }
+    let disabled = &["ReorderSemiAntiJoins"];
+    assert_eq!(
+        covered(&planned_with_rules(sql, None, None, disabled)),
+        ["ab", "abc"]
+    );
+    assert!(
+        !planned_with_rules(LARGE_PAIR_FIRST, None, None, disabled)
+            .covered
+            .contains("ab")
+    );
+    for rules in [
+        &[][..],
+        &["ChooseHashJoinBuildSide"],
+        &["RuntimeFilterPushDown"],
+    ] {
+        assert_eq!(
+            covered(&planned_with_rules(sql, None, None, rules)),
+            ["abc", "ac"],
+            "{rules:?}"
+        );
     }
 }

@@ -67,7 +67,7 @@ Its production runtime is the NovaRocks FE/BE role model:
   - Hive 的 HMS 原始观察由 `novarocks/connector/hive/src/cache.rs` 按请求作用域和 FE 安装实例分别保管。分区按有序原始值区分，统计按列补取，失效只断开原共享条目，见 ADR-0498。
   - Hive 文件清单在 `novarocks/connector/hive/src/read/splits/cache.rs` 按表和原始位置保留完整结果。`sql/catalog_call.rs` 按当前绑定选择过程签名，`novarocks/connector/hive/src/cache/flush.rs` 先按名清分区，再按值定位文件。见 ADR-0499。
   - `novarocks/catalog/service/src/command/show_create.rs` 按表转发终点或点名库授权，`novarocks/connector/hive/src/declaration.rs` 解释 Hive 展示属性。建表与建库展示各返回一列，见 ADR-0501。
-  - `optimize_metadata_queries` 默认关闭。逻辑阶段在 `novarocks/sql/planner/src/compiler/completion_driver/relations/metadata.rs` 识别可用完整分区值替代的扫描，Hive 从本次选择返回键值组合。空分区可能影响结果，见 ADR-0502。
+  - `optimize_metadata_queries` 默认关闭。逻辑阶段在 `novarocks/sql/planner/src/compiler/completion_driver/relations/metadata.rs` 识别可用完整分区值替代的扫描，Hive 从本次选择返回键值组合。空分区可能影响结果，见 ADR-0503。
   - Hive 的隐藏列和元数据表见 ADR-0500。终点定义与授权来源在 `novarocks/connector/hive/src/discovery.rs` 一同绑定，`read/metadata.rs` 枚举分区名和属性，`read/splits.rs` 在取得目标路径后筛选文件。
   - Hive 静态目录由 FE 按本地 HMS 配置发现库、表和列。固定 HMS 身份不改变 SQL 用户权限。普通 Parquet 表由 FE 默认列举顶层文件，BE 以本地身份按范围读，行组归属取首个物理列块的有效起点。分区按 HMS 原名取详情，按各自的真实位置与格式读取，按实际行数补入分区常量。标量演进的分区来源由 `read/partition/mapping.rs` 确定，文件转换在 `read/scalar/`，时间解释在 `read/temporal.rs`。INT96 和其他叶共用 `novarocks/storage/fs/src/physical_reader/parquet/leaves.rs` 的行组游标，见 ADR-0496。ROW 子字段需求从 `novarocks/sql/planner/src/compiler/completion_driver/row_paths.rs` 经原列分配传递。Hive 由 `columns/nested.rs` 解释嵌套声明，`read/nested.rs` 逐文件绑定物理叶，`read/nested/levels.rs` 恢复父值和集合，见 ADR-0497。Hive 不开放写入。见 `novarocks/connector/hive/src/{discovery,columns,read}.rs`、`read/{partition,splits,pages}.rs` 和 ADR-0484 至 ADR-0486。
   - Iceberg REST 由 `novarocks/connector/iceberg/src/catalog/rest/names.rs` 按身份解析远端名称。
@@ -379,7 +379,9 @@ SQL client
   哈希连接先由 `search/distribution.rs` 按逻辑输入组对决定可用分布。自动广播用有据大小，
   `cost.rs` 按估算大小给 Exchange 计传输、给 Join 计构建副本，见 [ADR-0377](docs/adr/ADR-0377-qualify-broadcast-by-grounded-build-size.md)。
   `join_graph.rs` 决定连接条件连通哪些输入、在哪一次连接执行。`rewrite/rules/eliminate_cross_joins.rs`
-  与 `join_reorder.rs` 都从它取条件，后者在 Memo 中登记每个连通子集的全部切分并固定估算。
+  与 `join_reorder.rs` 都从它取条件，后者在 Memo 中登记全部合法切分并固定估算。
+  `join_reorder/region.rs` 把普通半反连接的右子树作为整体，`join_reorder/partitions.rs` 按左侧依赖登记有方向的匹配，
+  见 [ADR-0502](docs/adr/ADR-0502-reorder-directional-matches-with-inner-joins.md)。
   两者由会话属性 `join_reordering_strategy` 选择，见 [ADR-0386](docs/adr/ADR-0386-enumerate-connected-join-splits-in-the-memo.md)。
   两者都用 `join_projection.rs` 穿过内连接之间的投影，计算列放到所读的输入上。`region.rs` 为同一个根
   另留一种以投影为边界的划分，见 [ADR-0393](docs/adr/ADR-0393-reorder-joins-through-projections-in-two-partitions.md)。

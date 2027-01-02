@@ -115,3 +115,35 @@ SET SESSION join_reordering_strategy = 'NONE';
 -- @explain_contains=5:HASH JOIN (BROADCAST, INNER, eq: [f.big_key = b.k])
 SELECT count(*) FROM ${case_db}.fact f JOIN ${case_db}.big_dim b ON f.big_key = b.k
 JOIN ${case_db}.small_dim s ON f.small_key = s.k WHERE s.tag = 7;
+
+-- Key 7 occurs twice on both dimensions. Inner duplicates the facts with
+-- ids 7 and 5007. The list tests membership once per row even on two hits.
+INSERT INTO ${case_db}.big_dim VALUES (7);
+INSERT INTO ${case_db}.small_dim VALUES (7, 7);
+ANALYZE ${case_db}.big_dim;
+ANALYZE ${case_db}.small_dim;
+SET SESSION join_reordering_strategy = 'AUTOMATIC';
+
+SELECT count(*) AS n, sum(f.id) AS total FROM ${case_db}.fact f
+JOIN ${case_db}.big_dim b ON f.big_key = b.k
+WHERE EXISTS (SELECT 1 FROM ${case_db}.small_dim s WHERE f.small_key = s.k AND s.tag = 7);
+
+WITH SESSION novarocks_disable_optimizer_rules = 'ReorderSemiAntiJoins'
+SELECT count(*) AS n, sum(f.id) AS total FROM ${case_db}.fact f
+JOIN ${case_db}.big_dim b ON f.big_key = b.k
+WHERE EXISTS (SELECT 1 FROM ${case_db}.small_dim s WHERE f.small_key = s.k AND s.tag = 7);
+
+WITH SESSION join_reordering_strategy = 'NONE'
+SELECT count(*) AS n, sum(f.id) AS total FROM ${case_db}.fact f
+JOIN ${case_db}.big_dim b ON f.big_key = b.k
+WHERE EXISTS (SELECT 1 FROM ${case_db}.small_dim s WHERE f.small_key = s.k AND s.tag = 7);
+
+WITH SESSION join_reordering_strategy = 'ELIMINATE_CROSS_JOINS'
+SELECT count(*) AS n, sum(f.id) AS total FROM ${case_db}.fact f
+JOIN ${case_db}.big_dim b ON f.big_key = b.k
+WHERE EXISTS (SELECT 1 FROM ${case_db}.small_dim s WHERE f.small_key = s.k AND s.tag = 7);
+
+-- Here the dimension itself selects only key 7. The list accepts every fact.
+SELECT count(*) AS n, sum(f.id) AS total FROM ${case_db}.fact f
+JOIN ${case_db}.big_dim b ON f.big_key = b.k AND b.k = 7
+WHERE EXISTS (SELECT 1 FROM ${case_db}.small_dim s WHERE f.small_key = s.k);

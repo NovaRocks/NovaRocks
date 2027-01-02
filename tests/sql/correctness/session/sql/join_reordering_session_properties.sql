@@ -72,3 +72,26 @@ RESET SESSION max_reordered_joins;
 -- @result_contains=max_reordered_joins	8	8	integer
 -- @result_not_contains=JoinCommutativity
 SHOW SESSION;
+
+-- query 14
+SET SESSION novarocks_disable_optimizer_rules = 'ReorderSemiAntiJoins,ChooseHashJoinBuildSide';
+
+-- query 15
+-- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
+SET SESSION novarocks_disable_optimizer_rules = 'ReorderJoins';
+
+-- query 16
+-- @skip_result_check=true
+-- @result_contains=ReorderSemiAntiJoins,ChooseHashJoinBuildSide
+-- @result_contains=join_reordering_strategy	AUTOMATIC	AUTOMATIC	varchar
+SHOW SESSION;
+
+-- query 17
+-- @expect_update_count=NULL
+RESET SESSION novarocks_disable_optimizer_rules;
+
+-- query 18
+-- @skip_result_check=true
+-- @result_not_contains=ReorderSemiAntiJoins
+-- @result_not_contains=ChooseHashJoinBuildSide
+SHOW SESSION;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Design: ADR-0502 (docs/adr/ADR-0502-opt-in-to-complete-partition-tuples-for-metadata-aggregations.md)
+// Design: ADR-0503 (docs/adr/ADR-0503-opt-in-to-complete-partition-tuples-for-metadata-aggregations.md)
 //! Mark an aggregation input during the existing partition-selection walk.
 //! The flag belongs to a path, since two scans of one table can have different
 //! filters, projections, sampling and access policies.

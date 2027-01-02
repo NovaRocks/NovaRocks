@@ -1,5 +1,5 @@
 ---
-id: ADR-0502
+id: ADR-0503
 title: "Opt in to complete partition tuples for metadata aggregations"
 domain: [provider-spi]
 status: active

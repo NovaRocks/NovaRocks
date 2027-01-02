@@ -92,3 +92,18 @@ _col0	_col1
 -- types	bigint	bigint
 _col0	_col1
 40	6100
+
+-- query 56
+-- types	bigint
+total
+20
+
+-- query 57
+-- types	bigint
+total
+7
+
+-- query 59
+-- types	bigint
+id
+1

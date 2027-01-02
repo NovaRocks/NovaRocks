@@ -211,3 +211,38 @@ SELECT count(*), sum(v.level + x.v + d.v)
 FROM (SELECT a.id, b.level FROM ${case_db}.wa a JOIN ${case_db}.wb b ON a.note = b.note
       WHERE 20 / (b.level + 10 * CAST(b.level = 0 AS BIGINT)) >= 10) v
 JOIN ${case_db}.wx x ON v.id = x.id JOIN ${case_db}.wd d ON v.level = d.id;
+
+-- A match removes the zero before the projection. Only id 1 is in far.
+SELECT sum(v.r) AS total
+FROM (SELECT o.from_city AS city, 100 / o.weight AS r FROM ${case_db}.o o
+      WHERE EXISTS (SELECT 1 FROM ${case_db}.far f WHERE f.id = o.id)) v
+JOIN ${case_db}.c c ON c.city = v.city;
+
+-- Excluding id 1 removes the invalid string. The filter between the two
+-- projections then drops id 2, leaving the text of orders 3 and 4.
+SELECT sum(w.n) AS total
+FROM (SELECT v.city, CAST(v.txt AS BIGINT) AS n
+      FROM (SELECT o.from_city AS city, o.txt, coalesce(o.weight, 0) AS quantity
+            FROM ${case_db}.o o
+            WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.far f WHERE f.id = o.id)) v
+      WHERE v.quantity <> 0) w JOIN ${case_db}.c c ON c.city = w.city;
+
+-- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
+SELECT sum(v.n) AS total
+FROM (SELECT o.from_city AS city, CAST(o.txt AS BIGINT) AS n FROM ${case_db}.o o
+      WHERE EXISTS (SELECT 1 FROM ${case_db}.far f WHERE f.id = o.id)) v
+JOIN ${case_db}.c c ON c.city = v.city;
+
+-- Paid orders must have a matching detail with amount / quantity > 100.
+-- Both orders have details. Order 2 has not yet been paid.
+SELECT p.id FROM (
+    SELECT o.id, o.weight AS quantity FROM ${case_db}.o o
+    WHERE EXISTS (SELECT 1 FROM ${case_db}.far f WHERE f.id = o.id)
+) p WHERE EXISTS (SELECT 1 FROM ${case_db}.k d WHERE d.id = p.id AND 1000 / p.quantity > 100);
+
+INSERT INTO ${case_db}.far VALUES (2, 'HZ', 'BJ', 0);
+-- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
+SELECT p.id FROM (
+    SELECT o.id, o.weight AS quantity FROM ${case_db}.o o
+    WHERE EXISTS (SELECT 1 FROM ${case_db}.far f WHERE f.id = o.id)
+) p WHERE EXISTS (SELECT 1 FROM ${case_db}.k d WHERE d.id = p.id AND 1000 / p.quantity > 100);
