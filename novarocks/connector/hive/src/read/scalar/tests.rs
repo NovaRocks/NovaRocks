@@ -182,7 +182,7 @@ fn parquet_annotations_constrain_the_intermediate_type() {
         definitions: vec![1, 0, 1, 1],
         repetitions: vec![],
     };
-    let values = flag.array(&column, 4, Zone::UTC).unwrap();
+    let values = flag.array(&column, 4, 0, Zone::UTC).unwrap();
     assert_eq!(
         values
             .as_any()

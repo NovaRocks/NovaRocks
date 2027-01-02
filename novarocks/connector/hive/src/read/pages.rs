@@ -3,7 +3,7 @@
 //! Resolve against the original file. Decode each projected physical leaf
 //! once, then restore logical order and repeated assignments.
 use super::*;
-use arrow_array::{ArrayRef, Int32Array, new_null_array};
+use arrow_array::{ArrayRef, Int32Array};
 use futures::{Stream, StreamExt, stream::BoxStream};
 use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorResourceClass};
 use novarocks_fs::{
@@ -13,7 +13,6 @@ use novarocks_fs::{
 };
 use parquet::schema::types::SchemaDescriptor;
 use std::{
-    collections::BTreeMap,
     num::NonZeroUsize,
     pin::Pin,
     sync::Mutex,
@@ -67,21 +66,19 @@ struct Projection {
 }
 #[derive(Debug)]
 enum Output {
-    File(usize, scalar::Leaf),
-    Missing(DataType),
+    File(nested::Node),
     Key(partition::Constant),
 }
 impl Projection {
     fn bind(schema: &SchemaDescriptor, requested: Requested<'_>) -> Result<Self, Error> {
-        let roots = schema.root_schema().get_fields();
-        let mut physical = BTreeMap::new();
-        for i in 0..schema.num_columns() {
-            physical.entry(schema.get_column_root_idx(i)).or_insert(i);
-        }
-        let mut leaves = BTreeSet::new();
+        let roots = nested::Branch::roots(schema);
+        let mut binding = nested::Binding {
+            schema,
+            leaves: BTreeSet::new(),
+        };
         let mut output = Vec::with_capacity(requested.columns.len());
         for field in requested.columns {
-            let target = match field.ty {
+            let target = match &field.ty {
                 PhysicalType::Partition(key) => {
                     let raw = requested
                         .partition
@@ -93,43 +90,25 @@ impl Projection {
                 PhysicalType::File(ty) => ty,
             };
             let root = if requested.by_name {
-                roots
-                    .iter()
-                    .position(|r| r.name() == field.name)
-                    .or_else(|| {
-                        roots
-                            .iter()
-                            .position(|r| r.name().to_lowercase() == field.name)
-                    })
+                nested::Branch::named(&roots, &field.name)
             } else {
-                (field.ordinal < roots.len()).then_some(field.ordinal)
+                roots.get(field.ordinal)
             };
-            let Some(root) = root else {
-                output.push(Output::Missing(crate::columns::layout(&target.kind()?)?));
-                continue;
+            let layout = target.layout()?;
+            let node = match root {
+                Some(root) => {
+                    let source = requested
+                        .partition
+                        .and_then(|p| p.sources.get(&field.ordinal))
+                        .unwrap_or(target);
+                    let paths = field.paths.iter().map(Vec::as_slice).collect::<Vec<_>>();
+                    binding.bind(root, source, target, &paths, &layout)?
+                }
+                None => nested::Node::Missing(layout),
             };
-            let index = *physical
-                .get(&root)
-                .ok_or_else(|| bad_metadata("Empty Hive Parquet field"))?;
-            let leaf = schema.column(index);
-            if !roots[root].is_primitive() || leaf.max_rep_level() != 0 {
-                return Err(unavailable("Expected a scalar Hive Parquet field"));
-            }
-            let source = requested
-                .partition
-                .and_then(|p| p.sources.get(&field.ordinal))
-                .copied()
-                .unwrap_or(target);
-            let conversion = scalar::Leaf::bind(&leaf, source, target)?;
-            leaves.insert(index);
-            output.push(Output::File(index, conversion));
+            output.push(Output::File(node));
         }
-        let leaves = leaves.into_iter().collect::<Vec<_>>();
-        for slot in &mut output {
-            if let Output::File(i, _) = slot {
-                *i = leaves.binary_search(i).expect("requested leaf");
-            }
-        }
+        let leaves = binding.leaves.into_iter().collect();
         Ok(Self {
             leaves,
             output,
@@ -151,8 +130,7 @@ impl Projection {
             resources.checkpoint()?;
             output.push(match slot {
                 Output::Key(key) => key.repeat(rows)?,
-                Output::Missing(ty) => new_null_array(ty, rows),
-                Output::File(index, leaf) => leaf.array(&batch.columns[*index], rows, self.zone)?,
+                Output::File(node) => node.array(batch, &self.leaves, self.zone)?,
             });
         }
         let bytes = output
@@ -193,12 +171,9 @@ impl Reader {
     ) -> Result<Self, Error> {
         resources.checkpoint()?;
         let size = file.identity().file_size();
-        let small = if size <= novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES {
-            size
-        } else {
-            0
-        };
-        let mut memory = resources.try_reserve(ConnectorResourceClass::ReaderState, small)?;
+        let small = (1..=novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES).contains(&size);
+        let reserve = |bytes| resources.try_reserve(ConnectorResourceClass::ReaderState, bytes);
+        let retained = small.then(|| reserve(size)).transpose()?;
         // Trino 484 ParquetReaderOptions defaults.
         let sizing = ReaderSizing {
             max_read_rows: NonZeroUsize::new(8192).unwrap(),
@@ -219,13 +194,22 @@ impl Reader {
             context,
         })
         .await?;
-        memory.try_grow(footer.metadata().memory_size() as u64)?;
+        // Range readers retain no whole-file probe. The metadata is
+        // their first allocation, followed by each selected row group.
+        let metadata = footer.metadata().memory_size() as u64;
+        let memory = match retained {
+            Some(mut memory) => {
+                memory.try_grow(metadata)?;
+                memory
+            }
+            None => reserve(metadata)?,
+        };
         let projection =
             Projection::bind(footer.metadata().file_metadata().schema_descr(), requested)?;
         let inner = footer.open_leaves(projection.leaves.clone())?;
         Ok(Self {
             base_bytes: memory.bytes(),
-            small: small > 0,
+            small,
             inner,
             projection,
             sizing,

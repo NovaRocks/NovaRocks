@@ -2198,7 +2198,7 @@ fn assignments_for(
                 column.name()
             ))
         })?;
-        assignments.push(assignment);
+        assignments.push(assignment.with_row_paths(column.row_paths()));
     }
     Ok(assignments)
 }

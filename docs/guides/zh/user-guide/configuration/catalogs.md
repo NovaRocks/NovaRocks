@@ -59,7 +59,22 @@ s3.aws-secret-key=${ENV:SHOP_SECRET_KEY}
 SELECT amount FROM shop.sales.flat_orders WHERE note IS NULL ORDER BY amount;
 ```
 
-当前可读取普通、非分桶的 Parquet 数据。支持布尔、整数、浮点、定点数、字符、二进制、日期和时间戳列。目录顶层的可见非空文件都会参与读取，不要求扩展名。跳过以点或下划线开头的文件、零字节对象和下层目录。可见文件损坏会使查询失败。没有可读文件时 `count(*)` 返回零，列举失败则报错。
+当前可读取普通、非分桶的 Parquet 数据。支持布尔、整数、浮点、定点数、字符、二进制、日期、时间戳及其组成的 ROW、ARRAY、MAP 列。目录顶层的可见非空文件都会参与读取，不要求扩展名。跳过以点或下划线开头的文件、零字节对象和下层目录。可见文件损坏会使查询失败。没有可读文件时 `count(*)` 返回零，列举失败则报错。
+
+### 读取嵌套字段
+
+假设表声明 `customer ROW(id BIGINT, city VARCHAR)`，旧分区只有 `id INT`。文件的三行分别是 NULL、编号为 7 的客户、编号为 NULL 的客户。
+
+```sql
+SELECT count(customer), count(customer.id), count(customer.city)
+FROM shop.sales.orders;
+```
+
+结果依次是 2、1、0。第三行的客户仍然存在。单查 `customer.city` 会得到三行 NULL。如果表和分区都只声明 `city`，而文件只保存了 `id`，整个 `customer` 都读作 NULL。
+
+分区与表的 STRUCT 允许在末尾增删字段，已有位置的字段须忽略大小写同名且类型可转换。改名或交换不同名字段会导致 `HIVE_PARTITION_SCHEMA_MISMATCH`。文件中的 ROW 子字段按名称匹配，精确名称优先，允许物理顺序改变。顶层按位置读取时也遵守这条规则。
+
+默认情况下，只查询 `customer.id` 时可以跳过 `city`。若访问策略按 `city` 过滤，两个字段都会读取。用 `WITH SESSION shop.projection_pushdown_enabled=false` 可以对单条查询关闭该优化。ARRAY 和 MAP 保留空集合、NULL 以及每个元素或键值对的位置。
 
 ### 读取演进前的 Parquet 文件
 

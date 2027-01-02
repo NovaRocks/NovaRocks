@@ -1,0 +1,30 @@
+-- query 1
+-- types	bigint	bigint	bigint
+parents	ids	cities
+2	1	0
+
+-- query 2
+-- types	integer	varchar	bigint	bigint
+seq	city	id	again
+1	NULL	NULL	NULL
+2	NULL	7	7
+3	NULL	NULL	NULL
+
+-- query 3
+-- types	integer	varchar	bigint	bigint
+seq	city	id	again
+1	NULL	NULL	NULL
+2	NULL	7	7
+3	NULL	NULL	NULL
+
+-- query 4
+-- types	integer	bigint	bigint	integer	integer
+seq	tag_count	score_count	second_tag	score
+1	NULL	NULL	NULL	NULL
+2	0	0	NULL	NULL
+3	2	2	5	4
+
+-- query 5
+-- types	bigint
+id
+70

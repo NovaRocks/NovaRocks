@@ -1053,6 +1053,12 @@ FE 打开加密 PEM 私钥的口令。使用本机环境引用提供。
 
 目录权限默认 `allow-all`，也可选择 `read-only`、`system` 或 `file`。系统权限始终有效，当前只提供读取能力。各模式的检查见[访问控制](../security/access.md)。
 
+### `hive.projection-pushdown-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+默认 `true`。查询只引用 ROW 的部分字段时，Hive 可按需读取 Parquet 叶列。过滤条件和访问策略引用的字段一起读取。设为 `false` 时读取所需顶层列的完整结构。可用目录会话属性 `projection_pushdown_enabled` 覆盖。
+
 ### `hive.parquet.use-column-names`
 
 <!-- doc:config catalog/*.properties -->

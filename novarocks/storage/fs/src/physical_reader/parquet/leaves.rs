@@ -54,7 +54,7 @@ impl ParquetFooterRead {
     /// leaves against this footer, including any nested projection.
     pub fn open_leaves(self, leaves: Vec<usize>) -> FileResult<ParquetLeafReader> {
         let Self {
-            mut request,
+            request,
             open,
             footer,
         } = self;
@@ -63,21 +63,14 @@ impl ParquetFooterRead {
         if leaves.iter().any(|&leaf| leaf >= schema.num_columns()) {
             return Err(FileError::invalid("Unknown Parquet leaf"));
         }
-        request.projection = FileProjection::RootIndices(
-            leaves
-                .iter()
-                .map(|&leaf| schema.get_column_root_idx(leaf))
-                .collect(),
-        );
-        let plan = open.plan(&request, &footer)?;
-        let groups = plan
-            .groups
+        request.context.check_active()?;
+        let groups = open
+            .selected_groups(&request, &metadata)?
             .into_iter()
             .map(|g| g.ordinal)
             .collect::<Vec<_>>();
-        let layout =
-            representation::decoder_layout(&footer, &plan.projected_roots, &[], &[], open.policy)?;
-        let batch_rows = layout.batch_rows(&metadata, &groups, request.sizing);
+        let batch_rows =
+            representation::leaf_batch_rows(&metadata, &groups, &leaves, request.sizing);
         let rows = rows_to_read(&metadata, &groups, None)?;
         Ok(ParquetLeafReader {
             open,

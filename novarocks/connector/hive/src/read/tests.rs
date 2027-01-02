@@ -14,9 +14,10 @@ fn private_ranges_and_projection_are_bound_to_one_relation() {
         blocked: false,
         splittable: true,
         columns: vec![FieldRead {
+            paths: Vec::new(),
             name: "amount".into(),
             ordinal: 0,
-            ty: PhysicalType::File(Scalar::Bigint),
+            ty: PhysicalType::File(HiveType::Scalar(Scalar::Bigint)),
         }],
         row_count: "$rows".into(),
     };
@@ -91,9 +92,10 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
             .into_iter()
             .enumerate()
             .map(|(ordinal, name)| FieldRead {
+                paths: Vec::new(),
                 ordinal,
                 name: name.into(),
-                ty: PhysicalType::File(Scalar::Bigint),
+                ty: PhysicalType::File(HiveType::Scalar(Scalar::Bigint)),
             })
             .collect(),
         row_count: "$rows".into(),
@@ -101,8 +103,9 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
     let column =
         |index| Assignment::try_new("slot", Key(id, index), ConnectorValueType::BigInt).unwrap();
     for selected in [
-        t.project(&[column(Some(1)), column(Some(0))]).unwrap(),
-        t.project(&[column(None)]).unwrap(),
+        t.project(&[column(Some(1)), column(Some(0))], true)
+            .unwrap(),
+        t.project(&[column(None)], true).unwrap(),
     ] {
         let keys = selected.keys();
         let relation = ConnectorReadRelation::new(
@@ -132,6 +135,44 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
             decoder
                 .decode_column_payload(wire.table(), &Control)
                 .is_err()
+        );
+    }
+    let mut nested = t.clone();
+    nested.columns[1].ty = PhysicalType::File(
+        HiveType::parse("struct<id:int,names:array<string>>", "NANOSECONDS")
+            .unwrap()
+            .unwrap(),
+    );
+    let subfield = |i| {
+        Assignment::try_new(
+            "customer",
+            Key(id, Some(1)),
+            ConnectorValueType::NonComparable,
+        )
+        .unwrap()
+        .with_row_paths(&[vec![i]])
+    };
+    for enabled in [true, false] {
+        let projected = nested
+            .project(&[subfield(1), column(Some(0)), subfield(0)], enabled)
+            .unwrap();
+        let expected = projected.columns.clone();
+        let relation = ConnectorReadRelation::new(
+            Relation::Table,
+            fe.wrap_table(projected),
+            fe.wrap_transaction(()),
+        );
+        let wire = encoder.encode_relation_payload(&relation).unwrap();
+        let relation = decoder.decode_relation_payload(&wire, &Control).unwrap();
+        let fields = &be.table(relation.table()).unwrap().columns;
+        assert_eq!(fields, &expected);
+        assert_eq!(
+            fields[0].paths,
+            if enabled { vec![vec![1]] } else { vec![] }
+        );
+        assert_eq!(
+            fields[2].paths,
+            if enabled { vec![vec![0]] } else { vec![] }
         );
     }
     for (start, length, ok) in [

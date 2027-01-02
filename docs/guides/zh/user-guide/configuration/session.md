@@ -138,6 +138,7 @@
 | [`ignore_absent_partitions`](session-usage.md#ignore_absent_partitions) | boolean | 生效 | `false` | 部署 `hive.ignore-absent-partitions` | Ignore partitions when the file system location does not exist rather than failing the query. |
 | [`minimum_assigned_split_weight`](session-usage.md#minimum_assigned_split_weight) | double | 生效 | `0.05` | 部署 `hive.minimum-assigned-split-weight` | Minimum assigned split weight when size based split weighting is enabled |
 | [`parquet_use_column_names`](session-usage.md#parquet_use_column_names) | boolean | 生效 | `true` | 部署 `hive.parquet.use-column-names` | Parquet: Access Parquet columns using names from the file |
+| [`projection_pushdown_enabled`](session-usage.md#projection_pushdown_enabled) | boolean | 生效 | `true` | 部署 `hive.projection-pushdown-enabled` | Read only required fields from a row type |
 | [`query_partition_filter_required`](session-usage.md#query_partition_filter_required) | boolean | 生效 | `false` | 部署 `hive.query-partition-filter-required` | Require filter on partition column |
 | [`query_partition_filter_required_schemas`](session-usage.md#query_partition_filter_required_schemas) | array(varchar) | 生效 | `[]` | 部署 `hive.query-partition-filter-required-schemas` | List of schemas for which filter on partition column is enforced. |
 | [`size_based_split_weights_enabled`](session-usage.md#size_based_split_weights_enabled) | boolean | 生效 | `true` | 部署 `hive.size-based-split-weights-enabled` | Enable estimating split weights based on size in bytes |

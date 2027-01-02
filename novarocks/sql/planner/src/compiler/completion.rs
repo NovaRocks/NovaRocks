@@ -510,6 +510,7 @@ impl ConnectorPredicateOccurrenceId {
 
 #[derive(Clone, PartialEq)]
 pub struct ConnectorReadColumnNeed {
+    pub(super) row_paths: Vec<Vec<usize>>,
     pub(super) row_count: bool,
     ordinal: u32,
     relation_column_index: Option<u32>,
@@ -537,6 +538,7 @@ impl ConnectorReadColumnNeed {
         }
         Ok(Self {
             ordinal,
+            row_paths: Vec::new(),
             row_count: false,
             relation_column_index: None,
             name,
@@ -547,6 +549,11 @@ impl ConnectorReadColumnNeed {
 
     pub const fn ordinal(&self) -> u32 {
         self.ordinal
+    }
+
+    /// Observed ROW fields in root-relative ordinal order. Empty means the whole value.
+    pub fn row_paths(&self) -> &[Vec<usize>] {
+        &self.row_paths
     }
 
     pub fn is_row_count(&self) -> bool {

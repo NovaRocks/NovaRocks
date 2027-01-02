@@ -28,6 +28,7 @@ use std::fmt;
 use std::sync::Arc;
 
 pub(super) mod relations;
+mod row_paths;
 mod statistics_demand;
 #[cfg(test)]
 use arrow::datatypes::DataType;
@@ -1272,11 +1273,12 @@ fn collect_connector_needs_with_next(
     effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
 ) -> Result<(PhysicalPlanNode, Box<[ConnectorReadNeed]>, u32), SqlCompileError> {
     #[derive(Default)]
-    struct ConnectorReadOccurrenceAllocator {
+    struct ScanRequests {
+        needs: Vec<ConnectorReadNeed>,
         next: u32,
     }
 
-    impl ConnectorReadOccurrenceAllocator {
+    impl ScanRequests {
         fn mint(&mut self) -> Result<ConnectorReadOccurrenceId, SqlCompileError> {
             let occurrence = ConnectorReadOccurrenceId::new(self.next);
             self.next = self.next.checked_add(1).ok_or_else(|| {
@@ -1289,13 +1291,14 @@ fn collect_connector_needs_with_next(
     fn walk(
         plan: PhysicalPlanNode,
         next_need_ordinal: &mut u32,
-        occurrence_allocator: &mut ConnectorReadOccurrenceAllocator,
-        needs: &mut Vec<ConnectorReadNeed>,
+        requests: &mut ScanRequests,
+        demand: Option<row_paths::Demand>,
         settings: &crate::optimizer::options::SessionOptimizerSettings,
         effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
         work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<PhysicalPlanNode, SqlCompileError> {
         work.step()?;
+        let mut demand = row_paths::inputs(&plan, demand, work)?;
         let PhysicalPlanNode {
             kind,
             children,
@@ -1309,8 +1312,8 @@ fn collect_connector_needs_with_next(
                 walk(
                     child,
                     next_need_ordinal,
-                    occurrence_allocator,
-                    needs,
+                    requests,
+                    demand.take(),
                     settings,
                     effects,
                     work,
@@ -1326,7 +1329,7 @@ fn collect_connector_needs_with_next(
                         "connector completion need identity overflow".to_string(),
                     )
                 })?;
-                let occurrence = occurrence_allocator.mint()?;
+                let occurrence = requests.mint()?;
                 let relation = connector_relation_need_from_sql_scan(
                     id,
                     novarocks_catalog_types::naming::TableIdentity::new(
@@ -1337,7 +1340,16 @@ fn collect_connector_needs_with_next(
                     &source.kind,
                 )
                 .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
-                let (columns, predicate_columns) = connector_columns(&output_columns, &scan, work)?;
+                let (mut columns, predicate_columns) =
+                    connector_columns(&output_columns, &scan, work)?;
+                if let Some(demand) = demand
+                    && source.selected_relation.is_none()
+                {
+                    for (output, column) in output_columns.iter().zip(&mut columns) {
+                        work.step()?;
+                        column.row_paths = demand.paths(output.column_id);
+                    }
+                }
                 let predicates = if settings.connector_static_predicate_pushdown_enabled()
                     && source.selected_relation.is_none()
                     && !matches!(
@@ -1393,7 +1405,7 @@ fn collect_connector_needs_with_next(
                 } else {
                     Default::default()
                 };
-                needs.push(need);
+                requests.needs.push(need);
                 crate::planner::physical::PhysicalPlanKind::Scan(
                     scan.finalize_connector_read_occurrence(occurrence)
                         .map_err(SqlCompileError::Compilation)?,
@@ -1414,19 +1426,18 @@ fn collect_connector_needs_with_next(
         effects.control,
         novarocks_scalar_types::CompilePhase::ConnectorValidation,
     )?;
-    let mut needs = Vec::new();
-    let mut occurrence_allocator = ConnectorReadOccurrenceAllocator::default();
+    let mut requests = ScanRequests::default();
     let plan = walk(
         plan,
         &mut next_need_ordinal,
-        &mut occurrence_allocator,
-        &mut needs,
+        &mut requests,
+        None,
         settings,
         effects,
         &mut work,
     )?;
     work.finish()?;
-    Ok((plan, needs.into_boxed_slice(), next_need_ordinal))
+    Ok((plan, requests.needs.into_boxed_slice(), next_need_ordinal))
 }
 
 enum ConnectorColumnProjectionError {
