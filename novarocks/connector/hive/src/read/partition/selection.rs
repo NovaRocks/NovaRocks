@@ -326,6 +326,46 @@ impl Prepared {
         }
     }
 
+    pub(in crate::read) fn discrete(
+        &self,
+        id: Id,
+        columns: &[&Key],
+        stop: &FileCancellation,
+    ) -> Result<Option<novarocks_connector_types::relation::DiscretePredicates>, Error> {
+        let Source::Complete { tuples, .. } = &self.source else {
+            return Ok(None);
+        };
+        // Qualify the columns independently of the row count. Even an empty
+        // selection supplies no evidence for a data column or a hidden field.
+        let mut keys = Vec::with_capacity(columns.len());
+        for column in columns {
+            let Some(key) = self
+                .plan
+                .keys
+                .iter()
+                .find(|field| **column == Key(id, Some(field.ordinal)))
+            else {
+                return Ok(None);
+            };
+            keys.push(&key.name);
+        }
+        let mut rows = Vec::with_capacity(tuples.len());
+        for (_, values) in tuples {
+            stop.check()?;
+            let Some(row) = keys
+                .iter()
+                .map(|key| values.get(*key).cloned())
+                .collect::<Option<Vec<_>>>()
+            else {
+                return Ok(None);
+            };
+            rows.push(row);
+        }
+        Ok(Some(
+            novarocks_connector_types::relation::DiscretePredicates { rows },
+        ))
+    }
+
     pub(in crate::read) fn validate(&self, id: Id, columns: &[&Key]) -> Result<(), Error> {
         if matches!(&self.source, Source::Complete { enforced, .. } if !enforced.is_all())
             || self

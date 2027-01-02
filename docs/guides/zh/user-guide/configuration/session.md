@@ -78,7 +78,7 @@
 | [`novarocks_global_runtime_filter_probe_min_size`](session-usage.md#novarocks_global_runtime_filter_probe_min_size) | bigint | 生效 | `102400` | 内置 | Runtime filter probe minimum size in bytes |
 | [`novarocks_sql_mode`](session-usage.md#novarocks_sql_mode) | varchar | 生效 | `32` | 内置 | SQL semantic modes |
 | `optimize_duplicate_insensitive_joins` | boolean | 无执行效果 | — | 内置 | Optimize duplicate insensitive joins. Accepted without execution effect |
-| `optimize_metadata_queries` | boolean | 不支持 | — | 内置 | Enable optimization for metadata queries. Unsupported: the requested SQL behavior is unavailable |
+| [`optimize_metadata_queries`](session-usage.md#optimize_metadata_queries) | boolean | 生效 | `false` | 部署 `optimizer.optimize-metadata-queries` | Enable optimization for metadata queries |
 | [`optimize_top_n_ranking`](session-usage.md#optimize_top_n_ranking) | boolean | 生效 | `true` | 部署 `optimizer.optimize-top-n-ranking` | Use top N ranking optimization |
 | `pre_aggregate_case_aggregations_enabled` | boolean | 无执行效果 | — | 内置 | Pre-aggregate rows before GROUP BY with multiple CASE aggregations on same column. Accepted without execution effect |
 | `predicate_pushdown_use_table_properties` | boolean | 无执行效果 | — | 内置 | Use table properties in predicate pushdown. Accepted without execution effect |

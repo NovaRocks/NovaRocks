@@ -837,6 +837,8 @@ impl fmt::Debug for ConnectorReadPredicateNeed {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RelationRequest {
     Base {
+        /// Request complete fixed tuples for an eligible aggregation only.
+        discrete_predicates: bool,
         read: Box<ConnectorReadNeed>,
         estimate: novarocks_connector_types::relation::RelationEstimate,
     },
@@ -855,6 +857,7 @@ pub struct ConnectorRelationNeed {
 #[derive(Clone, Debug)]
 pub struct ConnectorRelationFact {
     pub id: CompileNeedId,
+    pub discrete_predicates: Option<novarocks_connector_types::relation::DiscretePredicates>,
     pub guarantee: Option<novarocks_connector_types::relation::RelationGuarantee>,
     pub estimate: novarocks_connector_types::relation::RelationEstimate,
 }
@@ -863,6 +866,7 @@ impl ConnectorRelationFact {
     pub fn declined(need: &ConnectorRelationNeed) -> Self {
         Self {
             id: need.id,
+            discrete_predicates: None,
             guarantee: None,
             estimate: Default::default(),
         }

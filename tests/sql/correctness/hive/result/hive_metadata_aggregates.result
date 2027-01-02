@@ -1,0 +1,25 @@
+-- query 1
+-- types	date	date
+first_day	last_day
+2025-12-31	2026-01-01
+
+-- query 2
+-- types	date
+last_day
+2024-02-29
+
+-- query 3
+-- types	date
+last_day
+2024-03-01
+
+-- query 4
+-- types	date	bigint
+last_day	rows_seen
+2024-02-29	2
+
+-- query 5
+-- types	date
+ds
+2025-12-31
+2026-01-01

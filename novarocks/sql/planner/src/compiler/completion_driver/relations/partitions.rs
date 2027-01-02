@@ -21,11 +21,14 @@ impl Batch {
         arena: &ScalarArena,
         common: &FinalPlanCommon,
         policy: DecimalOverflowPolicy,
+        parent_eligible: bool,
         control: &SqlCompileControl,
     ) -> ResultOf<()> {
         control.check()?;
+        let eligible = common.session.optimizer_settings.metadata_queries_enabled()
+            && metadata::eligible(&node.op, parent_eligible, arena);
         for child in &mut node.children {
-            self.partitions(child, arena, common, policy, control)?;
+            self.partitions(child, arena, common, policy, eligible, control)?;
         }
         let Op::LogicalScan(scan) = &mut node.op else {
             return Ok(());
@@ -48,6 +51,19 @@ impl Batch {
             });
             return Ok(());
         }
+        let eligible = eligible
+            && !outputs.is_empty()
+            && !node
+                .required_output_columns
+                .as_ref()
+                .is_some_and(|needed| needed.is_empty())
+            && scan.predicates.iter().all(|&predicate| {
+                scalar_expr::all_column_refs_match(arena, predicate, |id, ty| {
+                    outputs
+                        .iter()
+                        .any(|column| column.column_id == id && column.value_type == *ty)
+                })
+            });
         let id = CompileNeedId::new(self.next);
         let relation = connector_relation_need_from_sql_scan(
             id,
@@ -124,7 +140,23 @@ impl Batch {
             predicate,
             split_predicate,
         });
+        if eligible {
+            // A complete set covers the exact partition domains on this
+            // request. Pruning-only offers still need their SQL predicate.
+            let mut residuals = Vec::new();
+            for (index, &predicate) in scan.predicates.iter().enumerate() {
+                if !read
+                    .predicates()
+                    .iter()
+                    .any(|p| p.occurrence().get() as usize == index && p.exact_eligible())
+                {
+                    residuals.push(predicate);
+                }
+            }
+            self.residuals.insert(id, residuals);
+        }
         self.issue(RelationRequest::Base {
+            discrete_predicates: eligible,
             read: Box::new(read),
             estimate: RelationEstimate::default(),
         })?;

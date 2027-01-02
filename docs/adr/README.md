@@ -270,6 +270,7 @@ code-anchors:
 
 ### provider-spi
 
+- [ADR-0503](ADR-0503-opt-in-to-complete-partition-tuples-for-metadata-aggregations.md) — 哪些聚合可以直接使用 Hive 的完整分区元组，空分区如何影响结果（active）
 - [ADR-0486](ADR-0486-bind-native-historical-selections.md) — Paimon 如何按请求类型固定历史字段、快照与主体授权（active）
 - [ADR-0485](ADR-0485-carry-paimon-splits-with-frozen-read-recipes.md) — Paimon 如何固定读取配方并跨角色传递完整 SDK 分片（active）
 - [ADR-0484](ADR-0484-route-paimon-reads-through-host-storage.md) — Paimon 如何在角色本地授权仓库读取、控制范围请求和复用有代际证明的磁盘页（active）

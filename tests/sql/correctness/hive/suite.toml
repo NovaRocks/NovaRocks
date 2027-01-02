@@ -60,3 +60,6 @@ primary = "row-type"
 
 [case_functions.hive_metadata_columns]
 primary = "catalog.listing"
+
+[case_functions.hive_metadata_aggregates]
+primary = "optimizer.aggregate"

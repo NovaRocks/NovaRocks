@@ -160,6 +160,14 @@ fn abandon_the_eager_prefix_and_replay_only_the_compact_domain() {
             want
         );
         assert_eq!(prepared.validate([1; 16], &[]).is_ok(), eager == 2);
+        let discrete = prepared
+            .discrete([1; 16], &[&Key([1; 16], Some(0))], &stop)
+            .unwrap();
+        assert_eq!(
+            discrete.map(|d| d.rows),
+            (eager == 2)
+                .then(|| vec![vec![Some(Value::Integer(1))], vec![Some(Value::Integer(3))],])
+        );
         assert!(
             prepared
                 .validate([1; 16], &[&Key([1; 16], Some(0))])
@@ -229,4 +237,58 @@ impl Prepared {
             },
         }
     }
+}
+
+// Observe the private distinction between a complete selection with no rows
+// and a selection for which one requested key has no fixed value.
+#[test]
+fn discrete_predicates_preserve_key_pairs_order_nulls_and_empty_selections() {
+    let stop = FileCancellation::new();
+    let mut plan = integers();
+    plan.keys.push(FieldRead {
+        name: "q".into(),
+        ordinal: 1,
+        ..plan.keys[0].clone()
+    });
+    let origin = Origin::Metastore(vec![
+        "p=1/q=7".into(),
+        "p=2/q=__HIVE_DEFAULT_PARTITION__".into(),
+    ]);
+    let filter = PartitionFilter {
+        summary: Domains::all(),
+        predicate: None,
+        split_predicate: None,
+    };
+    let source = plan
+        .select_names(&origin, Domains::all(), Domains::all(), &filter, 2, &stop)
+        .unwrap();
+    let mut selection = Prepared {
+        plan,
+        origin,
+        source,
+        limit: 2,
+    };
+    let id = [2; 16];
+    let p = Key(id, Some(0));
+    let q = Key(id, Some(1));
+    let data = Key(id, Some(2));
+    let values = |s: &Prepared| s.discrete(id, &[&q, &p], &stop).unwrap().map(|d| d.rows);
+    assert_eq!(
+        values(&selection),
+        Some(vec![
+            vec![Some(Value::Integer(7)), Some(Value::Integer(1))],
+            vec![None, Some(Value::Integer(2))],
+        ])
+    );
+    let Source::Complete { tuples, .. } = &mut selection.source else {
+        panic!("expected eager keys")
+    };
+    tuples[1].1.remove("q");
+    assert!(values(&selection).is_none());
+    selection.source = Source::Complete {
+        tuples: vec![],
+        enforced: Domains::none(),
+    };
+    assert_eq!(values(&selection), Some(vec![]));
+    assert!(selection.discrete(id, &[&data], &stop).unwrap().is_none());
 }

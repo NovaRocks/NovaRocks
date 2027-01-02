@@ -63,6 +63,26 @@ fn task_durations_check_the_minimum_before_rounding_and_require_a_local_deadline
 }
 
 #[test]
+fn metadata_queries_follow_the_coordinator_deployment_switch() {
+    use crate::launch::tests::prepare_task_config;
+    use novarocks_cluster_types::ClusterRole::Coordinator;
+    use novarocks_query::sql::session::registry::SessionPropertyRegistry;
+
+    let fixture = tempfile::tempdir().unwrap();
+    for (input, expected) in [
+        ("", false),
+        ("optimizer.optimize-metadata-queries=TrUe\n", true),
+    ] {
+        let role = prepare_task_config(fixture.path(), Coordinator, input, "").unwrap();
+        let baseline = role.config.prepared_session_defaults.unwrap();
+        let registry = SessionPropertyRegistry::with_configured_baseline(vec![], baseline).unwrap();
+        let (_, _, _, settings, _, _) =
+            registry.new_session_sql_state().into_query_attempt_inputs();
+        assert_eq!(settings.optimize_metadata_queries, Some(expected));
+    }
+}
+
+#[test]
 fn optimize_top_n_ranking_reaches_the_coordinator_through_either_spelling() {
     use crate::launch::tests::prepare_task_config;
     use novarocks_cluster_types::ClusterRole::Coordinator;

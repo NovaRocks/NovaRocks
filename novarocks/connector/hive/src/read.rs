@@ -513,6 +513,19 @@ impl TypedConnectorReadMetadata for Runtime {
     ) -> Result<Option<Table>, Error> {
         Err(unsupported())
     }
+    fn discrete_predicates(
+        &self,
+        table: &Table,
+        columns: &[&Key],
+        request: &ConnectorRequestContext,
+    ) -> Result<Option<novarocks_connector_types::relation::DiscretePredicates>, Error> {
+        let Some(prepared) = &table.partitions else {
+            return Ok(None);
+        };
+        let stop = novarocks_fs::FileCancellation::from_connector_request(request);
+        prepared.discrete(table.id, columns, &stop)
+    }
+
     fn validate_partition_filter(&self, table: &Table, columns: &[&Key]) -> Result<(), Error> {
         if let Some(prepared) = &table.partitions {
             prepared.validate(table.id, columns)?;

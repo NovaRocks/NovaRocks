@@ -991,3 +991,5 @@ fn a_decorrelated_match_uses_the_same_binding_demands_as_the_original_choices() 
         }
     }
 }
+
+mod metadata_queries;

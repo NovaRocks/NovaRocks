@@ -689,6 +689,68 @@ fn skip_redundant_sort_is_visible_and_restores_its_deployment_default() {
 }
 
 #[test]
+fn metadata_queries_are_opt_in_and_reset_to_the_deployed_setting() {
+    use crate::session_effects::SessionEffects;
+    let key = "optimize_metadata_queries";
+    let defaults = registry();
+    let original = defaults.new_session_sql_state();
+    assert_eq!(
+        original.optimizer_settings.optimize_metadata_queries,
+        Some(false)
+    );
+    for (entry, state) in assign_through_every_entry(
+        &defaults,
+        &original,
+        key,
+        &SessionPropertyValue::Boolean(true),
+    ) {
+        assert_eq!(
+            state.unwrap().optimizer_settings.optimize_metadata_queries,
+            Some(true),
+            "{entry}"
+        );
+    }
+
+    let baseline = SessionPropertyBaseline::trino_defaults()
+        .unwrap()
+        .with_optimize_metadata_queries(true, SessionPropertyDefaultVisibility::Public);
+    let registry = SessionPropertyRegistry::with_configured_baseline(vec![], baseline).unwrap();
+    let mut state = registry.new_session_sql_state();
+    state
+        .apply_session_property_text(&registry, key, "false")
+        .unwrap();
+    let row = registry
+        .visible_metadata(state.property_inputs(), &[])
+        .unwrap()
+        .into_iter()
+        .find(|r| r.name == key)
+        .unwrap();
+    assert_eq!(
+        (row.value, row.default),
+        (Some("false".into()), Some("true".into()))
+    );
+    let query = novarocks_sql_parser::parser::parse_query(
+        "WITH SESSION optimize_metadata_queries = true SELECT 1",
+    )
+    .unwrap();
+    let property = registry
+        .resolve_sql_property(
+            &query.session_properties[0].name,
+            &NoCatalog {
+                calls: AtomicUsize::new(0),
+            },
+        )
+        .unwrap();
+    state
+        .apply_effects(&SessionEffects::reset_property(property))
+        .unwrap();
+    assert_eq!(
+        state.optimizer_settings.optimize_metadata_queries,
+        Some(true)
+    );
+}
+
+#[test]
 fn optimize_top_n_ranking_is_visible_and_restores_its_deployment_default() {
     planner_switch_is_visible_and_restores_its_deployment_default(
         "optimize_top_n_ranking",
