@@ -193,6 +193,7 @@ fn every_rule_has_one_name_and_whole_plan_steps_have_none() {
     }
     for step in [
         COST_BASED_SEARCH,
+        "ReorderSemiAntiJoins",
         cse_pass::CSE_RULE,
         crate::planner::physical::runtime_filter_placement::RUNTIME_FILTER_RULE,
     ] {

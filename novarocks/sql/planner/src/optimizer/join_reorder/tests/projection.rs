@@ -63,7 +63,10 @@ fn partitions(
     let control = test_optimizer_control();
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate).unwrap();
     let kinds = [PartitionKind::Crossing, PartitionKind::AsWritten];
-    let regions = find_regions(&mut memo, root, max_joins, &kinds, control, &mut work).unwrap();
+    let regions = find_regions(
+        &mut memo, root, max_joins, &kinds, false, control, &mut work,
+    )
+    .unwrap();
     let mut regions: Vec<_> = regions.into_values().collect();
     regions.sort_by_key(|region| region.root);
     let mut found = Vec::new();
@@ -148,7 +151,7 @@ fn a_crossed_region_reads_the_columns_below_its_projections() {
     let control = test_optimizer_control();
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate).unwrap();
     let kinds = [PartitionKind::Crossing];
-    let regions = find_regions(&mut memo, root, 8, &kinds, control, &mut work).unwrap();
+    let regions = find_regions(&mut memo, root, 8, &kinds, false, control, &mut work).unwrap();
     let part = &regions[&root].partitions[0];
     assert_eq!(part.terms, expected);
     assert_eq!(part.outputs, [(id(32), id(12)), (id(21), id(21))]);
@@ -335,6 +338,7 @@ fn reorder_as(
         root,
         max_joins,
         kinds,
+        true,
         &no_statistics(),
         test_optimizer_control(),
         &mut RegionClock::start(&RuleRecorder::default()),
@@ -726,5 +730,77 @@ fn both_partitions_restore_repeated_aliases_without_retaining_spent_keys() {
             riders().run_group(&memo, root, &mut HashMap::new()),
             expected
         );
+    }
+}
+
+#[test]
+fn a_match_reads_renames_and_computed_columns_from_their_actual_inputs() {
+    let mut arena = ScalarArena::new();
+    let inside = a_b(&mut arena);
+    let renamed = item(31, column(&mut arena, 12));
+    let computed = item(32, or_else(&mut arena, 1, 0));
+    let view = project(vec![renamed, computed.clone()], inside);
+    let again = item(41, column(&mut arena, 31));
+    let view = project(vec![again, item(42, column(&mut arena, 32))], view);
+    let key = equal(&mut arena, 41, 21);
+    let test = semi_anti::matching(&mut arena, JoinKind::LeftSemi, view, scan(&[21]), &[key]);
+    let other = equal(&mut arena, 42, 51);
+    let plan = semi_anti::matching(&mut arena, JoinKind::LeftAnti, test, scan(&[51]), &[other]);
+    let restored = [equal(&mut arena, 12, 21), equal(&mut arena, 32, 51)];
+    let (_, root, regions) = semi_anti::discover(arena, &plan, 8);
+    let [crossed, written] = &regions[&root].partitions[..] else {
+        panic!()
+    };
+    assert_eq!(crossed.inputs[0].layers, [vec![computed]]);
+    assert_eq!(crossed.outputs, [(id(41), id(12)), (id(42), id(32))]);
+    let [first, second] = &crossed.matches[..] else {
+        panic!()
+    };
+    assert_eq!((first.required_left, second.required_left), (0b10, 0b01));
+    assert_eq!([first.condition, second.condition], restored.map(Some));
+    assert_eq!(first.referenced_columns, columns(&[12, 21]));
+    assert_eq!(second.referenced_columns, columns(&[32, 51]));
+    assert_eq!(written.inputs.len(), 3);
+    assert_eq!(written.matches[0].condition, Some(key));
+    assert_eq!(written.matches[1].condition, Some(other));
+}
+
+#[test]
+fn a_fallible_layer_can_cross_only_between_inner_joins_on_its_path() {
+    for (lower, upper) in [
+        (JoinKind::LeftSemi, JoinKind::Inner),
+        (JoinKind::Inner, JoinKind::LeftAnti),
+        (JoinKind::Inner, JoinKind::Inner),
+    ] {
+        let mut arena = ScalarArena::new();
+        let key = equal(&mut arena, 1, 11);
+        let lower_join = semi_anti::matching(&mut arena, lower, scan(&[1, 2]), scan(&[11]), &[key]);
+        let (hundred, weight) = (int(&mut arena, 100), column(&mut arena, 2));
+        let share = compare(&mut arena, BinOp::Div, hundred, weight);
+        let view = project(
+            vec![item(1, column(&mut arena, 1)), item(31, share)],
+            lower_join,
+        );
+        let key = equal(&mut arena, 1, 21);
+        let upper_join = semi_anti::matching(&mut arena, upper, view, scan(&[21]), &[key]);
+        let last = equal(&mut arena, 1, 41);
+        let plan = semi_anti::matching(
+            &mut arena,
+            JoinKind::LeftSemi,
+            upper_join,
+            scan(&[41]),
+            &[last],
+        );
+        let (memo, root, regions) = semi_anti::discover(arena, &plan, 8);
+        let parts = &regions[&root].partitions;
+        if lower == JoinKind::Inner && upper == JoinKind::Inner {
+            assert_eq!(parts.len(), 2);
+            assert_eq!(parts[0].inputs.len(), 4);
+            assert_eq!(parts[0].inputs[0].layers[0][0].expr, share);
+        } else {
+            assert_eq!(parts.len(), 1);
+            assert_eq!(parts[0].inputs.len(), 3);
+            assert_eq!(written(&memo, parts[0].inputs[0].group), "<(1 11)>");
+        }
     }
 }

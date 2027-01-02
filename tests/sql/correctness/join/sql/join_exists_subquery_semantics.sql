@@ -96,3 +96,39 @@ WHERE EXISTS (SELECT 1 FROM ${case_db}.line l WHERE l.ok = c.ok AND l.supp <> c.
   AND NOT EXISTS (
     SELECT 1 FROM ${case_db}.line l WHERE l.ok = c.ok AND l.supp <> c.supp AND l.late > 0)
 ORDER BY c.ok;
+
+SET SESSION novarocks_disable_optimizer_rules = '';
+INSERT INTO ${case_db}.candidate VALUES (10, 1, 'B');
+INSERT INTO ${case_db}.line VALUES (10, 1, 1), (11, 2, 1);
+ANALYZE ${case_db}.candidate;
+ANALYZE ${case_db}.line;
+
+-- Different rows meet the two comparisons. Neither is a witness.
+SELECT count(*) AS n FROM ${case_db}.candidate c
+JOIN ${case_db}.line a ON c.ok = a.ok AND c.supp = a.supp
+WHERE c.ok = 10 AND EXISTS (
+  SELECT 1 FROM ${case_db}.line b WHERE b.ok = a.ok AND b.supp <> c.supp);
+SELECT c.ok FROM ${case_db}.candidate c
+JOIN ${case_db}.line a ON c.ok = a.ok AND c.supp = a.supp
+WHERE c.ok = 10 AND NOT EXISTS (
+  SELECT 1 FROM ${case_db}.line b WHERE b.ok = a.ok AND b.supp <> c.supp);
+
+-- Two witnesses still yield just one copy. The two aliases supply distinct
+-- parts of the condition even though both scan the same physical table.
+INSERT INTO ${case_db}.line VALUES (10, 2, 0), (10, 2, 1);
+ANALYZE ${case_db}.line;
+SELECT c.ok, a.supp, c.ok FROM ${case_db}.candidate c
+JOIN ${case_db}.line a ON c.ok = a.ok AND c.supp = a.supp
+WHERE c.ok = 10 AND EXISTS (
+  SELECT 1 FROM ${case_db}.line b WHERE b.ok = a.ok AND b.supp <> c.supp);
+SELECT count(*) AS n FROM ${case_db}.candidate c
+JOIN ${case_db}.line a ON c.ok = a.ok AND c.supp = a.supp
+WHERE c.ok = 10 AND NOT EXISTS (
+  SELECT 1 FROM ${case_db}.line b WHERE b.ok = a.ok AND b.supp <> c.supp);
+
+-- A false or null left predicate never witnesses a match for an anti join.
+SELECT c.ok, a.late FROM ${case_db}.candidate c
+JOIN ${case_db}.line a ON c.ok = a.ok
+WHERE c.ok IN (10,45) AND NOT EXISTS (
+  SELECT 1 FROM ${case_db}.line b WHERE b.ok = c.ok AND b.supp <> c.supp AND a.late > 0)
+ORDER BY c.ok;

@@ -957,3 +957,37 @@ fn unnest_keeps_missing_rows_and_only_the_outer_limit_supplies_a_bound() {
 }
 
 mod pushdown;
+
+#[test]
+fn a_decorrelated_match_uses_the_same_binding_demands_as_the_original_choices() {
+    let sql = "select o.order_key from orders o join items i on i.order_key = o.order_key
+               where exists (select 1 from unrelated u where u.order_key = o.order_key)";
+    use crate::compiler::JoinDistributionType::{Broadcast, Partitioned};
+    for (distribution, disabled, wanted) in [
+        (None, &[][..], &[41, 42, 43][..]),
+        (Some(Partitioned), &["RuntimeFilterPushDown"], &[41, 42, 43]),
+        (Some(Broadcast), &["ChooseHashJoinBuildSide"], &[41, 42, 43]),
+        (
+            Some(Partitioned),
+            &[
+                "RuntimeFilterPushDown",
+                "JoinCommutativity",
+                "ChooseHashJoinBuildSide",
+            ],
+            &[],
+        ),
+    ] {
+        for disable_matches in [false, true] {
+            let mut seed = query(sql);
+            let settings = &mut seed.session.optimizer_settings;
+            settings.join_distribution_type = distribution;
+            settings
+                .disabled_rules
+                .extend(disabled.iter().map(|name| name.to_string()));
+            if disable_matches {
+                settings.disabled_rules.push("ReorderSemiAntiJoins".into());
+            }
+            let _ = finish(bind_tables(seed), wanted);
+        }
+    }
+}

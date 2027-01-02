@@ -57,3 +57,28 @@ _col0
 -- types	bigint
 _col0
 10
+
+-- query 54
+-- types	bigint	bigint
+n	total
+12	50084
+
+-- query 55
+-- types	bigint	bigint
+n	total
+12	50084
+
+-- query 56
+-- types	bigint	bigint
+n	total
+12	50084
+
+-- query 57
+-- types	bigint	bigint
+n	total
+12	50084
+
+-- query 58
+-- types	bigint	bigint
+n	total
+4	10028

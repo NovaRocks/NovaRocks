@@ -608,6 +608,7 @@ fn search_recorded(
             &mut memo,
             root_group,
             options.max_reordered_joins,
+            options.is_enabled(join_reorder::REORDER_SEMI_ANTI_JOINS),
             &stats_input,
             control,
             recorder,
@@ -788,6 +789,7 @@ pub fn is_known_rule_name(name: &str) -> bool {
         || name == cse_pass::CSE_RULE
         || name == cascades_rules::mv_rewrite::RULE_NAME
         || name == cascades_rules::implement::CHOOSE_BUILD_SIDE
+        || name == join_reorder::REORDER_SEMI_ANTI_JOINS
 }
 
 /// Name of every rule that planning may record, each once: logical rewrites,

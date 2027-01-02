@@ -68,7 +68,7 @@ pub(crate) struct Memo {
     pub(crate) order_policy: super::options::OrderPolicy,
     pub(crate) topn_workers: Option<f64>,
     pub(crate) function_catalog: Option<Arc<dyn crate::compiler::SqlFunctionCatalog>>,
-    /// Groups of inner joins that join reordering looked at: the written joins
+    /// Join groups visited by reordering: the written joins
     /// of every region and the subsets it enumerated.
     pub(crate) reordered_joins: HashSet<GroupId>,
     /// Next expression id. A `Cell` lets a caller take an id while it builds
